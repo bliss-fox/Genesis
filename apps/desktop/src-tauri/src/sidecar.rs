@@ -25,6 +25,7 @@ pub struct KernelStatus {
     pub auth_token: String,
     pub mesh_tag: String,
     pub pose_tag: String,
+    pub python_runtime_mode: String,
     pub circuit_open: bool,
     pub last_error: Option<String>,
 }
@@ -165,6 +166,7 @@ impl SidecarSupervisor {
             auth_token: auth_token.clone(),
             mesh_tag: "Local\\AsmEngineMeshSHM_v1".to_string(),
             pose_tag: "Local\\AsmEnginePoseSHM_v1".to_string(),
+            python_runtime_mode: "initializing".to_string(),
             circuit_open: false,
             last_error: None,
         };
@@ -273,8 +275,9 @@ impl SidecarSupervisor {
                 }
 
                 if needs_spawn {
+                    crate::shm::clear_shm_cache();
                     match spawn_python_kernel(port, &auth_token, &data_dir, resource_dir.as_deref()) {
-                        Ok(proc) => {
+                        Ok((proc, rt_mode)) => {
                             #[cfg(windows)]
                             if let Some(ref j) = *job_arc {
                                 j.assign_child(&proc);
@@ -287,6 +290,7 @@ impl SidecarSupervisor {
                             }
                             st.running = true;
                             st.pid = Some(pid);
+                            st.python_runtime_mode = rt_mode;
                             st.circuit_open = false;
                             st.last_error = None;
                             let snapshot = st.clone();
@@ -363,23 +367,28 @@ fn candidate_roots(resource_dir: Option<&Path>) -> Vec<PathBuf> {
     roots
 }
 
-fn resolve_python_executable(roots: &[PathBuf]) -> PathBuf {
+fn resolve_python_executable(roots: &[PathBuf]) -> (PathBuf, &'static str) {
     if let Ok(explicit) = std::env::var("ASM_ENGINE_PYTHON") {
-        return PathBuf::from(explicit);
+        return (PathBuf::from(explicit), "explicit_env");
     }
     for root in roots {
         for rel in [
             "resources/runtime/python/python.exe",
             "runtime/python/python.exe",
-            ".venv/Scripts/python.exe",
         ] {
             let cand = root.join(rel);
             if cand.exists() {
-                return cand;
+                return (cand, "bundled_runtime");
             }
         }
     }
-    PathBuf::from("python")
+    for root in roots {
+        let cand = root.join(".venv/Scripts/python.exe");
+        if cand.exists() {
+            return (cand, "dev_venv");
+        }
+    }
+    (PathBuf::from("python"), "system_fallback")
 }
 
 fn resolve_engine_pythonpath(roots: &[PathBuf]) -> Option<PathBuf> {
@@ -399,14 +408,14 @@ fn spawn_python_kernel(
     auth_token: &str,
     data_dir: &Path,
     resource_dir: Option<&Path>,
-) -> std::io::Result<Child> {
+) -> std::io::Result<(Child, String)> {
     let roots = candidate_roots(resource_dir);
-    let py = resolve_python_executable(&roots);
+    let (py, rt_mode) = resolve_python_executable(&roots);
     let checkpoint_path = data_dir.join("stm_checkpoint.json");
     let demo_dir_path = data_dir.join("demo_steps");
     let _ = std::fs::create_dir_all(&demo_dir_path);
 
-    let mut cmd = Command::new(py);
+    let mut cmd = Command::new(&py);
     cmd.args([
         "-m",
         "assembly_engine.ipc.server",
@@ -423,22 +432,16 @@ fn spawn_python_kernel(
         "--pose-tag",
         "Local\\AsmEnginePoseSHM_v1",
     ])
+    // Isolate bundled Python runtime from conflicting host system environment variables!
+    .env_remove("PYTHONHOME")
+    .env("PYTHONNOUSERSITE", "1")
+    .env("PYTHONUTF8", "1")
     .env("ASM_ENGINE_AUTH_TOKEN", auth_token)
     .stdout(Stdio::inherit())
     .stderr(Stdio::inherit());
 
     if let Some(engine_src) = resolve_engine_pythonpath(&roots) {
-        let joined = match std::env::var_os("PYTHONPATH") {
-            Some(prev) if !prev.is_empty() => {
-                let mut paths = vec![engine_src];
-                paths.extend(std::env::split_paths(&prev));
-                std::env::join_paths(paths).ok()
-            }
-            _ => Some(engine_src.into_os_string()),
-        };
-        if let Some(pp) = joined {
-            cmd.env("PYTHONPATH", pp);
-        }
+        cmd.env("PYTHONPATH", engine_src);
     }
 
     #[cfg(windows)]
@@ -448,5 +451,6 @@ fn spawn_python_kernel(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    cmd.spawn()
+    let child = cmd.spawn()?;
+    Ok((child, rt_mode.to_string()))
 }

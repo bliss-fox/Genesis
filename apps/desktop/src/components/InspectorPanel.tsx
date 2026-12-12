@@ -62,7 +62,7 @@ interface InspectorPanelProps {
   onCreateStockBridge: (params: Record<string, unknown>) => void;
   onToggleModifier: (definitionId: string, opId: string, enabled: boolean) => void;
   onRemoveModifier: (definitionId: string, opId: string) => void;
-  onCreatePortFromFace: (definitionId: string, faceId: number, interfaceType: string) => void;
+  onCreatePortFromFace: (definitionId: string, faceId: number, interfaceType: string, edgeId?: number) => void;
   onUpdateStiffness: (definitionId: string, portUuid: string, kDiag: number[]) => void;
   onSolveKinematics: (driveTargets?: Record<string, number>) => void;
   onSweepKinematics: (driveJointId?: string) => void;

@@ -25,6 +25,7 @@ interface TopToolbarProps {
   onRedo: () => void;
   onExportStep: () => void;
   onExportUsd: () => void;
+  onExportGltf: () => void;
   onExportReport: () => void;
   onSimulateCrash: () => void;
   onRestartKernel: () => void;
@@ -53,6 +54,7 @@ export function TopToolbar(p: TopToolbarProps) {
   const actions = [
     [Box, "STEP AP242", ".step", p.onExportStep],
     [Layers, "OpenUSD 场景", ".usda", p.onExportUsd],
+    [Boxes, "二进制 glTF", ".glb", p.onExportGltf],
     [FileJson, "工程验真账单", ".json", p.onExportReport],
   ] as const;
 

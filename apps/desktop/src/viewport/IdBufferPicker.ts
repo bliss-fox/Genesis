@@ -67,6 +67,32 @@ void main() {
 }
 `;
 
+const INSTANCED_FACE_PICK_VERT_GLSL3 = /* glsl */ `
+in float aBrepId;
+in float aInstanceSlot;
+uniform uint uTargetKind;
+flat out vec4 vEncodedRgba;
+
+vec4 encode32(uint slot, uint kind, uint bid) {
+  uint s = min(slot, 4095u);
+  uint k = kind & 3u;
+  uint b = min(bid, 262143u);
+  uint code = (s << 20u) | (k << 18u) | b;
+  float r = float((code >> 24u) & 255u) / 255.0;
+  float g = float((code >> 16u) & 255u) / 255.0;
+  float bl = float((code >> 8u) & 255u) / 255.0;
+  float a = float(code & 255u) / 255.0;
+  return vec4(r, g, bl, a);
+}
+
+void main() {
+  uint slot = uint(max(0.0, floor(aInstanceSlot + 0.5)));
+  uint bid = uint(max(0.0, floor(aBrepId + 0.5)));
+  vEncodedRgba = encode32(slot, uTargetKind, bid);
+  gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+}
+`;
+
 const UNIFORM_PICK_VERT_GLSL3 = /* glsl */ `
 uniform uint uInstanceSlot;
 uniform uint uTargetKind;
@@ -148,6 +174,9 @@ export class IdBufferPicker {
       const child = this.pickScene.children[0];
       this.pickScene.remove(child);
       const mesh = child as THREE.Mesh | THREE.LineSegments;
+      if (mesh.userData?.ownsPickGeometry && mesh.geometry) {
+        mesh.geometry.dispose();
+      }
       if (mesh.material) {
         if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
         else mesh.material.dispose();
@@ -163,6 +192,42 @@ export class IdBufferPicker {
       return;
     }
     this.slotTable.set(slot, record);
+  }
+
+  addInstancedFacePickMesh(
+    baseGeometry: THREE.BufferGeometry,
+    slots: number[],
+    matrices: THREE.Matrix4[]
+  ): THREE.InstancedMesh {
+    const instGeo = new THREE.InstancedBufferGeometry();
+    instGeo.index = baseGeometry.index;
+    for (const [attrName, attr] of Object.entries(baseGeometry.attributes)) {
+      instGeo.setAttribute(attrName, attr);
+    }
+    instGeo.setAttribute(
+      "aInstanceSlot",
+      new THREE.InstancedBufferAttribute(new Float32Array(slots.map((s) => Math.min(s, MAX_SLOT))), 1)
+    );
+    const mat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: INSTANCED_FACE_PICK_VERT_GLSL3,
+      fragmentShader: PICK_FRAG_GLSL3,
+      uniforms: {
+        uTargetKind: { value: KIND_FACE },
+      },
+      blending: THREE.NoBlending,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: 2,
+      polygonOffsetUnits: 2,
+    });
+    const instMesh = new THREE.InstancedMesh(instGeo, mat, matrices.length);
+    instMesh.userData.ownsPickGeometry = true;
+    matrices.forEach((m, idx) => instMesh.setMatrixAt(idx, m));
+    instMesh.instanceMatrix.needsUpdate = true;
+    this.pickScene.add(instMesh);
+    this.dirty = true;
+    return instMesh;
   }
 
   addFacePickMesh(

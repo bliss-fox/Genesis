@@ -228,6 +228,33 @@ export const App: React.FC = () => {
             dragInFlightRef.current = false;
           });
       },
+      onFreeSnapDrop: (cand) => {
+        client
+          .snapMate({
+            parent_instance_id: cand.parentInstanceId,
+            parent_port_uuid: cand.parentPortUuid,
+            child_instance_id: cand.childInstanceId,
+            child_port_uuid: cand.childPortUuid,
+          })
+          .then(async (res) => {
+            await applySnapshotAndStreams(res.snapshot, false);
+            showNotice(
+              `已磁吸配合，捕获距离 ${cand.distanceMm.toFixed(1)} mm`
+            );
+          })
+          .catch((err) => showNotice(err instanceof Error ? err.message : String(err), true));
+      },
+      onFreeMoveDrop: (instanceId, translation, quaternion) => {
+        client
+          .moveInstance(instanceId, {
+            translation_mm: translation,
+            quaternion_xyzw: quaternion,
+          })
+          .then(async (st) => {
+            await applySnapshotAndStreams(st, false);
+          })
+          .catch((err) => showNotice(err instanceof Error ? err.message : String(err), true));
+      },
       onStats: (s) => setStats(s),
     });
     viewportRef.current = vp;
@@ -356,9 +383,26 @@ export const App: React.FC = () => {
     };
 
     poll();
+    // Subscribe to instant Tauri sidecar push events so crash recovery triggers immediately (no 1200ms wait!)
+    const unsubscribeEvents = client.subscribeTauriKernelStatus((st) => {
+      if (cancelled) return;
+      setSidecarStatus(st);
+      if (st.running && !st.circuit_open) {
+        // Fast probe burst after sidecar restart for sub-second reconnect
+        window.setTimeout(() => {
+          if (!cancelled) void poll();
+        }, 120);
+        window.setTimeout(() => {
+          if (!cancelled) void poll();
+        }, 350);
+      } else if (st.circuit_open) {
+        setHealth(null);
+      }
+    });
     const timer = window.setInterval(poll, 1200);
     return () => {
       cancelled = true;
+      unsubscribeEvents();
       window.clearInterval(timer);
     };
   }, [applySnapshotAndStreams, showNotice]);
@@ -519,7 +563,15 @@ export const App: React.FC = () => {
           setDragMode(next);
           showNotice(next ? "已开启拖动，可移动未固定零件" : "已切换到选择模式");
         }}
-        onImportStep={() => setImportPath("")}
+        onImportStep={() => {
+          if (!client.isTauri) return setImportPath("");
+          runAction(async () => {
+            const path = await client.pickOpenFile("导入 STEP 装配", [
+              { name: "STEP 文件", extensions: ["step", "stp"] },
+            ]);
+            if (path) await importStep(path);
+          });
+        }}
         onHotReload={() =>
           runAction(async () => {
             const res = await client.hotReload(undefined, true);
@@ -543,7 +595,18 @@ export const App: React.FC = () => {
         }
         onExportStep={() =>
           runAction(async () => {
-            const res = await client.exportStepAp242();
+            let outPath: string | undefined;
+            if (client.isTauri) {
+              const picked = await client.pickSaveFile(
+                "导出 STEP AP242 装配",
+                `assembly_rev${snapshot?.document.revision ?? 0}.step`,
+                "step",
+                [{ name: "STEP AP242", extensions: ["step", "stp"] }]
+              );
+              if (!picked) return;
+              outPath = picked;
+            }
+            const res = await client.exportStepAp242(outPath);
             showNotice(
               `已导出 STEP AP242（${res.exported_count} 个实体，${(res.file_size_bytes / 1024).toFixed(1)} KB）→ ${res.output_path}`
             );
@@ -551,15 +614,56 @@ export const App: React.FC = () => {
         }
         onExportUsd={() =>
           runAction(async () => {
-            const res = await client.exportOpenUsd();
+            let outPath: string | undefined;
+            if (client.isTauri) {
+              const picked = await client.pickSaveFile(
+                "导出 OpenUSD 场景",
+                `assembly_rev${snapshot?.document.revision ?? 0}.usda`,
+                "usda",
+                [{ name: "OpenUSD", extensions: ["usda", "usdc", "usd"] }]
+              );
+              if (!picked) return;
+              outPath = picked;
+            }
+            const res = await client.exportOpenUsd(outPath);
             showNotice(
               `已导出 OpenUSD（${res.exported_instances} 个实例，${res.total_triangles} 个三角面） → ${res.output_path}`
             );
           })
         }
+        onExportGltf={() =>
+          runAction(async () => {
+            let outPath: string | undefined;
+            if (client.isTauri) {
+              const picked = await client.pickSaveFile(
+                "导出二进制 glTF 2.0",
+                `assembly_rev${snapshot?.document.revision ?? 0}.glb`,
+                "glb",
+                [{ name: "Binary glTF 2.0", extensions: ["glb"] }]
+              );
+              if (!picked) return;
+              outPath = picked;
+            }
+            const res = await client.exportGltf(outPath);
+            showNotice(
+              `已导出 glTF（${res.exported_instances} 个节点，${res.exported_prototypes} 个网格，${(res.file_size_bytes / 1024).toFixed(1)} KB）→ ${res.output_path}`
+            );
+          })
+        }
         onExportReport={() =>
           runAction(async () => {
-            const res = await client.exportVerificationReport();
+            let outPath: string | undefined;
+            if (client.isTauri) {
+              const picked = await client.pickSaveFile(
+                "导出工程验真账单",
+                `verification_bill_rev${snapshot?.document.revision ?? 0}.json`,
+                "json",
+                [{ name: "验真账单 JSON", extensions: ["json"] }]
+              );
+              if (!picked) return;
+              outPath = picked;
+            }
+            const res = await client.exportVerificationReport(outPath);
             showNotice(
               `已导出验真账单（${res.overall_status === "passed" ? "已通过" : res.overall_status === "failed" ? "未通过" : "检查未完成"}）→ ${res.output_path}`
             );
@@ -743,12 +847,21 @@ export const App: React.FC = () => {
               await applySnapshotAndStreams(st);
             })
           }
-          onCreatePortFromFace={(defId, faceId, itype) =>
+          onCreatePortFromFace={(defId, faceId, itype, edgeId) =>
             runAction(async () => {
-              const res = await client.createPortFromFace(defId, faceId, itype);
+              const res = await client.promoteTopologyToPort({
+                definition_id: defId,
+                face_id: edgeId != null ? null : faceId,
+                edge_id: edgeId ?? null,
+                interface_type: itype || null,
+              });
               await applySnapshotAndStreams(res.snapshot, true);
               setSelectedPortUuid(res.port_uuid);
-              showNotice("已从所选面创建装配接口");
+              showNotice(
+                edgeId != null
+                  ? `已从边 #${edgeId} 创建装配接口`
+                  : `已从面 #${faceId} 创建装配接口`
+              );
             })
           }
           onUpdateStiffness={(defId, portUuid, kDiag) =>

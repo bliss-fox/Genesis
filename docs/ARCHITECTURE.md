@@ -14,9 +14,9 @@
 | 架构层级 | 当前真实实现 | 状态 | 关键缺口 / 演进依据 |
 | :--- | :--- | :--- | :--- |
 | **桌面工作台交互** | 中文任务工具栏、装配树与零件清单、分组配合、三维取景与标注、项目零件独立预览 | `[浏览器联调通过]` | 实例按当前装配定义和来源分组，示例单列。场景协议未提供版本 BOM，料号、计划用量及未知类别标记为待确认。预览不改变校核或导出范围。 |
-| **桌面外壳 & IPC** | Tauri v2 + WebGL2 + 32-bit ID-Buffer + Windows SHM (Seqlock) + 本地鉴权 HTTP 控制通道 | `[部分落地]` | 缺原生文件框、缺 3D 自由拖拽磁吸、缺 `InstancedMesh` 拾取、缺内嵌 Python 绿色运行时（Slice 3，见 ADR-004/005） |
-| **C++20 `asm_kernel.pyd`** | 已编出 `.pyd`，**生产 `SharedMemoryChannel` 已真实委托 C++ `ShmWriter`**；OCCT/Eigen/Ondsel/Coal/Chrono 均未编入 | `[部分落地 / SHM 已接通]` | 按 ADR-001 收敛职责：`ShmWriter` 已上线生产路径；后续按 Slice 2 压测按需编入头文件 `Eigen` 与 `Ondsel` 扩展 |
-| **L0 事务与修饰栈** | STM 原子回滚 + **嵌套 `SubAssemblyNode` 装配树** + 非破坏性修饰栈 + STEP 热重载 + 无 TNP 演化 | `[已落地]` | 重启丢 Undo 栈（Slice 3） |
+| **桌面外壳 & IPC** | Tauri v2 + WebGL2 + 32-bit ID-Buffer（**含 `InstancedMesh` 拾取**）+ **3D 自由拖拽磁吸** + **Win32 原生打开/保存文件框** + **持久 SHM 映射句柄缓存** + **事件推送秒级重连** + **内嵌 Python 3.12 绿色打包脚本与隔离 PATH 自检** | `[已落地 / 待真机窗口手测]` | 已通过隔离 PATH 实测（`PATH=System32` 启动 `0.06 s` + OCCT + C++ SHM）；WebGPU / Binary RPC 延后（ADR-004）；尚待实机拉起 WebView2 窗口手测高频交互 |
+| **C++20 `asm_kernel.pyd`** | 已编出 `.pyd`，生产 `SharedMemoryChannel` 已真实委托 C++ `ShmWriter`；OCCT/Eigen/Ondsel/Coal/Chrono 均未编入 | `[部分落地 / SHM 已接通]` | 按 ADR-001 收敛职责：`ShmWriter` 已上线生产路径；后续按需编入头文件 `Eigen` 与 `Ondsel` 扩展 |
+| **L0 事务与修饰栈** | STM 原子回滚（**崩溃检查点持久化 Undo 栈**）+ 嵌套 `SubAssemblyNode` 装配树 + 非破坏性修饰栈 + STEP 热重载 + 无 TNP 演化 | `[已落地]` | 崩溃重启后 Undo 历史完好可退回 |
 | **L1 B-Rep / Port / 算子** | Python `OCP`（原生 OCCT 7.9）**XCAF 多零件读写** + 5 算子（含流形沉头孔修复与 `StockBridgeOp` 双向修补）+ `Decimal` Port + $\mathbf{K}_{6\times 6}$ + **单面多孔组 / 倒角 / 沉头 / `fastener-axis` 提取 + 手动面/边提 Port** | `[已落地]` | ML 模型延后（ADR-004）；3D 拖拽磁吸交互在 Slice 3 |
 | **L2 机构运动学** | `scipy` QR/SVD 秩揭示降阶 + SE(3) 求解器（丝杠/同步带耦合、居中、硬限位） | `[原型落地]` | 按需按真实机构压测决定编入 `Eigen` / `OndselSolver`（ADR-001） |
 | **L3 干涉与可装性** | **世界 AABB 预筛 + `python-fcl` BVH（510 件实测 ~166 ms）** + OCCT 窄相精确 `mm³` + 轴向走廊 + 外部 STEP 螺钉螺纹白名单 + Port 公差压配自动推导 | `[已落地 / 已实测压测]` | 后续按需评估凸分解 CCD |
@@ -207,10 +207,10 @@ flowchart TD
    - 接入 OCCT `STEPCAFControl_Reader/Writer` 与 `SceneGraph` 嵌套 `SubAssemblyNode` 装配树（保留名称/颜色/实例复用与自动跳过厂商空基准点），前端 `AssemblyTree` 支持可折叠嵌套子装配树；
    - 修复沉头孔重叠实体布尔翻转 Bug，补齐引导倒角、沉头孔、`fastener-axis` 自动提取与 `promote_topology_to_port` 手动面/边提 Port；
    - 引入真实厂商多零件 STEP 黄金夹具（Festo `EADP-ES-R3-12`），实测压测 36 件两级减速箱与 510 件/11 子装配/96 原型产线总装，并借压测数据将 510 件 FCL 宽相从 `24.25 s` 优化至 `~0.16 s`（150× 加速）。
-3. **Slice 3 — 真客户端交互闭环与零配置绿色交付**
-   - 落地 3D 视口自由拖拽靠近实时磁吸、`InstancedMesh` 紧固件 `ID-Buffer` 拾取、Tauri 原生文件打开/保存框（移除 `window.prompt`）；
-   - `shm.rs` 持久映射句柄缓存 + 崩溃恢复事件推送 + `stm.py` 检查点持久化最近 Undo 栈；
-   - 落地内嵌 Python 3.12 的 `Pixi / conda-forge` 真绿色 MSI/NSIS 打包，并完成隔离 PATH 自检与真机 Windows WebView2 GUI 实测。
+3. **Slice 3 — 真客户端交互闭环与零配置绿色交付（已完成代码、编译与隔离 PATH 实测；待真机窗口手测）**
+   - 落地 `CadViewport.ts` 3D 视口自由拖拽零件靠近实时磁吸预览与松手落位、`IdBufferPicker.ts` `InstancedMesh` 单 Draw Call 紧固件拾取、`dialogs.rs` Win32 原生打开/保存文件框（含 `glTF` 按钮与面/边一键提 Port）；
+   - 落地 `shm.rs` 持久 Windows SHM 映射句柄缓存（含 `VirtualQuery` 边界校验与代际淘汰）、`sidecar.rs` 环境变量隔离 + Tauri `"kernel-status"` 即时推送重连、`stm.py` 检查点持久化最近 16 步 Undo 历史；
+   - 落地 `scripts/stage_embedded_runtime.py` + `build_native.ps1 -StageEmbeddedRuntime` 裁剪内嵌 Python 3.12 运行时打包，并实测通过 `PATH=System32` 隔离环境启动 + OCCT `load_demo` + C++ `ShmWriter` 自检。
 4. **Slice 4 — 重型物理求解器升级（按压测数据驱动）**
    - L4-A 接入 `pychrono` 实现多刚体惯性耦合、`ChLinkBushing` 与 `ChSystemNSC` 非光滑干摩擦/硬限位；
    - L4-B 提升 ROI SDF 精度至亚百微米级并采用精确三角面有符号距离，评估演进至 `NVIDIA Newton` 通用紧配合接触；

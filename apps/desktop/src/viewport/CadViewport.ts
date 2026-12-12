@@ -23,10 +23,37 @@ const PORT_COLORS: Record<string, number> = {
   "pilot-register": 0xf59e0b,
   "shaft-axis": 0xa78bfa,
   "bearing-bore": 0x34d399,
+  "fastener-axis": 0xfbbf24,
   "rail-carriage": 0xf472b6,
   "ballscrew-nut": 0xfb7185,
   "mounting-frame": 0x60a5fa,
 };
+
+const COMPATIBLE_PORT_PAIRS = new Set<string>([
+  "bolted-plane|bolted-plane",
+  "bolted-plane|clamp-plane",
+  "clamp-plane|bolted-plane",
+  "clamp-plane|clamp-plane",
+  "shaft-axis|bearing-bore",
+  "bearing-bore|shaft-axis",
+  "shaft-axis|shaft-axis",
+  "pilot-register|pilot-register",
+  "mounting-frame|mounting-frame",
+  "fastener-axis|bolted-plane",
+  "bolted-plane|fastener-axis",
+  "fastener-axis|bearing-bore",
+  "bearing-bore|fastener-axis",
+]);
+
+export interface MagneticSnapHoverCandidate {
+  parentInstanceId: string;
+  parentPortUuid: string;
+  childInstanceId: string;
+  childPortUuid: string;
+  distanceMm: number;
+  parentWorldPos: [number, number, number];
+  childWorldPos: [number, number, number];
+}
 
 export interface Projection {
   width: number;
@@ -57,11 +84,13 @@ export class CadViewport {
   private readonly portRoot = new THREE.Group();
   private readonly highlightRoot = new THREE.Group();
   private readonly overlayRoot = new THREE.Group();
+  private readonly snapPreviewRoot = new THREE.Group();
   private readonly forceVectorRoot = new THREE.Group();
 
   private readonly defGeometries = new Map<string, { meshGeo: THREE.BufferGeometry; edgeGeo: THREE.BufferGeometry; raw: DecodedPickingMesh }>();
   private readonly instanceVisuals = new Map<string, { mesh?: THREE.Mesh; edges?: THREE.LineSegments; pickMesh?: THREE.Mesh; pickEdges?: THREE.LineSegments; portGroup?: THREE.Group; portPickMeshes?: THREE.Mesh[] }>();
-  private readonly instancedGroups = new Map<string, { instMesh: THREE.InstancedMesh; memberIds: string[] }>();
+  private readonly instancedGroups = new Map<string, { instMesh: THREE.InstancedMesh; pickInstMesh?: THREE.InstancedMesh; memberIds: string[] }>();
+  private readonly instancedMemberLookup = new Map<string, { groupId: string; index: number }>();
   private readonly hiddenZeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
 
   private currentDoc: AssemblyDocument | null = null;
@@ -75,9 +104,13 @@ export class CadViewport {
   private dragMode = false;
   private activeDrag: {
     instanceId: string;
+    mode: "mechanism" | "free_snap";
     plane: THREE.Plane;
     offset: THREE.Vector3;
+    quaternion: [number, number, number, number];
+    latestTranslation: [number, number, number];
   } | null = null;
+  private activeSnapCandidate: MagneticSnapHoverCandidate | null = null;
   private readonly raycaster = new THREE.Raycaster();
   private pendingHoverCoords: { x: number; y: number; width: number; height: number } | null = null;
   private hoverRafId = 0;
@@ -98,6 +131,12 @@ export class CadViewport {
   private readonly onSelectCb?: (target: PickedTarget) => void;
   private readonly onStatsCb?: (stats: ViewportStats) => void;
   private readonly onDragMoveCb?: (instanceId: string, targetTranslation: [number, number, number]) => void;
+  private readonly onFreeSnapDropCb?: (candidate: MagneticSnapHoverCandidate) => void;
+  private readonly onFreeMoveDropCb?: (
+    instanceId: string,
+    translation: [number, number, number],
+    quaternion: [number, number, number, number]
+  ) => void;
 
   private pointerDownPos = { x: 0, y: 0 };
   private readonly resizeObserver: ResizeObserver;
@@ -110,6 +149,12 @@ export class CadViewport {
       onSelect?: (target: PickedTarget) => void;
       onStats?: (stats: ViewportStats) => void;
       onDragMove?: (instanceId: string, targetTranslation: [number, number, number]) => void;
+      onFreeSnapDrop?: (candidate: MagneticSnapHoverCandidate) => void;
+      onFreeMoveDrop?: (
+        instanceId: string,
+        translation: [number, number, number],
+        quaternion: [number, number, number, number]
+      ) => void;
     } = {}
   ) {
     this.container = container;
@@ -118,6 +163,8 @@ export class CadViewport {
     this.onSelectCb = callbacks.onSelect;
     this.onStatsCb = callbacks.onStats;
     this.onDragMoveCb = callbacks.onDragMove;
+    this.onFreeSnapDropCb = callbacks.onFreeSnapDrop;
+    this.onFreeMoveDropCb = callbacks.onFreeMoveDrop;
 
     this.scene = new THREE.Scene();
 
@@ -161,6 +208,7 @@ export class CadViewport {
     this.scene.add(this.portRoot);
     this.scene.add(this.highlightRoot);
     this.scene.add(this.overlayRoot);
+    this.scene.add(this.snapPreviewRoot);
     this.scene.add(this.forceVectorRoot);
 
     this.bindPointerEvents();
@@ -190,14 +238,25 @@ export class CadViewport {
     const x = ev.clientX - rect.left;
     const y = ev.clientY - rect.top;
 
-    // Live constrained mechanism drag in 3D viewport!
+    // Live 3D viewport drag: either L2 kinematic manifold drag OR free-part proximity magnetic snap!
     if (this.activeDrag) {
       const ndc = new THREE.Vector2((x / Math.max(1, rect.width)) * 2 - 1, -(y / Math.max(1, rect.height)) * 2 + 1);
       this.raycaster.setFromCamera(ndc, this.camera);
       const hitPt = new THREE.Vector3();
       if (this.raycaster.ray.intersectPlane(this.activeDrag.plane, hitPt)) {
         const tgt = hitPt.add(this.activeDrag.offset);
-        this.onDragMoveCb?.(this.activeDrag.instanceId, [tgt.x, tgt.y, tgt.z]);
+        const posArr: [number, number, number] = [tgt.x, tgt.y, tgt.z];
+        this.activeDrag.latestTranslation = posArr;
+        this.sceneMoved();
+        if (this.activeDrag.mode === "mechanism") {
+          this.onDragMoveCb?.(this.activeDrag.instanceId, posArr);
+        } else {
+          this.updateFreeDragVisualAndSnapPreview(
+            this.activeDrag.instanceId,
+            posArr,
+            this.activeDrag.quaternion
+          );
+        }
       }
       return;
     }
@@ -259,10 +318,19 @@ export class CadViewport {
           this.raycaster.setFromCamera(ndc, this.camera);
           const hitPt = new THREE.Vector3();
           if (this.raycaster.ray.intersectPlane(plane, hitPt)) {
+            const isMechanismBody = Object.values(this.currentDoc.kinematic_joints ?? {}).some(
+              (j) =>
+                j.enabled &&
+                (j.child_instance_id === pick.instanceId || j.parent_instance_id === pick.instanceId)
+            );
+            this.activeSnapCandidate = null;
             this.activeDrag = {
               instanceId: pick.instanceId,
+              mode: isMechanismBody ? "mechanism" : "free_snap",
               plane,
               offset: bodyPos.clone().sub(hitPt),
+              quaternion: [...inst.transform.quaternion_xyzw] as [number, number, number, number],
+              latestTranslation: [bodyPos.x, bodyPos.y, bodyPos.z],
             };
             this.controls.enabled = false;
           }
@@ -273,8 +341,23 @@ export class CadViewport {
 
   private readonly handlePointerUp = (ev: PointerEvent): void => {
     if (this.activeDrag) {
+      const finished = this.activeDrag;
+      const snapCand = this.activeSnapCandidate;
       this.activeDrag = null;
+      this.activeSnapCandidate = null;
+      this.clearGroup(this.snapPreviewRoot);
       this.controls.enabled = true;
+      if (finished.mode === "free_snap") {
+        if (snapCand) {
+          this.onFreeSnapDropCb?.(snapCand);
+        } else {
+          this.onFreeMoveDropCb?.(
+            finished.instanceId,
+            finished.latestTranslation,
+            finished.quaternion
+          );
+        }
+      }
       return;
     }
     if (ev.button !== 0) return;
@@ -305,10 +388,134 @@ export class CadViewport {
     if (this.fitted) this.setCameraPreset("fit");
   }
 
+  private updateFreeDragVisualAndSnapPreview(
+    instanceId: string,
+    translation: [number, number, number],
+    quaternion: [number, number, number, number]
+  ): void {
+    if (!this.currentDoc) return;
+    const matWorld = this.matrixFromTransform(translation, quaternion);
+    const vis = this.instanceVisuals.get(instanceId);
+    if (vis) {
+      if (vis.mesh) {
+        vis.mesh.matrix.copy(matWorld);
+        vis.mesh.matrixWorld.copy(matWorld);
+      }
+      if (vis.edges) {
+        vis.edges.matrix.copy(matWorld);
+        vis.edges.matrixWorld.copy(matWorld);
+      }
+      if (vis.pickMesh) {
+        vis.pickMesh.matrix.copy(matWorld);
+        vis.pickMesh.matrixWorld.copy(matWorld);
+      }
+      if (vis.pickEdges) {
+        vis.pickEdges.matrix.copy(matWorld);
+        vis.pickEdges.matrixWorld.copy(matWorld);
+      }
+      if (vis.portGroup) {
+        vis.portGroup.matrix.copy(matWorld);
+        vis.portGroup.matrixWorld.copy(matWorld);
+      }
+    }
+    this.picker.markDirty();
+
+    // Evaluate real-time 3D proximity against all compatible Ports on other visible parts!
+    const draggedInst = this.currentDoc.instances[instanceId];
+    const draggedDef = draggedInst ? this.currentDoc.definitions[draggedInst.definition_id] : null;
+    this.clearGroup(this.snapPreviewRoot);
+    this.activeSnapCandidate = null;
+    if (!draggedDef) return;
+
+    const CAPTURE_RADIUS_MM = 38.0;
+    let best: MagneticSnapHoverCandidate | null = null;
+
+    for (const cPort of draggedDef.ports) {
+      if (cPort.health === "broken") continue;
+      const cWorld = new THREE.Vector3(...cPort.origin_mm).applyMatrix4(matWorld);
+
+      for (const other of Object.values(this.currentDoc.instances)) {
+        if (other.instance_id === instanceId || !other.visible || other.owner_modifier_id) continue;
+        const otherDef = this.currentDoc.definitions[other.definition_id];
+        if (!otherDef) continue;
+        const otherMat = this.getInstanceWorldMatrix(other.instance_id);
+        if (!otherMat) continue;
+
+        for (const pPort of otherDef.ports) {
+          if (pPort.health === "broken") continue;
+          if (!COMPATIBLE_PORT_PAIRS.has(`${pPort.interface_type}|${cPort.interface_type}`)) continue;
+          const pWorld = new THREE.Vector3(...pPort.origin_mm).applyMatrix4(otherMat);
+          const dist = cWorld.distanceTo(pWorld);
+          if (dist <= CAPTURE_RADIUS_MM && (!best || dist < best.distanceMm)) {
+            best = {
+              parentInstanceId: other.instance_id,
+              parentPortUuid: pPort.port_uuid,
+              childInstanceId: instanceId,
+              childPortUuid: cPort.port_uuid,
+              distanceMm: dist,
+              parentWorldPos: [pWorld.x, pWorld.y, pWorld.z],
+              childWorldPos: [cWorld.x, cWorld.y, cWorld.z],
+            };
+          }
+        }
+      }
+    }
+
+    if (best) {
+      this.activeSnapCandidate = best;
+      // Draw glowing emerald magnetic capture beam + target port ring
+      const lineGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(...best.childWorldPos),
+        new THREE.Vector3(...best.parentWorldPos),
+      ]);
+      const lineMat = new THREE.LineBasicMaterial({ color: 0x34d399, depthTest: false });
+      const beam = new THREE.Line(lineGeo, lineMat);
+      beam.renderOrder = 30;
+      this.snapPreviewRoot.add(beam);
+
+      for (const pt of [best.parentWorldPos, best.childWorldPos]) {
+        const ringGeo = new THREE.RingGeometry(4.2, 6.6, 24);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: 0x34d399,
+          side: THREE.DoubleSide,
+          depthTest: false,
+        });
+        const ring = new THREE.Mesh(ringGeo, ringMat);
+        ring.renderOrder = 31;
+        ring.position.set(pt[0], pt[1], pt[2]);
+        ring.lookAt(this.camera.position);
+        this.snapPreviewRoot.add(ring);
+      }
+    }
+  }
+
+  private getInstanceWorldMatrix(instanceId: string): THREE.Matrix4 | null {
+    const vis = this.instanceVisuals.get(instanceId);
+    if (vis?.mesh) {
+      return vis.mesh.matrix;
+    }
+    const instLookup = this.instancedMemberLookup.get(instanceId);
+    if (instLookup) {
+      const grp = this.instancedGroups.get(instLookup.groupId);
+      if (grp) {
+        const mat = new THREE.Matrix4();
+        grp.instMesh.getMatrixAt(instLookup.index, mat);
+        return mat;
+      }
+    }
+    const inst = this.currentDoc?.instances[instanceId];
+    if (inst) {
+      return this.matrixFromTransform(inst.transform.translation_mm, inst.transform.quaternion_xyzw);
+    }
+    return null;
+  }
+
   setDragMode(enabled: boolean): void {
     this.dragMode = enabled;
     if (!enabled && this.activeDrag) {
       this.activeDrag = null;
+      this.activeSnapCandidate = null;
+      this.clearGroup(this.snapPreviewRoot);
       this.controls.enabled = true;
     }
     this.renderer.domElement.style.cursor = enabled ? "grab" : "default";
@@ -506,6 +713,7 @@ export class CadViewport {
     this.clearGroup(this.portRoot);
     this.instanceVisuals.clear();
     this.instancedGroups.clear();
+    this.instancedMemberLookup.clear();
     this.picker.clear();
 
     // 3. Separate hardware-instanced groups (standard fasteners!) from unique engineering parts
@@ -598,7 +806,7 @@ export class CadViewport {
       });
     }
 
-    // 5. Mount Hardware-Instanced groups (e.g., 4x ISO 4762 M6 screws = 1 GPU InstancedMesh draw call!)
+    // 5. Mount Hardware-Instanced groups WITH full 32-bit GPU ID-Buffer picking (1 draw call + exact per-instance click!)
     for (const [groupId, members] of groupedByInstancing.entries()) {
       const first = members[0];
       const defn = doc.definitions[first.definition_id];
@@ -612,15 +820,32 @@ export class CadViewport {
         wireframe: this.wireframe,
       });
       const instMesh = new THREE.InstancedMesh(geoEntry.meshGeo, mat, members.length);
+      const memberSlots: number[] = [];
+      const memberMatrices: THREE.Matrix4[] = [];
       members.forEach((m, idx) => {
+        const slot = slotCounter++;
+        this.picker.registerSlot(slot, {
+          instanceId: m.instance_id,
+          definitionId: m.definition_id,
+          portUuids: defn.ports.map((p) => p.port_uuid),
+        });
         const matW = this.matrixFromTransform(m.transform.translation_mm, m.transform.quaternion_xyzw);
         instMesh.setMatrixAt(idx, matW);
+        memberSlots.push(slot);
+        memberMatrices.push(matW);
+        this.instancedMemberLookup.set(m.instance_id, { groupId, index: idx });
       });
       instMesh.instanceMatrix.needsUpdate = true;
       instMesh.castShadow = true;
       this.partRoot.add(instMesh);
+      const pickInstMesh = this.picker.addInstancedFacePickMesh(
+        geoEntry.meshGeo,
+        memberSlots,
+        memberMatrices
+      );
       this.instancedGroups.set(groupId, {
         instMesh,
+        pickInstMesh,
         memberIds: members.map((m) => m.instance_id),
       });
     }
@@ -686,7 +911,7 @@ export class CadViewport {
       }
     }
 
-    // Update hardware-instanced matrices too (collapse hidden instances cleanly via zero-scale matrix)
+    // Update hardware-instanced matrices AND their ID-Buffer pick matrices (collapse hidden instances cleanly)
     for (const group of this.instancedGroups.values()) {
       let dirty = false;
       group.memberIds.forEach((id, idx) => {
@@ -696,9 +921,15 @@ export class CadViewport {
           ? this.matrixFromTransform(pose.translation, pose.quaternion)
           : this.hiddenZeroMatrix;
         group.instMesh.setMatrixAt(idx, m);
+        group.pickInstMesh?.setMatrixAt(idx, m);
         dirty = true;
       });
-      if (dirty) group.instMesh.instanceMatrix.needsUpdate = true;
+      if (dirty) {
+        group.instMesh.instanceMatrix.needsUpdate = true;
+        if (group.pickInstMesh) {
+          group.pickInstMesh.instanceMatrix.needsUpdate = true;
+        }
+      }
     }
 
     this.rebuildHighlight();
@@ -750,9 +981,9 @@ export class CadViewport {
 
     for (const { target, color, opacity } of targets) {
       if (!target.instanceId || !target.definitionId) continue;
-      const vis = this.instanceVisuals.get(target.instanceId);
+      const instMatrix = this.getInstanceWorldMatrix(target.instanceId);
       const geoEntry = this.defGeometries.get(target.definitionId);
-      if (!vis?.mesh || !geoEntry) continue;
+      if (!instMatrix || !geoEntry) continue;
 
       if (target.kind === "face") {
         const { positions, indices, faceIds } = geoEntry.raw;
@@ -784,8 +1015,8 @@ export class CadViewport {
           });
           const hMesh = new THREE.Mesh(hGeo, hMat);
           hMesh.matrixAutoUpdate = false;
-          hMesh.matrix.copy(vis.mesh.matrix);
-          hMesh.matrixWorld.copy(vis.mesh.matrix);
+          hMesh.matrix.copy(instMatrix);
+          hMesh.matrixWorld.copy(instMatrix);
           this.highlightRoot.add(hMesh);
         }
       } else if (target.kind === "edge") {
@@ -806,8 +1037,8 @@ export class CadViewport {
           const eLines = new THREE.LineSegments(eGeo, eMat);
           eLines.renderOrder = 18;
           eLines.matrixAutoUpdate = false;
-          eLines.matrix.copy(vis.mesh.matrix);
-          eLines.matrixWorld.copy(vis.mesh.matrix);
+          eLines.matrix.copy(instMatrix);
+          eLines.matrixWorld.copy(instMatrix);
           this.highlightRoot.add(eLines);
         }
       } else if (target.kind === "port" && target.portUuid) {
@@ -818,7 +1049,7 @@ export class CadViewport {
           const ringMat = new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, depthTest: false });
           const ring = new THREE.Mesh(ringGeo, ringMat);
           ring.renderOrder = 22;
-          const pos = new THREE.Vector3(...port.origin_mm).applyMatrix4(vis.mesh.matrix);
+          const pos = new THREE.Vector3(...port.origin_mm).applyMatrix4(instMatrix);
           ring.position.copy(pos);
           ring.lookAt(this.camera.position);
           this.highlightRoot.add(ring);
@@ -844,6 +1075,7 @@ export class CadViewport {
     const disposeTransientGeos =
       group === this.highlightRoot ||
       group === this.overlayRoot ||
+      group === this.snapPreviewRoot ||
       group === this.forceVectorRoot ||
       group === this.portRoot;
     while (group.children.length > 0) {
@@ -911,6 +1143,7 @@ export class CadViewport {
     this.clearGroup(this.portRoot);
     this.clearGroup(this.highlightRoot);
     this.clearGroup(this.overlayRoot);
+    this.clearGroup(this.snapPreviewRoot);
     this.clearGroup(this.forceVectorRoot);
     this.controls.dispose();
     this.picker.dispose();

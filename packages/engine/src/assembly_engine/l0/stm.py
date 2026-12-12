@@ -115,7 +115,7 @@ class STMManager:
         return self._doc
 
     def restore_from_checkpoint(self) -> bool:
-        """Recover the last committed STM snapshot after a sidecar crash/restart."""
+        """Recover the last committed STM snapshot AND persisted Undo history after a sidecar crash/restart."""
         if not self._checkpoint_path or not self._checkpoint_path.exists():
             return False
         raw = json.loads(self._checkpoint_path.read_text(encoding="utf-8"))
@@ -125,6 +125,33 @@ class STMManager:
         self._doc = AssemblyDocument.from_dict(doc_dict)
         self._undo_stack.clear()
         self._redo_stack.clear()
+
+        saved_history = raw.get("undo_history")
+        if isinstance(saved_history, list) and len(saved_history) >= 1:
+            restored: list[TransactionEntry] = []
+            max_tx = self._tx_seq
+            for item in saved_history:
+                if not isinstance(item, dict) or not isinstance(item.get("snapshot"), dict):
+                    continue
+                tx_id = int(item.get("tx_id") or (len(restored) + 1))
+                max_tx = max(max_tx, tx_id)
+                restored.append(
+                    TransactionEntry(
+                        tx_id=tx_id,
+                        revision=int(item.get("revision", 0)),
+                        label=str(item.get("label") or "Recovered Snapshot"),
+                        timestamp=float(item.get("timestamp") or time.time()),
+                        snapshot=deepcopy(item["snapshot"]),
+                    )
+                )
+            if restored:
+                self._tx_seq = max_tx
+                self._undo_stack = restored[-self._max_history :]
+                # Ensure tip matches restored document revision
+                if self._undo_stack[-1].revision != self._doc.revision:
+                    self._push_snapshot("Recovered STM Checkpoint", persist=False)
+                return True
+
         self._push_snapshot("Recovered STM Checkpoint", persist=False)
         return True
 
@@ -143,15 +170,26 @@ class STMManager:
         if persist:
             self._persist_checkpoint()
 
-    def _persist_checkpoint(self) -> None:
+    def _persist_checkpoint(self, *, max_persisted_undo: int = 16) -> None:
         if not self._checkpoint_path:
             return
         self._checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        persisted_entries = [
+            {
+                "tx_id": e.tx_id,
+                "revision": e.revision,
+                "label": e.label,
+                "timestamp": e.timestamp,
+                "snapshot": e.snapshot,
+            }
+            for e in self._undo_stack[-max_persisted_undo:]
+        ]
         payload = {
-            "schema_version": 1,
+            "schema_version": 2,
             "saved_at": time.time(),
             "revision": self._doc.revision,
             "document": self._doc.to_dict(),
+            "undo_history": persisted_entries,
         }
         tmp_path = self._checkpoint_path.with_suffix(".tmp")
         tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")

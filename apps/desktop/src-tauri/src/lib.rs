@@ -1,8 +1,34 @@
+mod dialogs;
 mod shm;
 mod sidecar;
 
+use dialogs::FileFilterSpec;
 use sidecar::{KernelStatus, SidecarSupervisor};
 use tauri::{ipc::Response, Manager, State};
+
+#[tauri::command]
+fn pick_open_file(
+    title: Option<String>,
+    filters: Option<Vec<FileFilterSpec>>,
+) -> Result<Option<String>, String> {
+    let t = title.unwrap_or_else(|| "Open File".to_string());
+    let f = filters.unwrap_or_default();
+    dialogs::open_file_dialog(&t, &f)
+}
+
+#[tauri::command]
+fn pick_save_file(
+    title: Option<String>,
+    default_name: Option<String>,
+    default_ext: Option<String>,
+    filters: Option<Vec<FileFilterSpec>>,
+) -> Result<Option<String>, String> {
+    let t = title.unwrap_or_else(|| "Save File".to_string());
+    let dn = default_name.unwrap_or_else(|| "assembly_export".to_string());
+    let de = default_ext.unwrap_or_default();
+    let f = filters.unwrap_or_default();
+    dialogs::save_file_dialog(&t, &dn, &de, &f)
+}
 
 #[tauri::command]
 fn kernel_status(sup: State<'_, SidecarSupervisor>) -> KernelStatus {
@@ -69,6 +95,7 @@ pub fn run() {
             if let tauri::WindowEvent::Destroyed = event {
                 let sup = window.app_handle().state::<SidecarSupervisor>();
                 sup.stop();
+                shm::clear_shm_cache();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -76,6 +103,8 @@ pub fn run() {
             restart_kernel,
             read_shm_meshes,
             read_shm_poses,
+            pick_open_file,
+            pick_save_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Assembly Engine Client");

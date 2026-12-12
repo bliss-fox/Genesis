@@ -33,10 +33,25 @@ interface TauriInternals {
   invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
 
+interface TauriGlobalEvent {
+  listen: <T = unknown>(
+    event: string,
+    handler: (ev: { payload: T }) => void
+  ) => Promise<() => void>;
+}
+
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: TauriInternals;
+    __TAURI__?: {
+      event?: TauriGlobalEvent;
+    };
   }
+}
+
+export interface FileFilterSpec {
+  name: string;
+  extensions: string[];
 }
 
 export interface KernelHealth {
@@ -57,6 +72,7 @@ export interface TauriKernelStatus {
   auth_token: string;
   mesh_tag: string;
   pose_tag: string;
+  python_runtime_mode?: string;
   circuit_open: boolean;
   last_error: string | null;
 }
@@ -121,6 +137,55 @@ export class EngineClient {
   async restartTauriKernel(): Promise<TauriKernelStatus | null> {
     if (!this.isTauri || !window.__TAURI_INTERNALS__) return null;
     return window.__TAURI_INTERNALS__.invoke<TauriKernelStatus>("restart_kernel");
+  }
+
+  subscribeTauriKernelStatus(onStatus: (status: TauriKernelStatus) => void): () => void {
+    const listener = window.__TAURI__?.event?.listen;
+    if (!this.isTauri || !listener) return () => {};
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    listener<TauriKernelStatus>("kernel-status", (ev) => {
+      if (disposed || !ev?.payload) return;
+      const st = ev.payload;
+      if (st.rpc_url) this.baseUrl = st.rpc_url;
+      if (st.auth_token) {
+        this.authToken = st.auth_token;
+        this.authLoaded = true;
+      }
+      onStatus(st);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }
+
+  async pickOpenFile(title: string, filters: FileFilterSpec[]): Promise<string | null> {
+    if (!this.isTauri || !window.__TAURI_INTERNALS__) return null;
+    return window.__TAURI_INTERNALS__.invoke<string | null>("pick_open_file", {
+      title,
+      filters,
+    });
+  }
+
+  async pickSaveFile(
+    title: string,
+    defaultName: string,
+    defaultExt: string,
+    filters: FileFilterSpec[]
+  ): Promise<string | null> {
+    if (!this.isTauri || !window.__TAURI_INTERNALS__) return null;
+    return window.__TAURI_INTERNALS__.invoke<string | null>("pick_save_file", {
+      title,
+      defaultName,
+      defaultExt,
+      filters,
+    });
   }
 
   private buildHeaders(extra: Record<string, string> = {}): Record<string, string> {

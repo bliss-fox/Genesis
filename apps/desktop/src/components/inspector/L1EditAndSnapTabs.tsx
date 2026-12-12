@@ -40,7 +40,7 @@ interface L1EditAndSnapTabsProps {
   onCreateStockBridge: (params: Record<string, unknown>) => void;
   onToggleModifier: (definitionId: string, opId: string, enabled: boolean) => void;
   onRemoveModifier: (definitionId: string, opId: string) => void;
-  onCreatePortFromFace: (definitionId: string, faceId: number, interfaceType: string) => void;
+  onCreatePortFromFace: (definitionId: string, faceId: number, interfaceType: string, edgeId?: number) => void;
   onUpdateStiffness: (definitionId: string, portUuid: string, kDiag: number[]) => void;
 }
 
@@ -441,14 +441,16 @@ export const L1EditAndSnapTabs: React.FC<L1EditAndSnapTabsProps> = ({
             <span className="chip chip-accent">{target.pickTimeUs} µs</span>
           </div>
           <p className="muted"><PickInfo def={selectedDef} target={target} /></p>
-          {target.kind === "face" && <button className="btn btn-primary" disabled={busy} onClick={() =>
-            onCreatePortFromFace(selectedDef.definition_id, target.brepId, "clamp-plane")}>
-            <Plus size={15} /> 从所选面创建接口
-          </button>}
+          <button className="btn btn-primary" disabled={busy} onClick={() =>
+            target.kind === "edge"
+              ? onCreatePortFromFace(selectedDef.definition_id, 0, "", target.brepId)
+              : onCreatePortFromFace(selectedDef.definition_id, target.brepId, "")}>
+            <Plus size={15} /> 从所选{target.kind === "face" ? "面" : "边"}创建接口
+          </button>
         </section>
       )}
       {!target && !selectedPort && (
-        <section className="card muted">当前零件暂无接口。请在视口中点选面，再从这里创建接口。</section>
+        <section className="card muted">当前零件暂无接口。请在视口中点选面、圆边或直边，再从这里创建接口。</section>
       )}
       {selectedPort && (
         <section className="card" style={{ overflowWrap: "anywhere" }}>

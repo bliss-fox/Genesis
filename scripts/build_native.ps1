@@ -19,6 +19,7 @@ param(
     [switch]$EnableOndsel,
     [switch]$EnableCoal,
     [switch]$EnableChrono,
+    [switch]$StageEmbeddedRuntime,
     [string]$StagePythonRuntime = ""
 )
 
@@ -78,10 +79,24 @@ if ($BuildDesktop) {
     if ($PydFile) {
         Copy-Item -Force $PydFile.FullName $EngineResDir
     }
-    if ($StagePythonRuntime -and (Test-Path $StagePythonRuntime)) {
+    if ($StageEmbeddedRuntime) {
+        $PyExe = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+        Write-Host "Staging trimmed standalone Python 3.12 runtime + isolated-PATH self-test (ADR-005)..." -ForegroundColor Cyan
+        & $PyExe (Join-Path $RepoRoot "scripts\stage_embedded_runtime.py") --target $ResDir
+        if ($LASTEXITCODE -ne 0) {
+            throw "Embedded Python runtime staging or isolated-PATH self-test failed!"
+        }
+    } elseif ($StagePythonRuntime -and (Test-Path $StagePythonRuntime)) {
         Write-Host "Staging embedded Python runtime from $StagePythonRuntime -> $ResDir\runtime\python" -ForegroundColor Cyan
         New-Item -ItemType Directory -Force -Path (Join-Path $ResDir "runtime") | Out-Null
         Copy-Item -Recurse -Force $StagePythonRuntime (Join-Path $ResDir "runtime\python")
+        $PyExe = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+        & $PyExe (Join-Path $RepoRoot "scripts\stage_embedded_runtime.py") --target $ResDir --verify-only
+        if ($LASTEXITCODE -ne 0) {
+            throw "Staged Python runtime failed isolated-PATH self-test!"
+        }
+    } elseif (-not (Test-Path (Join-Path $ResDir "runtime\python\python.exe"))) {
+        Write-Warning "No embedded Python runtime staged under $ResDir\runtime\python! Pass -StageEmbeddedRuntime to produce a true zero-config green installer (AGENTS.md §2.4)."
     }
     Push-Location $DesktopDir
     try {
