@@ -1,7 +1,27 @@
 # 真实装配引擎客户端 — 工程架构与技术选型设计书
 
 > [!IMPORTANT]
-> **核心架构原则**：以工程真值为第一性原则，彻底剥离 BOM/ERP/选型业务流与重型桌面 CAD 进程外壳；通过 **“现代轻量桌面外壳 + 内存级 C++20/Python 混合微内核”**，打通 **L1 精确 B-Rep 几何 → L2 虚约束容错机构运动 → L3 可装性与精确干涉 → L4 整机动力学与紧配合接触物理** 全链路。
+> **核心架构原则**：以工程真值为第一性原则，彻底剥离 BOM/ERP/选型业务流与重型桌面 CAD 进程外壳；通过 **“现代轻量桌面外壳 + 内存级原生扩展/Python 混合微内核”**，打通 **L1 精确 B-Rep 几何 → L2 虚约束容错机构运动 → L3 可装性与精确干涉 → L4 整机动力学与紧配合接触物理** 全链路。
+>
+> **防跑偏契约**：本文件是唯一架构基线；所有相对初版理想蓝图的务实演进均登记在 [DECISIONS.md](./DECISIONS.md)（ADR），跨会话开发红线见仓库根目录 [AGENTS.md](../AGENTS.md)，自动化红线门禁见 [tests/test_architecture_gates.py](../tests/test_architecture_gates.py)。
+
+---
+
+## 0. 当前真实达成状态矩阵（Reality Status Matrix）
+
+> 本表如实反映当前仓库主干状态，**禁止把未接通的脚手架或延后项标为已完成**。每个垂直切片完成后同步刷新此表。
+
+| 架构层级 | 当前真实实现 | 状态 | 关键缺口 / 演进依据 |
+| :--- | :--- | :--- | :--- |
+| **桌面外壳 & IPC** | Tauri v2 + WebGL2 + 32-bit ID-Buffer + Windows SHM (Seqlock) + 本地鉴权 HTTP 控制通道 | `[部分落地]` | 缺原生文件框、缺 3D 自由拖拽磁吸、缺 `InstancedMesh` 拾取、缺内嵌 Python 绿色运行时（见 ADR-004/005） |
+| **C++20 `asm_kernel.pyd`** | 已编出 `.pyd`，`ShmWriter` 仅单测调用；OCCT/Eigen/Ondsel/Coal/Chrono 均未编入 | `[Slice 1 接线]` | 按 ADR-001 收敛职责：Slice 1 先将 `ShmWriter` 接入生产路径，后续按需编入头文件 `Eigen` 与 `Ondsel` 扩展 |
+| **L0 事务与修饰栈** | STM 原子回滚 + 非破坏性修饰栈 + STEP 热重载 + 无 TNP 演化 | `[已落地 / 缺子装配]` | 缺嵌套子装配树（Slice 2）、重启丢 Undo 栈（Slice 3） |
+| **L1 B-Rep / Port / 算子** | Python `OCP`（原生 OCCT 7.9）5 算子 + `Decimal` Port + $\mathbf{K}_{6\times 6}$ + 规则分类 | `[部分落地]` | Slice 1 修 `StockBridgeOp` 负向偏移与单面多孔组；Slice 2 接 `XCAF` 装配树与更多特征；ML 模型延后（ADR-004） |
+| **L2 机构运动学** | `scipy` QR/SVD 秩揭示降阶 + SE(3) 求解器（丝杠/同步带耦合、居中、硬限位） | `[原型落地]` | 待用真实多零件 STEP 压测（Slice 2）；按压测决定编入 `Eigen` / `OndselSolver`（ADR-001） |
+| **L3 干涉与可装性** | `python-fcl` BVH 3 子步扫掠 + OCCT 窄相精确 `mm³` + 轴向走廊 + 螺纹/压配白名单 | `[Slice 1 修真值]` | Slice 1 解除外部 STEP 螺钉白名单硬编码、自动推导公差过盈；后续评估凸分解 CCD |
+| **L4-A 整机动力学** | 单平移体粘弹性 `ChLinkBushing` 平衡 + 电机 $\tau-\omega$ 包络校核 | `[Slice 1 止血 → Slice 4 升级]` | Slice 1 禁止旋转副静默误算并恢复 `Fraction` 精度；Slice 4 接入 `pychrono` 多体与非光滑接触（ADR-003） |
+| **L4-B 紧配合接触** | 自定义圆柱轴孔 `Warp` GPU/CPU 核函数 + 蒙特卡洛 + 鉴权 LAN 卸载 | `[Slice 1 止血 → Slice 4 升级]` | Slice 1 修 Port 坐标系偏差投影、MC/LAN 透传 ROI SDF、提升 ROI 精度；Windows 统一走 `Warp/Newton`，Drake 延后至 Linux/LAN（ADR-002） |
+| **标准交付 & 验真账单** | STEP AP242 + 实例化 OpenUSD + JSON 验真账单 | `[Slice 1 修真值]` | Slice 1 封堵未检误报 `PASS` 漏洞、纳入 `l3_corridor`、补 `glTF/.glb` 导出；Slice 2 补 `XCAF` 树导出 |
 
 ---
 
@@ -30,19 +50,19 @@
 flowchart LR
     subgraph Client["前台窗口进程：装配引擎客户端外壳 (Tauri v2)"]
         UI["React / TypeScript 工程工作台 (装配树 / 修饰栈 / 自由度表 / τ-ω 扭矩曲线)"]
-        VP["Three.js (WebGPU 优先 / WebGL2 回退) 120FPS 工业 PBR 视口"]
+        VP["Three.js (WebGL2 基线 / WebGPU 延后) 120FPS 工业 PBR 视口"]
         Pick["GPU 离屏 ID-Buffer (微秒级拾取精确 B-Rep 面 / 边 / Port)"]
     end
 
-    subgraph Bridge["本地零延迟双通道 IPC"]
-        RPC["控制通道 (Local Binary RPC): 几十字节动作事务指令"]
-        SHM["数据通道 (Windows Shared Memory mmap): 零拷贝网格 & 每帧 ~5KB 位姿力学流"]
+    subgraph Bridge["本地低延迟双通道 IPC"]
+        RPC["控制通道 (Local Authenticated HTTP/JSON): 几十字节动作事务指令"]
+        SHM["数据通道 (Windows Shared Memory mmap + Seqlock): 零拷贝网格 & 每帧 ~5KB 位姿流"]
     end
 
-    subgraph Kernel["后台计算进程：装配引擎本地内核 (Python 3.12 + C++20)"]
+    subgraph Kernel["后台计算进程：装配引擎本地内核 (Python 3.12 + C++20 热点扩展)"]
         STM["L0: STM 原子事务状态机 & 非破坏性 Modifier Stack"]
-        CPP["C++20 asm_kernel.pyd (nanobind): OCCT 7.9 + Eigen SVD + OndselSolver + Coal + Chrono"]
-        PY["Python 3.12 编排层: AI Port 语义分类 + OpenUSD + Newton (Warp GPU SDF) / Drake"]
+        CPP["C++20 asm_kernel.pyd (nanobind): ShmWriter + Eigen SVD (+ 按需 Ondsel 扩展)"]
+        PY["Python 3.12 编排层 + 预编译原生库: OCP (OCCT 7.9) + FCL/Coal + PyChrono + OpenUSD + Warp/Newton"]
     end
 
     UI <--> RPC <--> PY
@@ -125,12 +145,12 @@ flowchart TD
 2. **窄相精确 B-Rep 核验与工程白名单（`OCCT`）**：仅对宽相筛出距离 `< ε` 的候选对调用 `BRepExtrema_DistShapeShape` / `BRepAlgoAPI_Common` 计算精确最小间隙与 `mm³` 级干涉体积；自动对照 `Port` 连接表豁免合法的公称螺纹啮合（如 M6 螺钉与 M6 底孔重叠体积）及设计过盈压配对。
 
 ### 3.5 L4：双支路真实物理层（先 L4-A，后 L4-B）
-* **第一优先级落地 — L4-A 整机机电多体动力学（`Project Chrono` + `Chrono::Cascade`）**：
-  - 在 C++ 内存内将 `OCCT` 的 `TopoDS_Shape` 零拷贝直传给 `Chrono` 提取精确质量与惯量张量；
-  - **静不定结构真实受力解法**：主驱动副映射为 `ChLinkMotor*` / 标准运动副，并联冗余支承（多滑块、双轴承座、多螺栓法兰）自动依据 `Port` 的 $(\mathbf{K}_{6\times 6}, \mathbf{C}_{6\times 6})$ 编译为 **`ChLinkBushing` 六维柔性力元**，结合非光滑接触（`ChSystemNSC` 干摩擦与硬限位），一次性算出各滑块/轴承真实倾覆载荷、悬臂末端弹性位姿偏差 $(\Delta \mathbf{x}, \Delta \boldsymbol{\theta})$，以及驱动电机全周期动态扭矩轨迹 $\tau(t) - \omega(t)$。
-* **第二阶段无缝接入 — L4-B 局部紧配合接触插装（`NVIDIA Newton` / `MIT Drake`）**：
-  - 仅截取目标配合副 `Port ROI`（例如 `30×30×50 mm` 局部轴孔端面区域）生成高分辨率 SDF / 水弹性压力网格；
-  - 将 L4-A 算出的真实末端下垂偏差 $(\Delta \mathbf{x}, \Delta \boldsymbol{\theta})$ 与浮动夹爪/机构柔度作为初始边界条件输入：本机具备 NVIDIA GPU 时优先走 **`Newton (Warp)` GPU 连续 SDF 水弹性接触**（支持多公差偏置并行压测），纯 CPU 环境自动回退至 **`Drake` 确定性水弹性接触**，输出楔死/卡阻（Jamming）判定、导向倒角自对中轨迹与最大插装阻力 $F_{\max}$。
+* **第一优先级落地 — L4-A 整机机电多体动力学（`Project Chrono` / `pychrono`，见 ADR-003）**：
+  - 将 `OCCT` 提取的精确质量与 3×3 惯量张量直传给多体动力学引擎；
+  - **静不定结构真实受力解法**：主驱动副支持平移与旋转驱动（严禁静默误算），并联冗余支承（多滑块、双轴承座、多螺栓法兰）自动依据 `Port` 的 $(\mathbf{K}_{6\times 6}, \mathbf{C}_{6\times 6})$ 编译为 **`ChLinkBushing` 六维柔性力元**，在 Slice 4 升级至 `pychrono` `ChSystemNSC` 非光滑干摩擦与硬限位冲击，算出各滑块/轴承真实倾覆载荷、悬臂末端弹性位姿偏差 $(\Delta \mathbf{x}, \Delta \boldsymbol{\theta})$，以及驱动电机全周期动态扭矩轨迹 $\tau(t) - \omega(t)$（精确 `Fraction` 单位换算）。
+* **第二阶段无缝接入 — L4-B 局部紧配合接触插装（Windows 本地 `Warp / NVIDIA Newton`，`Drake` 仅作可选 Linux/LAN 节点，见 ADR-002）**：
+  - 仅截取目标配合副 `Port ROI`（例如 `30×30×50 mm` 局部轴孔端面区域）按需生成高精度 SDF / 水弹性压力网格（单次插装、蒙特卡洛与 LAN 远程卸载均完整透传 ROI）；
+  - 将 L4-A 算出的真实末端下垂偏差 $(\Delta \mathbf{x}, \Delta \boldsymbol{\theta})$ **按目标 `Port` 的真实世界旋转矩阵投影到局部端面坐标系**后注入：本机具备 NVIDIA GPU 时自动走 `Warp / Newton` `cuda:0` 加速，无独显时自动回退至同源 `Warp CPU` 多核求解，输出楔死/卡阻（Jamming）判定、导向倒角自对中轨迹与最大插装阻力 $F_{\max}$。
 
 ---
 
@@ -165,23 +185,32 @@ flowchart TD
 *(排雷备忘：严禁引入 `SolveSpace / libslvs`、`Dune3D` 或 `Qt GPL 模块` 等 GPL-3.0 强传染性代码。)*
 
 ### 5.2 Windows 开箱即用打包方案
-* **构建工具链**：C++20 原生层通过 `CMake + Ninja + MSVC 2022 (vcpkg)` 编译为单一扩展模块 `asm_kernel.pyd`；Python 运行时依赖通过 `Pixi / conda-forge` 锁定二进制版本。
-* **零环境配置安装包**：安装包内嵌独立裁剪版 `Python 3.12` 与所需动态库，与用户电脑系统环境完全隔离；`Warp / Newton` 自带运行时 JIT，**用户无需安装庞大 CUDA Toolkit**（有 NVIDIA 显卡驱动即启用 GPU 加速，轻薄本无独显时自动无感切换至多核 CPU 模式）。
+* **构建工具链**：C++20 热点扩展层（`ShmWriter` / `Eigen` 等，见 ADR-001）通过 `CMake + Ninja + MSVC 2022` 编译为 `asm_kernel.pyd`；Python 运行时与预编译原生包（`OCP`、`python-fcl`/`coal`、`pychrono`、`warp-lang`、`usd-core`）通过 `Pixi / conda-forge` 锁定二进制版本。
+* **零环境配置安装包**：安装包内嵌独立裁剪版 `Python 3.12` 与所需动态库，与用户电脑系统环境完全隔离；`Warp / Newton` 自带运行时 JIT，**用户无需安装庞大 CUDA Toolkit**（有 NVIDIA 显卡驱动即启用 GPU 加速，轻薄本无独显时自动无感切换至多核 CPU 模式）。打包后必须通过**屏蔽系统 PATH 的隔离环境 `/health` 启动自检**（ADR-005）。
 
 ---
 
-## 6. 分阶段实施路线图（M1 → M4）
+## 6. 契约驱动垂直切片路线图（Slice 0 → Slice 4）
 
-1. **M1 — 双进程客户端底座 + L0/L1 磁吸快装与在位编辑闭环**
-   - 打通 `Tauri v2 + Three.js (WebGPU/WebGL2)` ↔ `C++20 asm_kernel.pyd + Python 3.12` 共享内存网格传输与 GPU `ID-Buffer` 微秒级面/边拾取；
-   - 实现外部 STEP 导入热重载、确定性特征提取 + `Port` 磁吸吸附落位；
-   - 落地 **5 个在位轻量特征编辑算子**（含一键反推打孔配紧固件）、非破坏性 `Modifier Stack`、`STM` 原子撤销回滚与基于 `OCCT Modified/Generated` 的无 TNP `Port` 继承，支持导出修改后的 `STEP AP242`。
-2. **M2 — L2 虚约束容错机构求解 + L3 可装性与精确干涉核验**
-   - 接入 `Eigen` QR/SVD 雅可比降阶器与内存级 `OndselSolver`（含迁入的居中、丝杠、同步带 C++ 算子与行程硬限位），支持视口内鼠标实时拖拽机构联动；
-   - 接入 `Coal` 全行程扫掠包络碰撞、轴向插装走廊检查，以及 `OCCT` 窄相精确干涉体积 + 螺纹/过盈工程白名单。
-3. **M3 — L4-A 整机多体动力学与电机扭矩实时校核闭环**
-   - 在 C++ 内核打通 `OCCT` → `Project Chrono (Chrono::Cascade)` 零拷贝惯量传递与 `Port` 六维刚度 $\mathbf{K}_{6\times 6} \to$ `ChLinkBushing` 静不定编译；
-   - 客户端底部上线仿真时间轴（Timeline Scrubber）、3D 视口轴承/导轨动态反力矢量可视化，以及右侧实时联动的电机 $\tau(t) - \omega(t)$ 工作点包络校核面板。
-4. **M4 — L4-B 局部紧配合接触插装 + 局域网重算力节点卸载**
-   - 实现 `Port ROI` 局部高精度 SDF 按需提取，打通 L4-A 末端弹性位姿偏差向 `NVIDIA Newton (GPU SDF)` / `MIT Drake (CPU)` 的边界注入；
-   - 上线楔死/卡阻诊断、插装阻力曲线与局域网算力节点（如 DGX）远程卸载开关，支撑大批量公差蒙特卡洛插装良率压测。
+> 每个切片必须遵循：**先写门禁红灯 → 代码实现打绿 → 同步更新 §0 状态矩阵 → 独立小步 Commit**（严禁跨切片大爆炸提交）。
+
+0. **Slice 0 — 防跑偏契约底座（当前已完成）**
+   - 落地 `AGENTS.md`（跨会话红线）、`docs/DECISIONS.md`（ADR-001~005）、修订 `docs/ARCHITECTURE.md` 真实状态矩阵，并建立 `tests/test_architecture_gates.py` 自动化真值与诚实度门禁。
+1. **Slice 1 — 工程真值止血与热路径诚实接线**
+   - 封堵 `verification_bill.py` 未检误报 `PASS` 漏洞并纳入 `l3_corridor`；
+   - 修复 `dynamics_engine.py` 旋转副静默误算，恢复 `motor_envelope.py` 精确 `Fraction` 换算；
+   - 修复 `workspace.py` L4-A→L4-B 按目标 Port 世界旋转矩阵投影偏差，打通 MC 与 LAN 远程卸载 ROI SDF 透传；
+   - 解除 `narrowphase_occt.py` 外部 STEP 螺钉白名单硬编码，修复 `StockBridgeOp` 负向偏移与 `occt_backend.py` 单面多孔组提取；
+   - 生产 `SharedMemoryChannel` 真正接入已编出的 C++ `asm_kernel.ShmWriter`，修正 `scripts/check_env.py` 误报，补齐 `glTF/.glb` 导出；将 Slice 1 全部红线门禁打绿。
+2. **Slice 2 — 真实多零件工业 STEP（`XCAF`）与特征完备性**
+   - 接入 OCCT `STEPCAFControl_Reader/Writer` 与 `SceneGraph` 嵌套子装配树（保留名称/颜色/实例复用）；
+   - 补齐沉头/倒角/螺纹等更多 Port 自动提取 + 视口手动选面提 Port；
+   - 引入 1–2 套真实多零件外部 STEP 黄金夹具，完成端到端导入、L2 收敛与 L3 性能基准压测。
+3. **Slice 3 — 真客户端交互闭环与零配置绿色交付**
+   - 落地 3D 视口自由拖拽靠近实时磁吸、`InstancedMesh` 紧固件 `ID-Buffer` 拾取、Tauri 原生文件打开/保存框（移除 `window.prompt`）；
+   - `shm.rs` 持久映射句柄缓存 + 崩溃恢复事件推送 + `stm.py` 检查点持久化最近 Undo 栈；
+   - 落地内嵌 Python 3.12 的 `Pixi / conda-forge` 真绿色 MSI/NSIS 打包，并完成隔离 PATH 自检与真机 Windows WebView2 GUI 实测。
+4. **Slice 4 — 重型物理求解器升级（按压测数据驱动）**
+   - L4-A 接入 `pychrono` 实现多刚体惯性耦合、`ChLinkBushing` 与 `ChSystemNSC` 非光滑干摩擦/硬限位；
+   - L4-B 提升 ROI SDF 精度至亚百微米级并采用精确三角面有符号距离，评估演进至 `NVIDIA Newton` 通用紧配合接触；
+   - 根据 Slice 2 真实 STEP 压测热点，决定将 `Eigen3` / `OndselSolver` 编入 `asm_kernel.pyd`。

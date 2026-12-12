@@ -1,0 +1,377 @@
+"""Automated Architecture Fitness, Honesty & Engineering Truth Gates.
+
+Anti-Drift Contract (`AGENTS.md` + `docs/DECISIONS.md`):
+- Group A (Permanent Invariants): Must remain GREEN on every commit.
+- Group B (Slice 1 Truth & Honesty Gates): Encodes the known P0/P1 truth boundary bugs
+  from the Dec 12 audit as executable red-to-green gates before code edits begin.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import threading
+
+import pytest
+
+from assembly_engine.domain.kinematics import InterferenceWhitelistEntry
+from assembly_engine.domain.math3d import Transform3D, transform_point
+from assembly_engine.domain.modifiers import HolePatternOp, StockBridgeOp
+from assembly_engine.export.verification_bill import build_verification_bill
+from assembly_engine.ipc.shm_stream import SharedMemoryChannel
+from assembly_engine.kernel.occt_backend import BRepKernel
+from assembly_engine.l0.workspace import AssemblyWorkspace
+from assembly_engine.l4b.remote_offload import create_offload_worker_server
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+# =============================================================================
+# Group A — Permanent Architecture & Compliance Invariants (Always GREEN)
+# =============================================================================
+
+
+def test_gate_architecture_contract_docs_exist() -> None:
+    """Anti-drift contract files MUST exist and stay populated."""
+    agents_md = REPO_ROOT / "AGENTS.md"
+    arch_md = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+    decisions_md = REPO_ROOT / "docs" / "DECISIONS.md"
+
+    assert agents_md.exists() and len(agents_md.read_text(encoding="utf-8")) > 500
+    assert arch_md.exists() and "Reality Status Matrix" in arch_md.read_text(encoding="utf-8")
+    assert decisions_md.exists() and "ADR-001" in decisions_md.read_text(encoding="utf-8")
+
+
+def test_gate_zero_gplv3_dependencies_in_manifests() -> None:
+    """AGENTS.md §2.6: Zero GPL-3.0 copyleft dependencies in closed-source client manifests."""
+    forbidden = ("libslvs", "solvespace", "dune3d", "pyqt5", "pyqt6", "pyside")
+    manifests = [
+        REPO_ROOT / "pyproject.toml",
+        REPO_ROOT / "apps" / "desktop" / "package.json",
+        REPO_ROOT / "apps" / "desktop" / "src-tauri" / "Cargo.toml",
+    ]
+    for path in manifests:
+        assert path.exists(), f"Missing manifest {path}"
+        lower = path.read_text(encoding="utf-8").lower()
+        for bad in forbidden:
+            assert bad not in lower, f"Forbidden GPL dependency {bad!r} found in {path}"
+
+
+def test_gate_native_capabilities_reporting_is_honest() -> None:
+    """AGENTS.md §2.4: backend_name must match compiled C++ OCCT capability."""
+    kernel = BRepKernel()
+    caps = kernel.native_capabilities()
+    if caps["occt"]:
+        assert kernel.backend_name == "asm_kernel_cpp"
+    else:
+        assert kernel.backend_name == "occt_7_9_ocp"
+
+
+# =============================================================================
+# Group B — Slice 1 Engineering Truth & Honesty Gates (Red -> Green Target)
+# =============================================================================
+
+
+def test_gate_verification_bill_never_passes_when_unverified_and_tracks_corridor() -> None:
+    """AGENTS.md §2.1: Unexecuted L2-L4 checks MUST NOT yield overall_passed=True; l3_corridor MUST be tracked."""
+    ws = AssemblyWorkspace()
+    try:
+        ws.load_m2_gantry_demo(include_obstacle=False)
+
+        # 1. Zero L2-L4 checks run -> MUST be incomplete, NOT overall_passed=True!
+        empty_bill = build_verification_bill(ws.document)
+        summary = empty_bill["summary"]
+        assert summary["overall_passed"] is False
+        assert summary.get("overall_status") == "incomplete"
+        assert len(summary.get("unverified_checks", [])) >= 4
+        assert "l3_corridor_insertable" in summary["checks"]
+        assert summary["checks"]["l3_corridor_insertable"] is None
+
+        # 2. Failed corridor check MUST force overall_status == "failed" and overall_passed == False!
+        failed_corridor_bill = build_verification_bill(
+            ws.document,
+            l2_solve={"converged": True, "verified_at_revision": ws.document.revision},
+            l3_static={"passed": True, "verified_at_revision": ws.document.revision},
+            l3_swept={"passed": True, "verified_at_revision": ws.document.revision},
+            l3_corridor={"insertable": False, "verified_at_revision": ws.document.revision},
+            l4a_dynamics={"motor_envelope": {"passed": True}, "verified_at_revision": ws.document.revision},
+            l4b_insertion={"passed": True, "verified_at_revision": ws.document.revision},
+        )
+        assert failed_corridor_bill["summary"]["checks"]["l3_corridor_insertable"] is False
+        assert failed_corridor_bill["summary"]["overall_passed"] is False
+        assert failed_corridor_bill["summary"].get("overall_status") == "failed"
+    finally:
+        ws.close()
+
+
+def test_gate_l4a_rejects_silent_miscalculation_on_revolute_drive() -> None:
+    """AGENTS.md §2.2: Setting a revolute joint as driven MUST NOT silently run prismatic screw-lead math."""
+    ws = AssemblyWorkspace()
+    try:
+        ws.load_m2_gantry_demo(include_obstacle=False)
+        ws.document.kinematic_joints["jnt-rail-L1"].is_driven = False
+        ws.document.kinematic_joints["jnt-motor-rev"].is_driven = True
+
+        try:
+            res = ws.run_l4a_simulation({"steps": 15})["dynamics"]
+        except ValueError as exc:
+            # Explicit refusal with clear diagnostic is compliant with §2.2
+            assert "revolute" in str(exc).lower() or "prismatic" in str(exc).lower()
+            return
+
+        # If revolute drive IS supported, it MUST explicitly report revolute mode (never silently prismatic!)
+        assert res.get("drive_joint_type") == "revolute"
+    finally:
+        ws.close()
+
+
+def test_gate_l3_thread_whitelist_works_for_external_step_fastener(tmp_path: Path) -> None:
+    """AGENTS.md §2.3: Real external STEP screws MUST be eligible for nominal thread annulus certification."""
+    ws = AssemblyWorkspace()
+    try:
+        ws.load_m2_gantry_demo(include_obstacle=False)
+
+        # Convert one seated M6 screw into a real external STEP asset (clearing standard_fastener generator_params)
+        screw_inst = next(
+            inst for inst in ws.document.instances.values() if inst.owner_modifier_id is not None
+        )
+        screw_def = ws.document.definitions[screw_inst.definition_id]
+        step_out = tmp_path / "external_m6_screw.step"
+        ws.kernel.export_step_ap242(
+            [(ws._evaluated_shapes[screw_def.definition_id], Transform3D())],
+            step_out,
+        )
+
+        screw_def.source.kind = "step_file"
+        screw_def.source.path = str(step_out)
+        screw_def.source.generator_params = {}
+
+        # Even with an explicit nominal_thread entry (or matching tapped hole), external STEP screw must certify!
+        ws.add_interference_whitelist(
+            InterferenceWhitelistEntry.create(
+                instance_a_id=screw_inst.instance_id,
+                instance_b_id="inst-gantry-bridge",
+                kind="nominal_thread",
+                thread_spec="M6",
+            )
+        )
+        rep = ws.verify_l3_static()["static_report"]
+        assert rep["passed"] is True, f"External STEP M6 screw falsely rejected: {rep['pairs']}"
+        assert rep["interference_count"] == 0
+        assert rep["whitelisted_count"] == 4
+    finally:
+        ws.close()
+
+
+def test_gate_l4a_to_l4b_handoff_respects_port_world_orientation_and_3d_vector() -> None:
+    """AGENTS.md §2.3: L4-A -> L4-B deflection injection MUST project 3D vector into target Port local frame."""
+    ws = AssemblyWorkspace()
+    try:
+        ws.load_m2_gantry_demo(include_obstacle=False)
+        ws.run_l4a_simulation({"steps": 15, "motor_preset_id": "servo_400w_standard"})
+        assert ws._last_dynamics is not None
+
+        # Target port on gantry bridge has world Z-axis = (0, 0, +1), so world X deflection (dx=0.30)
+        # lies strictly in the bore entry lateral plane!
+        bridge_def = ws.document.definitions["def-gantry-bridge"]
+        top_port = next(
+            p for p in bridge_def.ports if p.interface_type == "clamp-plane" and p.z_axis[2] > 0.9
+        )
+        ws._last_dynamics.l4b_handoff_deflection_mm = (0.30, 0.0, 0.0)
+        ws._last_dynamics.l4b_handoff_tilt_mrad = (0.0, 0.0, 0.0)
+
+        res = ws.run_l4b_insertion(
+            definition_id="def-gantry-bridge",
+            port_uuid=top_port.port_uuid,
+            inject_l4a_deflection=True,
+            config_dict={
+                "hole_diameter_mm": 14.018,
+                "peg_diameter_mm": 13.994,
+                "hole_chamfer_mm": 1.0,
+                "peg_chamfer_mm": 0.8,
+                "init_offset_x_mm": 0.0,
+                "init_offset_y_mm": 0.0,
+                "init_tilt_x_mrad": 0.0,
+                "init_tilt_y_mrad": 0.0,
+                "n_steps": 40,
+            },
+        )["insertion"]
+
+        cfg = res["config"]
+        injected_radial = math.hypot(cfg["init_offset_x_mm"], cfg["init_offset_y_mm"])
+        assert abs(injected_radial - 0.30) < 0.02, (
+            f"Expected ~0.30mm lateral projection from world dx=0.30 onto Z-normal port, got {injected_radial:.5f}mm"
+        )
+    finally:
+        ws.close()
+
+
+def test_gate_l4b_monte_carlo_and_lan_offload_preserve_roi_sdf() -> None:
+    """ADR-002: Both Monte Carlo and LAN offload MUST extract/transmit and bind the local Port ROI SDF."""
+    worker_srv = create_offload_worker_server("127.0.0.1", 0)
+    worker_port = worker_srv.server_address[1]
+    worker_thread = threading.Thread(target=worker_srv.serve_forever, daemon=True)
+    worker_thread.start()
+
+    ws = AssemblyWorkspace()
+    try:
+        ws.load_demo_assembly()
+        housing = ws.document.definitions["def-housing"]
+        bore_port = next(p for p in housing.ports if p.interface_type == "bearing-bore")
+
+        # 1. Local Monte Carlo with target Port MUST extract & bind ROI SDF
+        mc = ws.run_l4b_monte_carlo(
+            definition_id="def-housing",
+            port_uuid=bore_port.port_uuid,
+            num_trials=16,
+            config_dict={"n_steps": 40},
+        )["monte_carlo"]
+        assert mc.get("roi_sdf_grid_bound") is True
+        assert mc.get("roi") is not None
+        assert len(housing.geometry_cache.local_port_sdf_rois) >= 1
+
+        # 2. LAN offload single insertion MUST transmit ROI SDF so remote worker binds it
+        ws.configure_remote_offload(remote_url=f"http://127.0.0.1:{worker_port}", enabled=True)
+        remote_ins = ws.run_l4b_insertion(
+            definition_id="def-housing",
+            port_uuid=bore_port.port_uuid,
+            config_dict={"n_steps": 40},
+        )["insertion"]
+        assert remote_ins["executed_on"].startswith("remote_lan:")
+        assert remote_ins["roi_sdf_grid_bound"] is True
+    finally:
+        ws.close()
+        worker_srv.shutdown()
+        worker_srv.server_close()
+
+
+def test_gate_shm_production_channel_uses_native_cpp_writer_when_available() -> None:
+    """AGENTS.md §2.4 & ADR-001: Production SharedMemoryChannel MUST delegate to asm_kernel.ShmWriter when present."""
+    asm_kernel = pytest.importorskip("asm_kernel")
+    assert hasattr(asm_kernel, "ShmWriter")
+
+    shm = SharedMemoryChannel(
+        mesh_tag="Local\\GateNativeShmMesh_v1",
+        pose_tag="Local\\GateNativeShmPose_v1",
+        mesh_capacity_bytes=65536,
+        pose_capacity_bytes=65536,
+    )
+    try:
+        meta = shm.metadata()
+        assert meta.get("writer_backend") == "asm_kernel_cpp"
+    finally:
+        shm.close()
+
+
+def test_gate_stock_bridge_op_respects_negative_port_direction() -> None:
+    """AGENTS.md §2.3: StockBridgeOp MUST span from Port A toward Port B even when Port B is on Port A's -Z side."""
+    ws = AssemblyWorkspace()
+    try:
+        ws.load_demo_assembly()
+        base_def = ws.document.definitions["def-baseplate"]
+        top_port = next(
+            p for p in base_def.ports if p.interface_type == "clamp-plane" and p.z_axis[2] > 0.9
+        )
+        bot_port = next(
+            p for p in base_def.ports if p.interface_type == "clamp-plane" and p.z_axis[2] < -0.9
+        )
+        # Baseplate top is at Z=z_top (+Z normal); bottom is at Z=z_bot (-Z normal).
+        # Port B lies strictly on the -Z side of Port A!
+        z_top = float(top_port.origin_mm[2])
+        z_bot = float(bot_port.origin_mm[2])
+        res = ws.create_stock_bridge(
+            StockBridgeOp(
+                stock_kind="plate",
+                port_a_instance_id="inst-baseplate",
+                port_a_uuid=top_port.port_uuid,
+                port_b_instance_id="inst-baseplate",
+                port_b_uuid=bot_port.port_uuid,
+                width_mm=40.0,
+                depth_mm=40.0,
+                thickness_mm=abs(z_top - z_bot),
+            )
+        )
+        bridge_inst = ws.document.instances[res["instance_id"]]
+        bridge_def = ws.document.definitions[res["definition_id"]]
+        bmin_w = transform_point(bridge_inst.transform, bridge_def.geometry_cache.bbox_min_mm)
+        bmax_w = transform_point(bridge_inst.transform, bridge_def.geometry_cache.bbox_max_mm)
+        z_lo = min(bmin_w[2], bmax_w[2])
+        z_hi = max(bmin_w[2], bmax_w[2])
+        assert z_lo >= z_bot - 0.5 and z_hi <= z_top + 0.5, (
+            f"StockBridge extruded in wrong +Z direction: world Z span [{z_lo:.2f}, {z_hi:.2f}] expected [{z_bot:.2f}, {z_top:.2f}]"
+        )
+    finally:
+        ws.close()
+
+
+def test_gate_occt_extracts_multiple_bolt_patterns_on_same_planar_face() -> None:
+    """L1 Completeness: A single mounting plate with two distinct bolt patterns MUST yield both bolted-plane Ports."""
+    kernel = BRepKernel()
+    plate = kernel.make_plate_stock(200.0, 100.0, 16.0)
+    feats0 = kernel.extract_features(plate, part_name="DualPatternPlate")
+    top_port = next(p for p in feats0.candidate_ports if p.interface_type == "clamp-plane" and p.z_axis[2] > 0.9)
+
+    op_m6 = HolePatternOp(
+        hole_kind="tapped",
+        thread_spec="M6",
+        diameter_mm=5.0,
+        target_port_uuid=top_port.port_uuid,
+        positions_2d_mm=[(-70.0, -25.0), (-30.0, -25.0), (-70.0, 25.0), (-30.0, 25.0)],
+    )
+    plate1, _, ports1, _, feats1 = kernel.apply_modifier_with_features(
+        plate,
+        op_m6,
+        feats0.candidate_ports,
+        feats0.face_metadata,
+        feats0.edge_metadata,
+        part_name="DualPatternPlate",
+    )
+
+    op_m8 = HolePatternOp(
+        hole_kind="tapped",
+        thread_spec="M8",
+        diameter_mm=6.8,
+        target_port_uuid=top_port.port_uuid,
+        positions_2d_mm=[(30.0, -25.0), (70.0, -25.0), (30.0, 25.0), (70.0, 25.0)],
+    )
+    plate2, _, _, _, feats2 = kernel.apply_modifier_with_features(
+        plate1,
+        op_m8,
+        ports1,
+        feats1.face_metadata,
+        feats1.edge_metadata,
+        part_name="DualPatternPlate",
+    )
+
+    top_bolted = [
+        p
+        for p in feats2.candidate_ports
+        if p.interface_type == "bolted-plane" and p.z_axis[2] > 0.9
+    ]
+    threads = {p.pattern["thread"] for p in top_bolted if p.pattern}
+    assert len(top_bolted) >= 2 and {"M6", "M8"}.issubset(threads), (
+        f"Expected both M6 and M8 bolted-plane ports on top face, got {[(p.name, p.pattern) for p in top_bolted]}"
+    )
+
+
+def test_gate_check_env_native_build_ready_requires_runnable_cmake() -> None:
+    """AGENTS.md §2.4: check_env.py MUST NOT report native_cpp_asm_kernel_build_ready=True when cmake is absent."""
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "check_env.py")],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    # Extract the JSON object from stdout (Warp may print an init banner before JSON)
+    json_start = proc.stdout.find("{")
+    assert json_start >= 0, f"check_env.py produced no JSON: {proc.stdout}\n{proc.stderr}"
+    report = json.loads(proc.stdout[json_start:])
+
+    if not report["toolchains"]["cmake"]["installed"]:
+        assert report["summary"]["native_cpp_asm_kernel_build_ready"] is False, (
+            "check_env.py falsely reported native_cpp_asm_kernel_build_ready=True while cmake is not installed/in PATH"
+        )
