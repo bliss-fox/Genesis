@@ -25,10 +25,35 @@ from OCP.TopExp import TopExp
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 from OCP.TopTools import TopTools_IndexedMapOfShape
-from scipy.spatial import cKDTree
+import warp as wp
 
 from ..domain.math3d import make_orthonormal_frame
 from ..domain.scene_graph import AssemblyDocument, PartDefinition
+
+
+@wp.kernel
+def _bvh_exact_triangle_sdf_kernel(
+    mesh_id: wp.uint64,
+    gmin_x: float,
+    gmin_y: float,
+    gmin_z: float,
+    step_x: float,
+    step_y: float,
+    step_z: float,
+    max_dist: float,
+    out_sdf: wp.array3d(dtype=float),
+):
+    ix, iy, iz = wp.tid()
+    px = gmin_x + float(ix) * step_x
+    py = gmin_y + float(iy) * step_y
+    pz = gmin_z + float(iz) * step_z
+    q = wp.mesh_query_point_sign_normal(mesh_id, wp.vec3(px, py, pz), max_dist)
+    if q.result:
+        cp = wp.mesh_eval_position(mesh_id, q.face, q.u, q.v)
+        dist = wp.length(wp.vec3(px, py, pz) - cp)
+        out_sdf[ix, iy, iz] = q.sign * dist
+    else:
+        out_sdf[ix, iy, iz] = max_dist
 
 
 @dataclass
@@ -54,6 +79,7 @@ class LocalPortRoiSdf:
     sdf_grid: np.ndarray
     brep_roi_triangles: int = 0
     brep_feature_fused: bool = False
+    sdf_method: str = "warp_bvh_exact_triangle"
 
     def to_summary_dict(self) -> dict[str, Any]:
         return {
@@ -74,6 +100,7 @@ class LocalPortRoiSdf:
             "hole_depth_mm": round(self.hole_depth_mm, 3),
             "brep_roi_triangles": self.brep_roi_triangles,
             "brep_feature_fused": self.brep_feature_fused,
+            "sdf_method": self.sdf_method,
             "min_sdf_mm": round(float(self.sdf_grid.min()), 4),
             "max_sdf_mm": round(float(self.sdf_grid.max()), 4),
         }
@@ -195,7 +222,7 @@ def extract_port_roi_sdf(
     hole_chamfer_mm: float | None = None,
     hole_chamfer_angle_deg: float = 45.0,
     hole_depth_mm: float = 24.0,
-    grid_res: int = 32,
+    grid_res: int = 64,
 ) -> LocalPortRoiSdf:
     """Lazily extract a high-resolution local Port ROI SDF and record it in GeometryFidelityCache."""
     defn: PartDefinition | None = doc.definitions.get(definition_id) if definition_id else None
@@ -275,8 +302,9 @@ def extract_port_roi_sdf(
 
             fmap = TopTools_IndexedMapOfShape()
             TopExp.MapShapes_s(shape, TopAbs_FACE, fmap)
-            extra_centers: list[np.ndarray] = []
-            extra_normals: list[np.ndarray] = []
+            obs_verts_list: list[np.ndarray] = []
+            obs_tris_list: list[np.ndarray] = []
+            obs_vert_offset = 0
             for idx in range(1, fmap.Extent() + 1):
                 face = TopoDS.Face_s(fmap.FindKey(idx))
                 loc = TopLoc_Location()
@@ -323,8 +351,7 @@ def extract_port_roi_sdf(
                     continue
                 brep_roi_tris += cnt_in
 
-                # Only fuse intruding non-cylindrical B-Rep faces into the cavity SDF when the target
-                # Port is an actual bore/axis feature (not a blank clamp-plane used with custom virtual bore params!)
+                # Fuse intruding non-cylindrical B-Rep triangles via exact Warp BVH closest-point-on-triangle!
                 if port.interface_type in ("bearing-bore", "pilot-register", "shaft-axis", "fastener-axis"):
                     c_in = centers[in_roi]
                     r_in = np.sqrt(c_in[:, 0] ** 2 + c_in[:, 1] ** 2)
@@ -334,22 +361,42 @@ def extract_port_roi_sdf(
                         & (r_in < 0.5 * d_h - 0.15)
                     )
                     if np.any(inside_open_bore):
-                        fn = np.cross(v1[in_roi] - v0[in_roi], v2[in_roi] - v0[in_roi])
-                        fn_len = np.linalg.norm(fn, axis=1, keepdims=True)
-                        fn_unit = fn / np.maximum(fn_len, 1e-9)
-                        extra_centers.append(c_in[inside_open_bore])
-                        extra_normals.append(fn_unit[inside_open_bore])
+                        kept_tris = t_idx[in_roi][inside_open_bore]
+                        obs_verts_list.append(verts_roi.astype(np.float32))
+                        obs_tris_list.append((kept_tris + obs_vert_offset).astype(np.int32))
+                        obs_vert_offset += int(verts_roi.shape[0])
 
-            if extra_centers:
-                pts_obs = np.concatenate(extra_centers, axis=0)
-                nrm_obs = np.concatenate(extra_normals, axis=0)
-                tree = cKDTree(pts_obs)
-                grid_pts = np.stack([gx, gy, gz], axis=-1).reshape(-1, 3)
-                dists, nearest = tree.query(grid_pts, k=1)
-                # Signed projection against nearest intruding B-Rep face normal (negative = inside intruding solid)
-                vec_to_grid = grid_pts - pts_obs[nearest]
-                sign_dot = np.einsum("ij,ij->i", vec_to_grid, nrm_obs[nearest])
-                obs_sdf = np.where(sign_dot >= 0.0, dists, -dists).reshape(sdf.shape).astype(np.float32)
+            if obs_tris_list:
+                wp.init()
+                bvh_dev = "cuda:0" if wp.is_cuda_available() else "cpu"
+                all_v = np.ascontiguousarray(np.concatenate(obs_verts_list, axis=0), dtype=np.float32)
+                all_f = np.ascontiguousarray(np.concatenate(obs_tris_list, axis=0).reshape(-1), dtype=np.int32)
+                wp_mesh = wp.Mesh(
+                    points=wp.array(all_v, dtype=wp.vec3, device=bvh_dev),
+                    indices=wp.array(all_f, dtype=int, device=bvh_dev),
+                )
+                obs_sdf_wp = wp.zeros((nx, ny, nz), dtype=float, device=bvh_dev)
+                step_x = (2.0 * roi_half_xy) / max(nx - 1, 1)
+                step_y = (2.0 * roi_half_xy) / max(ny - 1, 1)
+                step_z = roi_depth / max(nz - 1, 1)
+                wp.launch(
+                    _bvh_exact_triangle_sdf_kernel,
+                    dim=(nx, ny, nz),
+                    inputs=[
+                        wp_mesh.id,
+                        float(-roi_half_xy),
+                        float(-roi_half_xy),
+                        float(roi_z_min),
+                        float(step_x),
+                        float(step_y),
+                        float(step_z),
+                        float(roi_depth + 2.0 * roi_half_xy),
+                        obs_sdf_wp,
+                    ],
+                    device=bvh_dev,
+                )
+                wp.synchronize_device(bvh_dev)
+                obs_sdf = obs_sdf_wp.numpy().astype(np.float32)
                 sdf = np.minimum(sdf, obs_sdf)
                 brep_fused = True
 

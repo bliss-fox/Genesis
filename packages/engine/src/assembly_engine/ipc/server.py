@@ -221,6 +221,18 @@ class EngineRPCDispatcher:
                     seed=int(p.get("seed", 42)),
                     inject_l4a_deflection=bool(p.get("inject_l4a_deflection", False)),
                 )
+            if method == "run_l4b_newton_contact":
+                off = p.get("initial_offset_mm") or [0.0, 0.0, 0.0]
+                return ws.run_l4b_newton_contact(
+                    host_definition_id=p["host_definition_id"],
+                    mover_definition_id=p["mover_definition_id"],
+                    host_port_uuid=p.get("host_port_uuid"),
+                    initial_offset_mm=(float(off[0]), float(off[1]), float(off[2])),
+                    approach_distance_mm=float(p.get("approach_distance_mm", 18.0)),
+                    steps=int(p.get("steps", 40)),
+                    sdf_voxel_size_mm=float(p.get("sdf_voxel_size_mm", 1.5)),
+                    prefer_gpu=bool(p.get("prefer_gpu", True)),
+                )
             if method == "export_openusd":
                 out_path = p.get("output_path")
                 if not out_path:

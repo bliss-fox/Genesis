@@ -44,6 +44,7 @@ from .motor_envelope import (
     evaluate_motor_envelope,
     get_motor_preset,
 )
+from .mujoco_multibody import MuJoCoMechanismDynamics
 
 
 @dataclass
@@ -267,18 +268,18 @@ def run_l4a_dynamics(
     if drive_joint is None:
         drive_joint = next((j for j in joints if j.enabled and j.joint_type == "prismatic"), None)
     if drive_joint is None:
-        raise ValueError("L4-A dynamics requires an active prismatic drive joint (load M2 Gantry Demo first)")
-    if drive_joint.joint_type != "prismatic":
+        raise ValueError("L4-A dynamics requires an active prismatic or revolute drive joint")
+    if drive_joint.joint_type not in ("prismatic", "revolute"):
         raise ValueError(
-            f"L4-A linear bushing dynamics refuses to run prismatic screw-lead equations on "
-            f"{drive_joint.joint_type!r} drive joint {drive_joint.joint_id!r}; "
-            f"select an enabled prismatic drive joint (revolute multibody drive lands in Slice 4 pychrono)."
+            f"L4-A MuJoCo multibody dynamics supports 'prismatic' and 'revolute' drive joints, "
+            f"got {drive_joint.joint_type!r} on {drive_joint.joint_id!r}."
         )
+    is_revolute = drive_joint.joint_type == "revolute"
 
     moving_body_id = drive_joint.child_instance_id
     moving_inst = doc.instances[moving_body_id]
 
-    # Clamp requested stroke to physical hard limits
+    # Clamp requested stroke/angle to physical hard limits
     if drive_joint.limit_min is not None:
         cfg.stroke_start_mm = max(cfg.stroke_start_mm, drive_joint.limit_min)
     if drive_joint.limit_max is not None:
@@ -414,24 +415,87 @@ def run_l4a_dynamics(
     worst_handoff_defl = (0.0, 0.0, 0.0)
     worst_handoff_tilt = (0.0, 0.0, 0.0)
 
-    # Determine drive axis unit vector in world space from parent port
+    # Determine drive axis unit vector & pivot origin in world space from parent port
     parent_inst = doc.instances[drive_joint.parent_instance_id]
     parent_port = doc.definitions[parent_inst.definition_id].get_port(drive_joint.parent_port_uuid)
     if parent_port is not None:
         _, _, pz = make_orthonormal_frame(parent_port.z_axis, parent_port.x_axis)
         drive_axis_world = parent_inst.transform.rotation_matrix() @ pz
+        pivot_world_mm = np.asarray(
+            transform_point(parent_inst.transform, parent_port.origin_mm), dtype=np.float64
+        )
     else:
         drive_axis_world = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        pivot_world_mm = np.asarray(moving_inst.transform.translation_mm, dtype=np.float64)
     drive_axis_world = drive_axis_world / max(float(np.linalg.norm(drive_axis_world)), 1e-12)
+
+    # Compile real C++ MuJoCo 4.1 multibody dynamics model with exact OCCT 3x3 inertia & eccentric payload!
+    moving_inertia_3x3 = body_mass_props.get(moving_body_id, {}).get(
+        "inertia_tensor_kg_m2",
+        [[1e-4, 0.0, 0.0], [0.0, 1e-4, 0.0], [0.0, 0.0, 1e-4]],
+    )
+    if is_revolute:
+        lim_min_si = math.radians(drive_joint.limit_min) if drive_joint.limit_min is not None else None
+        lim_max_si = math.radians(drive_joint.limit_max) if drive_joint.limit_max is not None else None
+        reflected_armature = motor.rotor_inertia_kg_m2
+    else:
+        lim_min_si = drive_joint.limit_min * 1e-3 if drive_joint.limit_min is not None else None
+        lim_max_si = drive_joint.limit_max * 1e-3 if drive_joint.limit_max is not None else None
+        reflected_armature = 0.0
+
+    # Baseline initial pose at q = 0 for MuJoCo body initialization
+    init_l2 = solve_mechanism(
+        doc,
+        drive_targets={drive_joint.joint_id: 0.0},
+        skip_free_reduction=False,
+    )
+    init_body_tf = init_l2.poses[moving_body_id]
+
+    mj_dyn = MuJoCoMechanismDynamics(
+        joint_type=drive_joint.joint_type,
+        pivot_world_m=(
+            float(pivot_world_mm[0] * 1e-3),
+            float(pivot_world_mm[1] * 1e-3),
+            float(pivot_world_mm[2] * 1e-3),
+        ),
+        drive_axis_world=(
+            float(drive_axis_world[0]),
+            float(drive_axis_world[1]),
+            float(drive_axis_world[2]),
+        ),
+        body_init_pos_world_m=(
+            float(init_body_tf.translation_mm[0] * 1e-3),
+            float(init_body_tf.translation_mm[1] * 1e-3),
+            float(init_body_tf.translation_mm[2] * 1e-3),
+        ),
+        body_init_quat_xyzw=init_body_tf.quaternion_xyzw,
+        struct_mass_kg=struct_mass_kg,
+        struct_com_local_m=(
+            float(local_com_mm[0] * 1e-3),
+            float(local_com_mm[1] * 1e-3),
+            float(local_com_mm[2] * 1e-3),
+        ),
+        struct_inertia_3x3=moving_inertia_3x3,
+        payload_mass_kg=cfg.payload_mass_kg,
+        payload_offset_local_m=(
+            float(cfg.payload_offset_local_mm[0] * 1e-3),
+            float(cfg.payload_offset_local_mm[1] * 1e-3),
+            float(cfg.payload_offset_local_mm[2] * 1e-3),
+        ),
+        gravity_m_s2=cfg.gravity_m_s2,
+        limit_min_si=lim_min_si,
+        limit_max_si=lim_max_si,
+        reflected_rotor_armature=reflected_armature,
+    )
 
     for idx in range(n_steps):
         t = total_duration_s * (idx / (n_steps - 1))
-        phase, s_mm, v_mm_s, a_mm_s2 = _sample_cycle(t, cfg)
+        phase, s_cmd, v_cmd, a_cmd = _sample_cycle(t, cfg)
 
-        # Solve L2 exact coupled mechanism poses at stroke s_mm (skip redundant free SVD on frames > 0)
+        # Solve L2 exact coupled mechanism poses at stroke/angle s_cmd (skip redundant free SVD on frames > 0)
         l2_res = solve_mechanism(
             doc,
-            drive_targets={drive_joint.joint_id: s_mm},
+            drive_targets={drive_joint.joint_id: s_cmd},
             initial_poses=prev_poses,
             angle_refs_rad=angle_refs_rad,
             skip_free_reduction=(idx > 0),
@@ -472,104 +536,178 @@ def run_l4a_dynamics(
                 )
             )
 
-        # Compute exact gravity + inertial D'Alembert + process opposing wrench at combined COM!
-        a_world_m_s2 = (a_mm_s2 * 1e-3) * drive_axis_world
-        f_grav_struct = struct_mass_kg * gravity_vec
-        f_grav_payload = cfg.payload_mass_kg * gravity_vec
-        f_inert_struct = -struct_mass_kg * a_world_m_s2
-        f_inert_payload = -cfg.payload_mass_kg * a_world_m_s2
-        # Process load & static breakaway friction oppose motion direction (including t=0 step-accel start!)
-        if v_mm_s > 1e-4:
+        if v_cmd > 1e-4:
             motion_sign = 1.0
-        elif v_mm_s < -1e-4:
+        elif v_cmd < -1e-4:
             motion_sign = -1.0
-        elif a_mm_s2 > 1e-3:
+        elif a_cmd > 1e-3:
             motion_sign = 1.0
-        elif a_mm_s2 < -1e-3:
+        elif a_cmd < -1e-3:
             motion_sign = -1.0
         else:
             motion_sign = 0.0
-        f_process = -motion_sign * cfg.process_opposing_force_n * drive_axis_world
 
-        net_force_n = f_grav_struct + f_grav_payload + f_inert_struct + f_inert_payload + f_process
-        net_moment_nmm = (
-            np.cross(struct_com_w - com_combined_w, f_grav_struct + f_inert_struct)
-            + np.cross(payload_pt_w - com_combined_w, f_grav_payload + f_inert_payload + f_process)
-        )
+        if is_revolute:
+            theta_rad = math.radians(s_cmd)
+            omega_rad_s = math.radians(v_cmd)
+            alpha_rad_s2 = math.radians(a_cmd)
 
-        # Compute true actuator force application point on the moving body along the ballscrew axis!
-        actuator_pt_w: np.ndarray | None = None
-        if actuator_line_point_world is not None:
-            # Project combined COM onto the ballscrew axis line to get the instantaneous nut center
-            proj_s = float(np.dot(com_combined_w - actuator_line_point_world, drive_axis_world))
-            actuator_pt_w = actuator_line_point_world + proj_s * drive_axis_world
-        else:
-            nut_port = next(
-                (p for p in moving_def.ports if p.interface_type == "ballscrew-nut"),
-                None,
+            # Real C++ MuJoCo 4.1 nonlinear inverse dynamics (gravity arm + 3D inertia + Coriolis/centrifugal!)
+            r_pay_w_m = (payload_pt_w - pivot_world_mm) * 1e-3
+            tang_dir = np.cross(drive_axis_world, r_pay_w_m)
+            tang_norm = float(np.linalg.norm(tang_dir))
+            if tang_norm > 1e-6:
+                f_proc_vec = (-motion_sign * cfg.process_opposing_force_n) * (tang_dir / tang_norm)
+            else:
+                f_proc_vec = np.zeros(3, dtype=np.float64)
+
+            mj_res = mj_dyn.evaluate_inverse_dynamics(
+                q_si=theta_rad,
+                qdot_si=omega_rad_s,
+                qddot_si=alpha_rad_s2,
+                external_payload_force_world_n=(
+                    float(f_proc_vec[0]),
+                    float(f_proc_vec[1]),
+                    float(f_proc_vec[2]),
+                ),
             )
-            if nut_port is not None:
-                actuator_pt_w = np.asarray(transform_point(body_tf, nut_port.origin_mm), dtype=np.float64)
 
-        bushing_res = solve_bushing_equilibrium(
-            supports=supports,
-            com_world_mm=com_combined_w,
-            net_force_world_n=net_force_n,
-            net_moment_about_com_nmm=net_moment_nmm,
-            free_drive_axis_world=drive_axis_world,
-            actuator_application_world_mm=actuator_pt_w,
-            tip_world_mm=payload_pt_w,
-            prev_u_vec=prev_u_vec,
-            dt_s=dt_step_s if idx > 0 else None,
-        )
-        prev_u_vec = np.asarray(bushing_res.u_vec_state, dtype=np.float64)
+            # Radial centrifugal + tangential D'Alembert + gravity wrench for ChLinkBushing bearing reactions
+            omega_vec = omega_rad_s * drive_axis_world
+            alpha_vec = alpha_rad_s2 * drive_axis_world
+            r_struct_m = (struct_com_w - pivot_world_mm) * 1e-3
+            a_struct = np.cross(alpha_vec, r_struct_m) + np.cross(omega_vec, np.cross(omega_vec, r_struct_m))
+            a_payload = np.cross(alpha_vec, r_pay_w_m) + np.cross(omega_vec, np.cross(omega_vec, r_pay_w_m))
 
-        # Track worst elastic sag & support load (and capture L4-B handoff boundary condition!)
-        tip_mag_um = float(np.linalg.norm(bushing_res.tip_deflection_mm)) * 1000.0
-        tilt_mag_mrad = float(np.linalg.norm(bushing_res.tip_rotation_mrad))
-        if tip_mag_um >= max_tip_defl_um:
-            max_tip_defl_um = tip_mag_um
-            worst_handoff_defl = bushing_res.tip_deflection_mm
-            worst_handoff_tilt = bushing_res.tip_rotation_mrad
-        max_tip_tilt_mrad = max(max_tip_tilt_mrad, tilt_mag_mrad)
-        max_support_load = max(max_support_load, bushing_res.max_support_load_n)
+            f_grav_struct = struct_mass_kg * gravity_vec
+            f_grav_payload = cfg.payload_mass_kg * gravity_vec
+            f_inert_struct = -struct_mass_kg * a_struct
+            f_inert_payload = -cfg.payload_mass_kg * a_payload
 
-        # Compute exact real axial thrust & dynamic motor torque τ(t) + speed ω(t)!
-        # F_axial = m * a + F_gravity_along_axis + F_friction_opposing + F_process_opposing
-        f_grav_axial = -float(np.dot(f_grav_struct + f_grav_payload, drive_axis_world))
-        f_fric_axial = motion_sign * bushing_res.total_friction_n
-        f_proc_axial = motion_sign * cfg.process_opposing_force_n
-        f_inertial_axial = total_mass_kg * (a_mm_s2 * 1e-3)
-        axial_thrust_n = f_inertial_axial + f_grav_axial + f_fric_axial + f_proc_axial
+            net_force_n = f_grav_struct + f_grav_payload + f_inert_struct + f_inert_payload + f_proc_vec
+            net_moment_nmm = (
+                np.cross(struct_com_w - com_combined_w, f_grav_struct + f_inert_struct)
+                + np.cross(payload_pt_w - com_combined_w, f_grav_payload + f_inert_payload + f_proc_vec)
+            )
+            # Remove the driven axial torque component (balanced by motor shaft) so bearings take overturning loads
+            m_axial = float(np.dot(net_moment_nmm, drive_axis_world))
+            net_moment_nmm = net_moment_nmm - m_axial * drive_axis_world
 
-        # Motor kinematics: omega_m [rad/s] = v * (2*pi / L_eff)
-        v_m_s = v_mm_s * 1e-3
-        a_m_s2 = a_mm_s2 * 1e-3
-        omega_motor_rad_s = v_m_s * (2.0 * math.pi / effective_lead_m)
-        alpha_motor_rad_s2 = a_m_s2 * (2.0 * math.pi / effective_lead_m)
-        motor_rpm = omega_motor_rad_s * (60.0 / (2.0 * math.pi))
+            bushing_res = solve_bushing_equilibrium(
+                supports=supports,
+                com_world_mm=com_combined_w,
+                net_force_world_n=net_force_n,
+                net_moment_about_com_nmm=net_moment_nmm,
+                free_drive_axis_world=None,
+                tip_world_mm=payload_pt_w,
+                prev_u_vec=prev_u_vec,
+                dt_s=dt_step_s if idx > 0 else None,
+            )
+            prev_u_vec = np.asarray(bushing_res.u_vec_state, dtype=np.float64)
 
-        # Forward vs backdrive efficiency on lead screw + rotating inertia + preload drag
-        screw_torque_load = axial_thrust_n * (effective_lead_m / (2.0 * math.pi))
-        drive_power_sign = (
-            screw_torque_load * omega_motor_rad_s
-            if abs(omega_motor_rad_s) > 1e-6
-            else screw_torque_load * motion_sign
-        )
-        if drive_power_sign >= 0.0:
-            tau_linear = screw_torque_load / cfg.screw_efficiency
+            tip_mag_um = float(np.linalg.norm(bushing_res.tip_deflection_mm)) * 1000.0
+            tilt_mag_mrad = float(np.linalg.norm(bushing_res.tip_rotation_mrad))
+            if tip_mag_um >= max_tip_defl_um:
+                max_tip_defl_um = tip_mag_um
+                worst_handoff_defl = bushing_res.tip_deflection_mm
+                worst_handoff_tilt = bushing_res.tip_rotation_mrad
+            max_tip_tilt_mrad = max(max_tip_tilt_mrad, tilt_mag_mrad)
+            max_support_load = max(max_support_load, bushing_res.max_support_load_n)
+
+            # Motor torque from C++ MuJoCo generalized inverse dynamics + bearing drag + preload
+            bearing_fric_torque_nm = motion_sign * bushing_res.total_friction_n * 0.015  # ~15mm bearing pitch radius
+            motor_torque_nm = mj_res.generalized_force_si + bearing_fric_torque_nm + motion_sign * cfg.preload_torque_nm
+            motor_rpm = omega_rad_s * (60.0 / (2.0 * math.pi))
+            axial_thrust_n = 0.0
         else:
-            # Backdriving / regenerative braking uses inverse efficiency (<= 1.0)
-            tau_linear = screw_torque_load * cfg.screw_efficiency
+            # Prismatic drive: compute exact C++ MuJoCo inverse dynamics + ChLinkBushing indeterminate reactions!
+            s_mm, v_mm_s, a_mm_s2 = s_cmd, v_cmd, a_cmd
+            a_world_m_s2 = (a_mm_s2 * 1e-3) * drive_axis_world
+            f_grav_struct = struct_mass_kg * gravity_vec
+            f_grav_payload = cfg.payload_mass_kg * gravity_vec
+            f_inert_struct = -struct_mass_kg * a_world_m_s2
+            f_inert_payload = -cfg.payload_mass_kg * a_world_m_s2
+            f_process = -motion_sign * cfg.process_opposing_force_n * drive_axis_world
 
-        tau_rot_inertia = (
-            motor.rotor_inertia_kg_m2 + j_motor_pulley_axis + j_screw_axis * (belt_ratio**2)
-        ) * alpha_motor_rad_s2
-        tau_preload = motion_sign * cfg.preload_torque_nm
-        motor_torque_nm = tau_linear + tau_rot_inertia + tau_preload
+            mj_res = mj_dyn.evaluate_inverse_dynamics(
+                q_si=s_mm * 1e-3,
+                qdot_si=v_mm_s * 1e-3,
+                qddot_si=a_mm_s2 * 1e-3,
+                external_payload_force_world_n=(
+                    float(f_process[0]),
+                    float(f_process[1]),
+                    float(f_process[2]),
+                ),
+            )
+
+            net_force_n = f_grav_struct + f_grav_payload + f_inert_struct + f_inert_payload + f_process
+            net_moment_nmm = (
+                np.cross(struct_com_w - com_combined_w, f_grav_struct + f_inert_struct)
+                + np.cross(payload_pt_w - com_combined_w, f_grav_payload + f_inert_payload + f_process)
+            )
+
+            actuator_pt_w: np.ndarray | None = None
+            if actuator_line_point_world is not None:
+                proj_s = float(np.dot(com_combined_w - actuator_line_point_world, drive_axis_world))
+                actuator_pt_w = actuator_line_point_world + proj_s * drive_axis_world
+            else:
+                nut_port = next(
+                    (p for p in moving_def.ports if p.interface_type == "ballscrew-nut"),
+                    None,
+                )
+                if nut_port is not None:
+                    actuator_pt_w = np.asarray(transform_point(body_tf, nut_port.origin_mm), dtype=np.float64)
+
+            bushing_res = solve_bushing_equilibrium(
+                supports=supports,
+                com_world_mm=com_combined_w,
+                net_force_world_n=net_force_n,
+                net_moment_about_com_nmm=net_moment_nmm,
+                free_drive_axis_world=drive_axis_world,
+                actuator_application_world_mm=actuator_pt_w,
+                tip_world_mm=payload_pt_w,
+                prev_u_vec=prev_u_vec,
+                dt_s=dt_step_s if idx > 0 else None,
+            )
+            prev_u_vec = np.asarray(bushing_res.u_vec_state, dtype=np.float64)
+
+            tip_mag_um = float(np.linalg.norm(bushing_res.tip_deflection_mm)) * 1000.0
+            tilt_mag_mrad = float(np.linalg.norm(bushing_res.tip_rotation_mrad))
+            if tip_mag_um >= max_tip_defl_um:
+                max_tip_defl_um = tip_mag_um
+                worst_handoff_defl = bushing_res.tip_deflection_mm
+                worst_handoff_tilt = bushing_res.tip_rotation_mrad
+            max_tip_tilt_mrad = max(max_tip_tilt_mrad, tilt_mag_mrad)
+            max_support_load = max(max_support_load, bushing_res.max_support_load_n)
+
+            # Exact axial thrust from C++ MuJoCo `mj_inverse` (inertial + gravity + process) + Coulomb guide friction!
+            f_fric_axial = motion_sign * bushing_res.total_friction_n
+            axial_thrust_n = mj_res.generalized_force_si + f_fric_axial
+
+            v_m_s = v_mm_s * 1e-3
+            a_m_s2 = a_mm_s2 * 1e-3
+            omega_motor_rad_s = v_m_s * (2.0 * math.pi / effective_lead_m)
+            alpha_motor_rad_s2 = a_m_s2 * (2.0 * math.pi / effective_lead_m)
+            motor_rpm = omega_motor_rad_s * (60.0 / (2.0 * math.pi))
+
+            screw_torque_load = axial_thrust_n * (effective_lead_m / (2.0 * math.pi))
+            drive_power_sign = (
+                screw_torque_load * omega_motor_rad_s
+                if abs(omega_motor_rad_s) > 1e-6
+                else screw_torque_load * motion_sign
+            )
+            if drive_power_sign >= 0.0:
+                tau_linear = screw_torque_load / cfg.screw_efficiency
+            else:
+                tau_linear = screw_torque_load * cfg.screw_efficiency
+
+            tau_rot_inertia = (
+                motor.rotor_inertia_kg_m2 + j_motor_pulley_axis + j_screw_axis * (belt_ratio**2)
+            ) * alpha_motor_rad_s2
+            tau_preload = motion_sign * cfg.preload_torque_nm
+            motor_torque_nm = tau_linear + tau_rot_inertia + tau_preload
 
         # Superimpose full 6-DOF elastic deflection (translation + tilt about combined COM) onto moving body
-        # AND propagate rigidly to attached fasteners so bolts stay locked to the deflected bridge!
         defl_poses = dict(l2_res.poses)
         dx, dy, dz = bushing_res.com_deflection_mm
         dtheta_rad = np.asarray(bushing_res.com_rotation_mrad, dtype=np.float64) * 1e-3
@@ -596,9 +734,9 @@ def run_l4a_dynamics(
                 frame_index=idx,
                 time_s=t,
                 phase=phase,
-                stroke_mm=s_mm,
-                velocity_mm_s=v_mm_s,
-                acceleration_mm_s2=a_mm_s2,
+                stroke_mm=s_cmd,
+                velocity_mm_s=v_cmd,
+                acceleration_mm_s2=a_cmd,
                 motor_speed_rpm=motor_rpm,
                 motor_torque_nm=motor_torque_nm,
                 axial_thrust_n=axial_thrust_n,
@@ -610,7 +748,7 @@ def run_l4a_dynamics(
     envelope_report = evaluate_motor_envelope(motor, times_s, speeds_rpm, torques_nm)
 
     return L4ADynamicsResult(
-        backend="l4a_bushing_multibody_occt79",
+        backend=f"l4a_mujoco_{mj_dyn.mujoco_version}_bushing_occt79",
         drive_joint_id=drive_joint.joint_id,
         drive_joint_type=drive_joint.joint_type,
         moving_body_id=moving_body_id,

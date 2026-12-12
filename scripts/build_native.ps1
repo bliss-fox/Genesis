@@ -33,11 +33,36 @@ if (-not $BuildKernel -and -not $BuildDesktop) {
 
 if ($BuildKernel) {
     Write-Host "=== [1/2] Building C++20 Native Kernel (native/asm_kernel) ===" -ForegroundColor Cyan
+
+    # Auto-bootstrap VS 2022 Build Tools (vcvars64 + bundled cmake & ninja) when run outside Dev Prompt!
+    $VsWhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $VsWhere) {
+        $VsPath = (& $VsWhere -products * -property installationPath | Select-Object -First 1).Trim()
+        if ($VsPath) {
+            $VsCmakeBin = Join-Path $VsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
+            $VsNinjaBin = Join-Path $VsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
+            if (Test-Path $VsCmakeBin) { $env:PATH = "$VsCmakeBin;$env:PATH" }
+            if (Test-Path $VsNinjaBin) { $env:PATH = "$VsNinjaBin;$env:PATH" }
+            $VcVars = Join-Path $VsPath "VC\Auxiliary\Build\vcvars64.bat"
+            if ((-not (Get-Command cl -ErrorAction SilentlyContinue)) -and (Test-Path $VcVars)) {
+                $EnvDump = & cmd /c "`"$VcVars`" >nul 2>&1 && set"
+                foreach ($line in $EnvDump) {
+                    if ($line -match "^([^=]+)=(.*)$") {
+                        [System.Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], "Process")
+                    }
+                }
+            }
+        }
+    }
+
     if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
-        throw "CMake not found in PATH. Install Visual Studio 2022 Build Tools (Desktop C++) + CMake + Ninja."
+        throw "CMake not found in PATH or VS 2022 Build Tools. Install Visual Studio 2022 Build Tools (Desktop C++ + CMake)."
     }
     $BuildDir = Join-Path $RepoRoot "build\asm_kernel"
     $PyExe = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+    $NanobindDir = Join-Path $RepoRoot ".venv\Lib\site-packages\nanobind\cmake"
+
+    $UseEigen = if ($PSBoundParameters.ContainsKey("EnableEigen")) { [bool]$EnableEigen } else { $true }
 
     $CMakeArgs = @(
         "-S", (Join-Path $RepoRoot "native\asm_kernel"),
@@ -45,8 +70,9 @@ if ($BuildKernel) {
         "-G", "Ninja",
         "-DCMAKE_BUILD_TYPE=Release",
         "-DPython_EXECUTABLE=$PyExe",
+        "-Dnanobind_DIR=$NanobindDir",
         "-DASM_KERNEL_WITH_OCCT=$(if ($EnableOcct -or $VcpkgRoot) {'ON'} else {'OFF'})",
-        "-DASM_KERNEL_WITH_EIGEN=$(if ($EnableEigen -or $VcpkgRoot) {'ON'} else {'OFF'})",
+        "-DASM_KERNEL_WITH_EIGEN=$(if ($UseEigen -or $VcpkgRoot) {'ON'} else {'OFF'})",
         "-DASM_KERNEL_WITH_ONDSEL=$(if ($EnableOndsel) {'ON'} else {'OFF'})",
         "-DASM_KERNEL_WITH_COAL=$(if ($EnableCoal) {'ON'} else {'OFF'})",
         "-DASM_KERNEL_WITH_CHRONO=$(if ($EnableChrono) {'ON'} else {'OFF'})"
@@ -59,8 +85,11 @@ if ($BuildKernel) {
     }
 
     & cmake @CMakeArgs
+    if ($LASTEXITCODE -ne 0) { throw "CMake configure failed!" }
     & cmake --build $BuildDir --config Release
+    if ($LASTEXITCODE -ne 0) { throw "CMake build failed!" }
     & cmake --install $BuildDir --prefix $RepoRoot
+    if ($LASTEXITCODE -ne 0) { throw "CMake install failed!" }
     Write-Host "Native asm_kernel.pyd built & installed to packages/engine/src." -ForegroundColor Green
 }
 

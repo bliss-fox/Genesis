@@ -7,40 +7,41 @@
 
 ## ADR-001：C++20 `asm_kernel.pyd` 职责收敛与预编译 C++/CUDA 扩展分工
 
-- **状态**：已采纳（2026-12-12）
+- **状态**：已采纳并已落地（2026-12-12，Slice 1 + Slice 4）
 - **背景**：初版蓝图要求将 `OCCT 7.9`、`Eigen`、`OndselSolver`、`Coal (HPP-FCL)` 与 `Project Chrono (Chrono::Cascade)` 全部联编进单一自研 C++20 模块 `asm_kernel.pyd`。实际落地中，Windows MSVC 下跨五个重型 C++ 库的 ABI、Boost/Eigen 版本与 DLL 分发复杂度极高，导致实现滑向“编译了一个空壳 `.pyd`、运行态 0 业务调用”的虚假完成状态。
 - **决策**：
   1. **保留并真正启用自研 C++20 `asm_kernel.pyd` 于小而美、收益明确且低依赖的热路径**：
-     - 立即接入：`ShmWriter`（零第三方依赖，生产 `SharedMemoryChannel` 直接委托 C++ 零拷贝 Seqlock 写入）；
-     - 下一批接入：`Eigen3`（纯头文件库，零外部 DLL，直接激活 `l2/jacobian_reducer.py` 已写好的 `reduce_jacobian_eigen` 路径）；
-     - 按需接入：老库提纯的 `ondsel_extensions.hpp` + `OndselSolver`（仅在真实 50+ 件工业 STEP 闭环压测证明 Python L2 求解成为瓶颈时编入）。
-  2. **重型几何/碰撞/动力学底层优先通过 `Pixi / conda-forge` 复用官方预编译原生 C++/CUDA 绑定**：
-     - `OCP`（原生 C++ OCCT 7.9 绑定）、`python-fcl` / `coal`（原生 C++ BVH/碰撞）、`pychrono`（原生 C++ Project Chrono）、`warp-lang` / `newton`（原生 CUDA/C++）。
+     - `[已落地]` `ShmWriter`（零第三方依赖，生产 `SharedMemoryChannel` 直接委托 C++ 零拷贝 Seqlock 写入）；
+     - `[已落地]` `Eigen3 3.4.0`（MPL-2.0 纯头文件库，零外部 DLL，`CMakeLists.txt` FetchContent 自动拉取，`has_eigen_support() == True`，`l2/jacobian_reducer.py` 生产路径已真实走 `asm_kernel_eigen_cpp`）；
+     - `[按需延后]` 老库提纯的 `ondsel_extensions.hpp` + `OndselSolver`（仅在真实 50+ 件闭环机构压测证明 Python L2 非线性迭代成为瓶颈时编入）。
+  2. **重型几何/碰撞/动力学底层优先通过预编译原生 C++/CUDA 绑定落地**：
+     - `OCP`（原生 C++ OCCT 7.9）、`python-fcl`（原生 C++ BVH + 向量化世界 AABB 预筛，510 件实测 166 ms）、`mujoco 4.1`（原生 C++ 多体动力学，见 ADR-003）、`warp-lang` + `newton 1.9`（原生 NVIDIA GPU/CPU SDF 接触物理，见 ADR-002）。
   3. **诚实度要求**：未编入某个 C++ 特性时，`native_capabilities()` 与 `backend_name` 必须如实反映当前实际执行后端，禁止“改名字不干活”。
 - **重审触发条件**：当真实多零件工业 STEP（50–200 件）端到端压测显示跨 Python-C++ 边界序列化/遍历延迟超过单帧交互预算（>50 ms），再针对具体热点算子逐个下沉至 `asm_kernel.pyd`。
 
 ---
 
-## ADR-002：Windows 端 L4-B 紧配合接触统一走 `Warp / NVIDIA Newton`，`MIT Drake` 延后至 Linux/LAN 卸载节点
+## ADR-002：Windows 端 L4-B 紧配合接触统一走 `Warp + NVIDIA Newton 1.9`，`MIT Drake` 延后至 Linux/LAN 卸载节点
 
-- **状态**：已采纳（2026-12-12）
-- **背景**：初版蓝图将 `MIT Drake` 列为 Windows 桌面客户端无独显时的本地 CPU 回退方案。但 `Drake` 官方主要面向 Linux/macOS 分发，Windows 原生轮子支持弱、打包脆弱；而 `Warp`（及基于 Warp 的 `NVIDIA Newton`）天然一套核函数支持 Windows 本地 `cuda:0`（实测本机 RTX 5060 Ti 正常 JIT 运行）与多核 `cpu` 双后端，且免安装 CUDA Toolkit。
+- **状态**：已采纳并已落地（2026-12-12，Slice 1 + Slice 4）
+- **背景**：初版蓝图将 `MIT Drake` 列为 Windows 桌面客户端无独显时的本地 CPU 回退方案。但 `Drake` 官方主要面向 Linux/macOS 分发，Windows 原生轮子支持弱、打包脆弱；而 **`NVIDIA Newton 1.9.0`（Apache-2.0，仅依赖 `warp-lang>=1.19.0`）** 已在 PyPI 正式发布并原生支持 Windows RTX GPU（实测本机 RTX 5060 Ti `cuda:0` 正常编译并生成稀疏窄带 SDF）与多核 `cpu` 双后端，且免安装 CUDA Toolkit。
 - **决策**：
-  1. Windows 本地客户端 L4-B 统一采用 **`Warp`（GPU / CPU 自动切换）**，并逐步向 **`NVIDIA Newton`** 通用水弹性/连续 SDF 接触框架演进；
-  2. 近期优先消除当前 L4-B 实现的四重真值缺口：按目标 Port 世界坐标系正确投影 L4-A 偏差、蒙特卡洛与 LAN 远程卸载完整透传 ROI SDF、提升 ROI SDF 分辨率与精确三角面距离计算；
-  3. `MIT Drake` 移出 Windows 本地打包范围，仅作为可选的 **Linux / DGX 局域网重算力卸载后端**（`[明确延后]`）。
-- **重审触发条件**：当需要非圆柱通用异形曲面/卡扣/真实螺旋螺纹旋合接触验证时，在 Slice 4 正式接入 `NVIDIA Newton` 或 Linux 局域网 `Drake` Worker。
+  1. Windows 本地客户端 L4-B 统一采用 **`NVIDIA Newton 1.9` + `Warp`** 双路径：
+     - **任意 3D OCCT B-Rep 紧配合接触**：`l4b/newton_contact.py` 使用真实 `newton.Mesh.build_sdf` + `newton.CollisionPipeline` + `newton.solvers.SolverXPBD`，支持非圆柱异形零件（卡扣、键槽、支架、轴套等）GPU/CPU 实时接触仿真；
+     - **高并发轴孔公差蒙特卡洛良率**：`l4b/contact_insertion.py` + 升级后的 `l4b/roi_sdf.py`（默认 `64×64×80` 细网格 + Warp BVH 精确三角面点面距离替代质心 `cKDTree`），完整支持 Port 世界坐标系偏差投影与 LAN 远程卸载 ROI 透传；
+  2. `MIT Drake` 移出 Windows 本地打包范围，仅作为可选的 **Linux / DGX 局域网重算力卸载后端**（`[明确延后]`）。
+- **重审触发条件**：若特定行业需要 Drake 独有的连续水弹性表面压力分布报告，可在局域网 Linux/DGX 节点单独挂载 Drake Worker。
 
 ---
 
-## ADR-003：L4-A 整机动力学两步走——先补齐真值边界，再以 `pychrono` 替换自研单刚体平衡器
+## ADR-003：L4-A 整机多体动力学采用原生 C++ `MuJoCo 4.1`（Apache-2.0）+ `ChLinkBushing` 柔性合规求解器
 
-- **状态**：已采纳（2026-12-12）
-- **背景**：当前 `l4a/dynamics_engine.py` 仅对单个平移移动体做准静态粘弹性平衡，且存在旋转副被静默按平移丝杠误算的严重 Bug；同时从源码在 Windows 联编 C++ `Chrono::Cascade` 成本过高。
+- **状态**：已修订并已落地（2026-12-12，Slice 4 — 替代原 `pychrono` 计划）
+- **背景**：Slice 0 原计划通过 `conda-forge` 引入 `pychrono`。但在 Slice 4 实测落地中确认：PyPI 上的 `pychrono` 为无关的定时任务包（Project Chrono 仅通过 conda 通道分发，与当前纯 `uv` / PyPI Windows 绿色裁剪打包管线冲突）；而 **Google DeepMind `MuJoCo 4.1.0`（Apache-2.0）** 在 Windows PyPI 提供官方预编译 C++ 原生轮子（仅 ~15 MB，零 conda 依赖），原生支持精确 3×3 空间惯量张量、平移与旋转关节耦合、硬行程限位与非光滑动力学反解（`mj_inverse`）。
 - **决策**：
-  1. **Slice 1（止血）**：立即修补真值边界——校验驱动关节类型（禁止旋转副静默套用平移公式）、恢复 `motor_envelope.py` 的 `Fraction` 精确换算；
-  2. **Slice 4（升级）**：通过 `conda-forge` 接入官方预编译 **`pychrono`**，直接从 OCCT 传入精确质量与 3×3 惯量张量，落地真正的多刚体惯性耦合、`ChLinkBushing` 柔性支承与 `ChSystemNSC` 非光滑干摩擦/硬限位碰撞，覆盖平移与旋转驱动。
-- **重审触发条件**：若 `pychrono` 在 `conda-forge` Python 3.12 Windows 打包体积或 ABI 存在阻碍，再评估独立子进程 worker 或轻量 C++ 绑定。
+  1. L4-A 生产引擎升级为 **`l4a/mujoco_multibody.py`（真实 C++ `MuJoCo 4.1` 多体动力学）+ `l4a/bushing_solver.py`（6×6 `ChLinkBushing` 静不定柔性支承载荷分配）+ 精确 `Fraction` 电机 $\tau-\omega$ 包络校核**；
+  2. 同步支持 **`prismatic`（直线模组/丝杠）** 与 **`revolute`（旋转分度盘/偏心悬臂转轴）** 两类驱动副，彻底根除静默误算，同时在绿色打包脚本中原生纳入 `mujoco` 与 `mujoco_core`。
+- **重审触发条件**：若未来项目引入 `Pixi / conda-forge` 作为主构建环境且强依赖 `Chrono::Cascade` 原生履带/颗粒/FEA 耦合，可按需增加可选的 Chrono 后端适配器。
 
 ---
 

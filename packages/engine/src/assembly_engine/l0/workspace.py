@@ -85,6 +85,7 @@ from ..l4b.contact_insertion import (
     run_monte_carlo_yield,
     run_tight_fit_insertion,
 )
+from ..l4b.newton_contact import run_newton_brep_contact
 from ..l4b.remote_offload import dispatch_remote_l4b, probe_remote_compute_node, validate_remote_url
 from ..l4b.roi_sdf import extract_port_roi_sdf
 from .stm import STMManager
@@ -1899,6 +1900,34 @@ class AssemblyWorkspace:
         res["verified_at_revision"] = self.document.revision
         self._last_l4b_monte_carlo = res
         return {"monte_carlo": res}
+
+    def run_l4b_newton_contact(
+        self,
+        *,
+        host_definition_id: str,
+        mover_definition_id: str,
+        host_port_uuid: str | None = None,
+        initial_offset_mm: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        approach_distance_mm: float = 18.0,
+        steps: int = 40,
+        sdf_voxel_size_mm: float = 1.5,
+        prefer_gpu: bool = True,
+    ) -> dict[str, Any]:
+        """Run arbitrary 3D OCCT B-Rep mesh-to-mesh SDF contact simulation via NVIDIA Newton 1.9 (ADR-002)."""
+        res = run_newton_brep_contact(
+            self.document,
+            self._visual_meshes,
+            host_definition_id=host_definition_id,
+            mover_definition_id=mover_definition_id,
+            host_port_uuid=host_port_uuid,
+            initial_offset_mm=initial_offset_mm,
+            approach_distance_mm=approach_distance_mm,
+            steps=steps,
+            sdf_voxel_size_mm=sdf_voxel_size_mm,
+            prefer_gpu=prefer_gpu,
+        )
+        res["verified_at_revision"] = self.document.revision
+        return {"newton_contact": res}
 
     # ------------------------------------------------------------------
     # Bidirectional Standard Deliverables: OpenUSD, glTF (.glb) & Verification Bill

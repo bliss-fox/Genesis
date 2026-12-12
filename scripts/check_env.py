@@ -76,7 +76,7 @@ def main() -> int:
     except Exception as exc:
         report["gpu"]["error"] = str(exc)
 
-    # Also probe VS 2022 Build Tools via vswhere when running outside vcvars64 prompt
+    # Also probe VS 2022 Build Tools (including bundled cmake & ninja auto-used by build_native.ps1!)
     from pathlib import Path
     vswhere = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe")
     vs_buildtools_found = False
@@ -90,6 +90,12 @@ def main() -> int:
             if vs_path and (Path(vs_path) / "VC" / "Tools" / "MSVC").exists():
                 vs_buildtools_found = True
                 report["toolchains"]["msvc_buildtools"] = {"installed": True, "path": vs_path}
+                vs_cmake = Path(vs_path) / "Common7" / "IDE" / "CommonExtensions" / "Microsoft" / "CMake" / "CMake" / "bin" / "cmake.exe"
+                vs_ninja = Path(vs_path) / "Common7" / "IDE" / "CommonExtensions" / "Microsoft" / "CMake" / "Ninja" / "ninja.exe"
+                if not report["toolchains"]["cmake"]["installed"] and vs_cmake.exists():
+                    report["toolchains"]["cmake"] = {"installed": True, "path": str(vs_cmake), "version": "vs_bundled"}
+                if not report["toolchains"]["ninja"]["installed"] and vs_ninja.exists():
+                    report["toolchains"]["ninja"] = {"installed": True, "path": str(vs_ninja), "version": "vs_bundled"}
         except Exception:
             pass
 

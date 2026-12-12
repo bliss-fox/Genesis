@@ -10,6 +10,7 @@ from .contact_insertion import (
     run_monte_carlo_yield,
     run_tight_fit_insertion,
 )
+from .newton_contact import run_newton_brep_contact
 from .remote_offload import (
     create_offload_worker_server,
     dispatch_remote_l4b,
@@ -31,5 +32,6 @@ __all__ = [
     "probe_remote_compute_node",
     "resolve_compute_device",
     "run_monte_carlo_yield",
+    "run_newton_brep_contact",
     "run_tight_fit_insertion",
 ]

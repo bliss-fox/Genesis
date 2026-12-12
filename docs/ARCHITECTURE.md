@@ -15,13 +15,13 @@
 | :--- | :--- | :--- | :--- |
 | **桌面工作台交互** | 中文任务工具栏、装配树与零件清单、分组配合、三维取景与标注、项目零件独立预览 | `[浏览器联调通过]` | 实例按当前装配定义和来源分组，示例单列。场景协议未提供版本 BOM，料号、计划用量及未知类别标记为待确认。预览不改变校核或导出范围。 |
 | **桌面外壳 & IPC** | Tauri v2 + WebGL2 + 32-bit ID-Buffer（**含 `InstancedMesh` 拾取**）+ **3D 自由拖拽磁吸** + **Win32 原生打开/保存文件框** + **持久 SHM 映射句柄缓存** + **事件推送秒级重连** + **内嵌 Python 3.12 绿色打包脚本与隔离 PATH 自检** | `[已落地 / 待真机窗口手测]` | 已通过隔离 PATH 实测（`PATH=System32` 启动 `0.06 s` + OCCT + C++ SHM）；WebGPU / Binary RPC 延后（ADR-004）；尚待实机拉起 WebView2 窗口手测高频交互 |
-| **C++20 `asm_kernel.pyd`** | 已编出 `.pyd`，生产 `SharedMemoryChannel` 已真实委托 C++ `ShmWriter`；OCCT/Eigen/Ondsel/Coal/Chrono 均未编入 | `[部分落地 / SHM 已接通]` | 按 ADR-001 收敛职责：`ShmWriter` 已上线生产路径；后续按需编入头文件 `Eigen` 与 `Ondsel` 扩展 |
-| **L0 事务与修饰栈** | STM 原子回滚（**崩溃检查点持久化 Undo 栈**）+ 嵌套 `SubAssemblyNode` 装配树 + 非破坏性修饰栈 + STEP 热重载 + 无 TNP 演化 | `[已落地]` | 崩溃重启后 Undo 历史完好可退回 |
-| **L1 B-Rep / Port / 算子** | Python `OCP`（原生 OCCT 7.9）**XCAF 多零件读写** + 5 算子（含流形沉头孔修复与 `StockBridgeOp` 双向修补）+ `Decimal` Port + $\mathbf{K}_{6\times 6}$ + **单面多孔组 / 倒角 / 沉头 / `fastener-axis` 提取 + 手动面/边提 Port** | `[已落地]` | ML 模型延后（ADR-004）；3D 拖拽磁吸交互在 Slice 3 |
-| **L2 机构运动学** | `scipy` QR/SVD 秩揭示降阶 + SE(3) 求解器（丝杠/同步带耦合、居中、硬限位） | `[原型落地]` | 按需按真实机构压测决定编入 `Eigen` / `OndselSolver`（ADR-001） |
-| **L3 干涉与可装性** | **世界 AABB 预筛 + `python-fcl` BVH（510 件实测 ~166 ms）** + OCCT 窄相精确 `mm³` + 轴向走廊 + 外部 STEP 螺钉螺纹白名单 + Port 公差压配自动推导 | `[已落地 / 已实测压测]` | 后续按需评估凸分解 CCD |
-| **L4-A 整机动力学** | 单平移体粘弹性 `ChLinkBushing` 平衡（拒绝旋转副静默误算）+ 精确 `Fraction` 电机 $\tau-\omega$ 包络校核 | `[真值已止血 → Slice 4 升级]` | Slice 4 接入 `pychrono` 实现多刚体惯性耦合、旋转驱动与 `ChSystemNSC` 非光滑接触（ADR-003） |
-| **L4-B 紧配合接触** | 自定义圆柱轴孔 `Warp` GPU/CPU 核函数 + Port 世界坐标系偏差投影 + MC/LAN 全链路 ROI SDF 透传 | `[真值已止血 → Slice 4 升级]` | Slice 4 提升 ROI SDF 分辨率与精确三角面距离并评估 `NVIDIA Newton`；Drake 延后至 Linux/LAN（ADR-002） |
+| **C++20 `asm_kernel.pyd`** | 已编出 `.pyd`，**生产路径已真实启用 `ShmWriter`（零拷贝 SHM）+ `Eigen 3.4.0`（`has_eigen_support() == True`，L2 QR/SVD 实跑 C++）**；OCCT/Ondsel/Coal/Chrono 保持关闭 | `[已落地核心热路径]` | 按 ADR-001：`build_native.ps1` 自动引导 VS Build Tools 编译 `ShmWriter + Eigen3`；重型库走预编译原生扩展 |
+| **L0 事务与修饰栈** | STM 原子回滚（崩溃检查点持久化 Undo 栈）+ 嵌套 `SubAssemblyNode` 装配树 + 非破坏性修饰栈 + STEP 热重载 + 无 TNP 演化 | `[已落地]` | 崩溃重启后 Undo 历史完好可退回 |
+| **L1 B-Rep / Port / 算子** | Python `OCP`（原生 OCCT 7.9）XCAF 多零件读写 + 5 算子（含流形沉头孔修复与 `StockBridgeOp` 双向修补）+ `Decimal` Port + $\mathbf{K}_{6\times 6}$ + 单面多孔组 / 倒角 / 沉头 / `fastener-axis` 提取 + 手动面/边提 Port | `[已落地]` | ML 模型延后（ADR-004） |
+| **L2 机构运动学** | **C++20 `Eigen3` QR/SVD 秩揭示降阶（`asm_kernel_eigen_cpp`）** + SE(3) 求解器（丝杠/同步带耦合、居中、硬限位） | `[已落地 / C++ Eigen 加速]` | 按需按大闭环压测决定是否编入 `OndselSolver`（ADR-001） |
+| **L3 干涉与可装性** | 世界 AABB 预筛 + `python-fcl` BVH（510 件实测 ~166 ms）+ OCCT 窄相精确 `mm³` + 轴向走廊 + 外部 STEP 螺钉螺纹白名单 + Port 公差压配自动推导 | `[已落地 / 已实测压测]` | 后续按需评估凸分解 CCD |
+| **L4-A 整机动力学** | **原生 C++ `MuJoCo 4.1` 多体动力学（同时支持平移与旋转驱动 + 精确 OCCT 3×3 空间惯量 + 偏心负载）** + 6×6 `ChLinkBushing` 静不定支承载荷分配 + 精确 `Fraction` 电机 $\tau-\omega$ 包络校核 | `[已落地 / MuJoCo 4.1]` | 按 ADR-003 替代 conda-only `pychrono` |
+| **L4-B 紧配合接触** | **真实 `NVIDIA Newton 1.9`（GPU/CPU 任意 3D OCCT B-Rep 稀疏 SDF + XPBD 接触）** + **高精 Warp BVH 精确三角面 ROI SDF（`64×64×80`）** + 256–2048 组 GPU 蒙特卡洛 + LAN 远程卸载 ROI 透传 | `[已落地 / NVIDIA Newton 1.9]` | Windows 统一走 `Newton + Warp`，Drake 延后至 Linux/LAN（ADR-002） |
 | **标准交付 & 验真账单** | **XCAF 树状 STEP AP242** + 实例化 OpenUSD + 实例化 Binary glTF 2.0 (`.glb`) + 严格 `passed/incomplete/failed` 验真账单（含 `l3_corridor`） | `[已落地]` | 均已通过真实多零件外部 STEP 实测 |
 
 ---
@@ -179,8 +179,8 @@ flowchart TD
 | `OpenCASCADE (OCCT 7.9)` | L1 / L3 精确 B-Rep 与 XCAF | **LGPL-2.1** | 动态链接（`.dll`），不修改或仅按 LGPL 公开内核补丁，主程序 100% 合法闭源 |
 | `OndselSolver` | L2 机构运动学求解 | **LGPL-2.1** | 作为独立动态库链接，无需捆绑 FreeCAD，合法闭源商用 |
 | `Eigen` / `nanobind` / `Coal` | L0 / L2 / L3 矩阵、桥接与碰撞 | **MPL-2.0 / BSD** | 宽松许可，可直接静态编入 `asm_kernel.pyd` |
-| `Project Chrono` | L4-A 整机多体动力学 | **BSD-3-Clause** | 宽松许可，完全允许闭源商用 |
-| `NVIDIA Newton (Warp)` / `MIT Drake` | L4-B 紧配合接触物理 | **Apache-2.0 / BSD-3** | 宽松许可，完全允许闭源商用 |
+| `MuJoCo 4.1` | L4-A 整机多体动力学（ADR-003） | **Apache-2.0** | 宽松许可，完全允许闭源商用 |
+| `NVIDIA Newton 1.9 (Warp)` / `MIT Drake` | L4-B 紧配合接触物理 | **Apache-2.0 / BSD-3** | 宽松许可，完全允许闭源商用 |
 | `Tauri v2` + `Three.js` + `React` | 前台桌面客户端外壳与 3D 视口 | **MIT / Apache-2.0** | 宽松许可，零授权费、零商业限制 |
 
 *(排雷备忘：严禁引入 `SolveSpace / libslvs`、`Dune3D` 或 `Qt GPL 模块` 等 GPL-3.0 强传染性代码。)*
@@ -211,7 +211,7 @@ flowchart TD
    - 落地 `CadViewport.ts` 3D 视口自由拖拽零件靠近实时磁吸预览与松手落位、`IdBufferPicker.ts` `InstancedMesh` 单 Draw Call 紧固件拾取、`dialogs.rs` Win32 原生打开/保存文件框（含 `glTF` 按钮与面/边一键提 Port）；
    - 落地 `shm.rs` 持久 Windows SHM 映射句柄缓存（含 `VirtualQuery` 边界校验与代际淘汰）、`sidecar.rs` 环境变量隔离 + Tauri `"kernel-status"` 即时推送重连、`stm.py` 检查点持久化最近 16 步 Undo 历史；
    - 落地 `scripts/stage_embedded_runtime.py` + `build_native.ps1 -StageEmbeddedRuntime` 裁剪内嵌 Python 3.12 运行时打包，并实测通过 `PATH=System32` 隔离环境启动 + OCCT `load_demo` + C++ `ShmWriter` 自检。
-4. **Slice 4 — 重型物理求解器升级（按压测数据驱动）**
-   - L4-A 接入 `pychrono` 实现多刚体惯性耦合、`ChLinkBushing` 与 `ChSystemNSC` 非光滑干摩擦/硬限位；
-   - L4-B 提升 ROI SDF 精度至亚百微米级并采用精确三角面有符号距离，评估演进至 `NVIDIA Newton` 通用紧配合接触；
-   - 根据 Slice 2 真实 STEP 压测热点，决定将 `Eigen3` / `OndselSolver` 编入 `asm_kernel.pyd`。
+4. **Slice 4 — 重型物理求解器升级与 C++20 `Eigen3` 真接入（已完成）**
+   - 重新编译安装 `asm_kernel.cp312-win_amd64.pyd`（`ASM_KERNEL_WITH_EIGEN=ON`，FetchContent 头文件 Eigen 3.4.0），`has_eigen_support() == True`，生产 L2 雅可比降阶实跑 `asm_kernel_eigen_cpp`；同步修复 `build_native.ps1` 与 `check_env.py` 自动探测 VS 2022 Build Tools 工具链；
+   - L4-A 接入原生 C++ **`MuJoCo 4.1`**（`l4a/mujoco_multibody.py`，见 ADR-003），同时支持 `prismatic` 直线与 `revolute` 旋转驱动、精确 OCCT 3×3 空间惯量张量、偏心载荷与 `ChLinkBushing` 静不定支反力；
+   - L4-B 接入真实 **`NVIDIA Newton 1.9`**（`l4b/newton_contact.py`，实测 RTX 5060 Ti `cuda:0` 稀疏窄带 SDF + XPBD 任意 B-Rep 接触），并将 `l4b/roi_sdf.py` 升级为 `64×64×80` 细网格 + Warp BVH 精确三角面点面距离。

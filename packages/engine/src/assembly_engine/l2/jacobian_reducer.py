@@ -112,6 +112,7 @@ class JacobianReductionReport:
     singular_values: list[float]
     max_residual_mm: float
     nullspace_basis: np.ndarray = field(repr=False)
+    backend: str = "scipy_python"
 
     @property
     def is_consistent(self) -> bool:
@@ -119,6 +120,7 @@ class JacobianReductionReport:
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "backend": self.backend,
             "total_variables": self.total_variables,
             "total_equations": self.total_equations,
             "numerical_rank": self.numerical_rank,
@@ -712,6 +714,7 @@ def analyze_jacobian_and_reduce(
             singular_values=[float(v) for v in native_out.singular_values],
             max_residual_mm=float(np.max(np.abs(residuals))) if m else 0.0,
             nullspace_basis=nullspace,
+            backend="asm_kernel_eigen_cpp",
         )
 
     # 1. Full SVD: J = U * diag(S) * Vt
