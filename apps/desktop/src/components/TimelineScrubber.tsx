@@ -1,5 +1,6 @@
 import React from "react";
 import { Pause, Play, SkipBack, SkipForward } from "lucide-react";
+import "./simulation.css";
 import type { L4ADynamicsResult } from "../types/engine";
 
 interface TimelineScrubberProps {
@@ -20,6 +21,7 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
   const frames = dynamics.frames;
   const clampedIdx = Math.max(0, Math.min(frames.length - 1, frameIndex));
   const cur = frames[clampedIdx];
+  if (!cur) return null;
   const maxTorque = Math.max(
     0.05,
     ...frames.map((f) => Math.abs(f.motor_torque_nm))
@@ -35,70 +37,69 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
     .join(" ");
 
   const cursorX = (clampedIdx / Math.max(1, frames.length - 1)) * 100;
-  const tipSagUm =
-    Math.hypot(
-      cur.bushing.tip_deflection_mm[0],
-      cur.bushing.tip_deflection_mm[1],
-      cur.bushing.tip_deflection_mm[2]
-    ) * 1000;
+
+  const tipSagUm = Math.hypot(...cur.bushing.tip_deflection_mm) * 1000;
+  const phase = { outbound: "去程", dwell: "停留", return: "回程" }[cur.phase];
+  const playLabel = playing ? "暂停动力学回放" : "播放动力学仿真";
 
   return (
-    <div className="timeline-dock">
-      <div className="timeline-controls">
+    <section className="sim-timeline" aria-label="动力学回放">
+      <div className="sim-timeline-controls">
         <button
-          className="btn btn-xs"
-          onClick={() => onSeek(Math.max(0, clampedIdx - 1))}
-          title="Previous dynamics frame"
+          className="btn"
+          onClick={() => onSeek(clampedIdx - 1)}
+          disabled={clampedIdx === 0}
+          title="上一帧"
+          aria-label="上一帧"
         >
-          <SkipBack size={11} />
-        </button>
-        <button className="btn btn-xs btn-primary" onClick={onTogglePlay}>
-          {playing ? <Pause size={11} /> : <Play size={11} />}
-          {playing ? "Pause" : "Play L4-A"}
+          <SkipBack size={15} />
         </button>
         <button
-          className="btn btn-xs"
-          onClick={() => onSeek(Math.min(frames.length - 1, clampedIdx + 1))}
-          title="Next dynamics frame"
+          className="btn btn-primary"
+          onClick={onTogglePlay}
+          disabled={frames.length < 2}
+          title={playLabel}
+          aria-label={playLabel}
         >
-          <SkipForward size={11} />
+          {playing ? <Pause size={15} /> : <Play size={15} fill="currentColor" />}
         </button>
-        <span className="chip chip-accent">
-          t = {cur.time_s.toFixed(3)}s / {dynamics.total_duration_s.toFixed(2)}s
-        </span>
-        <span className="chip">{cur.phase.toUpperCase()}</span>
+        <button
+          className="btn"
+          onClick={() => onSeek(clampedIdx + 1)}
+          disabled={clampedIdx === frames.length - 1}
+          title="下一帧"
+          aria-label="下一帧"
+        >
+          <SkipForward size={15} />
+        </button>
       </div>
-
-      <div className="timeline-track-wrap">
-        <svg className="timeline-spark" viewBox="0 0 100 28" preserveAspectRatio="none">
-          <path d={sparkPath} fill="none" stroke="#38bdf8" strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
-          <line
-            x1={cursorX}
-            y1={0}
-            x2={cursorX}
-            y2={28}
-            stroke="#f59e0b"
-            strokeWidth="1.5"
-            vectorEffect="non-scaling-stroke"
-          />
+      <div className="sim-time">
+        <strong>{phase} · 第 {clampedIdx + 1} / {frames.length} 帧</strong>
+        <span className="mono">{cur.time_s.toFixed(3)} / {dynamics.total_duration_s.toFixed(2)} s</span>
+      </div>
+      <div className="sim-track">
+        <svg viewBox="0 0 100 28" preserveAspectRatio="none" role="img" aria-label="电机扭矩绝对值随时间变化">
+          <path d={`${sparkPath} L 100 28 L 0 28 Z`} fill="var(--accent)" opacity=".1" />
+          <path d={sparkPath} fill="none" stroke="var(--accent)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+          <line x1={cursorX} y1={0} x2={cursorX} y2={28} stroke="var(--text-1)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
         </svg>
         <input
-          className="timeline-slider"
           type="range"
+          aria-label="仿真时间轴"
+          aria-valuetext={`第 ${clampedIdx + 1} 帧，${cur.time_s.toFixed(3)} 秒`}
           min={0}
-          max={Math.max(0, frames.length - 1)}
+          max={frames.length - 1}
           value={clampedIdx}
-          onChange={(e) => onSeek(Number(e.target.value))}
+          onChange={(e) => onSeek(e.target.valueAsNumber)}
         />
       </div>
-
-      <div className="timeline-metrics mono">
-        <span>s={cur.stroke_mm.toFixed(1)}mm</span>
-        <span>ω={cur.motor_speed_rpm.toFixed(0)}rpm</span>
-        <span>τ={cur.motor_torque_nm.toFixed(3)}N·m</span>
-        <span>Fmax={cur.bushing.max_support_load_n.toFixed(1)}N</span>
-        <span>Δtip={tipSagUm.toFixed(2)}µm</span>
-      </div>
-    </div>
+      <dl>
+        <dt>行程</dt><dd>{cur.stroke_mm.toFixed(1)} mm</dd>
+        <dt>电机转速</dt><dd>{cur.motor_speed_rpm.toFixed(0)} rpm</dd>
+        <dt>电机扭矩</dt><dd>{cur.motor_torque_nm.toFixed(3)} N·m</dd>
+        <dt>最大支承载荷</dt><dd>{cur.bushing.max_support_load_n.toFixed(1)} N</dd>
+        <dt>末端偏移</dt><dd>{tipSagUm.toFixed(2)} µm</dd>
+      </dl>
+    </section>
   );
 };

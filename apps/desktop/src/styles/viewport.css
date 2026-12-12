@@ -1,0 +1,74 @@
+.viewport-stage {
+  position: relative; overflow: hidden; min-width: 0; flex: 1; isolation: isolate;
+  background: radial-gradient(ellipse at 48% 42%, #fafcfe, #e8eef6 94%);
+  container-type: inline-size;
+}
+.viewport-canvas-host, .annotations, .leader svg { position: absolute; inset: 0; }
+.viewport-canvas-host canvas { display: block; }
+.annotations, .leader svg, .axes { pointer-events: none; }
+.leader { color: #647794; }
+.leader.selected { color: var(--accent); }
+.leader button {
+  position: absolute; transform: translate(-50%, -50%); pointer-events: auto; padding: 5px 11px;
+  font-size: 12px; font-weight: 500; background: #fffffff2; border: 1px solid #ced8e4;
+  box-shadow: 0 2px 6px #18356516; color: var(--text-1); max-width: 110px; display: block;
+}
+.leader.selected button, .leader button:hover:not(:disabled) {
+  background: var(--accent); color: white; box-shadow: 0 3px 9px #1250c933; border-color: #1f5ee0;
+}
+.view-header, .view-tools, .float-btn, .hover-label, .toast-banner {
+  display: flex; align-items: center; gap: 8px;
+}
+.view-header { position: absolute; top: 19px; left: 19px; right: 114px; pointer-events: none; }
+.view-header .menu-wrap { pointer-events: auto; }
+.view-tools, .float-btn, .hover-label {
+  background: #fffffff5; border: 1px solid #d7dfeb; box-shadow: var(--float); border-radius: 8px;
+}
+.float-btn, .hover-label { height: 33px; padding: 0 11px; font-size: 12px; }
+.hover-label { display: block; line-height: 31px; color: var(--text-1); }
+.cube { position: absolute; top: 35px; right: 36px; width: 50px; height: 50px; filter: drop-shadow(0 4px 4px #344a6715); }
+.cube button {
+  width: 50px; height: 50px; position: absolute; border: 1px solid #9dabc0;
+  color: #435875; background: #e9eff8; border-radius: 3px; font-size: 14px; font-weight: 600;
+}
+.cube button[title="上视图"] { background: white; }
+.cube button[title="右视图"] { background: #d1deef; }
+.cube button:hover:not(:disabled) { background: #cadeff; color: #094dcf; }
+.axes { position: absolute; bottom: 8px; left: 12px; font: 600 12px "Segoe UI", sans-serif; }
+.view-tools {
+  position: absolute; bottom: 25px; left: 50%; transform: translateX(-50%);
+  padding: 6px; gap: 3px; border-radius: 12px; box-shadow: 0 6px 24px #2b41651a, 0 2px 5px #24395309;
+}
+.view-tools .tool { width: 34px; height: 34px; color: #40506b; }
+.view-tools .tool svg { width: 18px; height: 18px; }
+.view-tools .tool[aria-pressed=true] { background: var(--accent-dim); color: var(--accent); }
+.stage-empty {
+  position: absolute; top: 45%; transform: translateY(-50%); text-align: center; padding: 26px;
+  width: 100%; color: var(--text-2); display: grid; justify-items: center; gap: 8px;
+}
+.stage-empty strong { font-size: 18px; color: var(--text-0); }
+.stage-empty svg { margin-bottom: 12px; color: var(--accent); }
+.toast-banner {
+  position: absolute; bottom: 90px; left: 50%; transform: translateX(-50%); width: max-content; max-width: 85%;
+  padding: 7px 10px 7px 14px; background: #162741f5; color: #fff; box-shadow: var(--float); border-radius: 9px;
+  overflow-wrap: anywhere; user-select: text;
+}
+.toast-banner.error { background: #9d2e3a; }
+.toast-banner .tool { color: white; }
+@container (max-width: 610px) {
+  .view-tools { bottom: 14px; gap: 1px; }
+  .view-tools .tool { width: 29px; height: 30px; }
+  .axes { transform: scale(.78); left: -4px; bottom: 48px; }
+  .cube { top: 24px; right: 22px; transform: scale(.78); }
+  .view-header { top: 14px; left: 14px; right: 85px; }
+}
+@container (max-width: 430px) {
+  .view-tools .rule { margin: 0 2px; }
+  .view-tools .tool { width: 27px; }
+  .annotations { display: none; }
+}
+.view-header > button { pointer-events: auto; color: var(--accent); }
+.project-preview { width: min(84vw, 1180px); }
+.project-preview section { display: flex; flex-direction: column; height: 84vh; }
+.project-preview .viewport-stage { border: 1px solid var(--border); border-radius: 10px; }
+.preview-summary { display: flex; align-items: center; gap: 6px; color: var(--text-2); margin-bottom: 12px; }

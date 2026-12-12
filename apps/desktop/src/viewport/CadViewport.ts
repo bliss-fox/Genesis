@@ -13,6 +13,8 @@ import type {
   PortDatum,
   SupportReaction,
 } from "../types/engine";
+import { frameParts } from "./framing";
+import { Studio } from "./Studio";
 import { IdBufferPicker } from "./IdBufferPicker";
 
 const PORT_COLORS: Record<string, number> = {
@@ -25,6 +27,14 @@ const PORT_COLORS: Record<string, number> = {
   "ballscrew-nut": 0xfb7185,
   "mounting-frame": 0x60a5fa,
 };
+
+export interface Projection {
+  width: number;
+  height: number;
+  axes: THREE.Vector3[];
+  anchors: { id: string; point: THREE.Vector3 }[];
+}
+export type CameraPreset = "iso" | "top" | "front" | "right" | "left" | "back" | "bottom" | "fit";
 
 export interface ViewportStats {
   rendererLabel: string;
@@ -55,7 +65,11 @@ export class CadViewport {
   private readonly hiddenZeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
 
   private currentDoc: AssemblyDocument | null = null;
-  private showPorts = true;
+  private showPorts = false;
+  private readonly studio: Studio;
+  private guidesDirty = true;
+  private fitted = false;
+  private readonly onProjection?: (projection: Projection) => void;
   private showEdges = true;
   private wireframe = false;
   private dragMode = false;
@@ -91,6 +105,7 @@ export class CadViewport {
   constructor(
     container: HTMLElement,
     callbacks: {
+      onProjection?: (projection: Projection) => void;
       onHover?: (target: PickedTarget) => void;
       onSelect?: (target: PickedTarget) => void;
       onStats?: (stats: ViewportStats) => void;
@@ -98,31 +113,32 @@ export class CadViewport {
     } = {}
   ) {
     this.container = container;
+    this.onProjection = callbacks.onProjection;
     this.onHoverCb = callbacks.onHover;
     this.onSelectCb = callbacks.onSelect;
     this.onStatsCb = callbacks.onStats;
     this.onDragMoveCb = callbacks.onDragMove;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0d1218);
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
 
     // Engineering Z-up coordinate system (matches OCCT / STEP / Chrono!)
-    this.camera = new THREE.PerspectiveCamera(40, width / height, 0.5, 10000);
+    this.camera = new THREE.PerspectiveCamera(32, width / height, 0.5, 10000);
     this.camera.up.set(0, 0, 1);
     this.camera.position.set(220, -240, 175);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
+      alpha: true,
       powerPreference: "high-performance",
       preserveDrawingBuffer: false,
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.02;
     container.appendChild(this.renderer.domElement);
 
     this.rendererLabel = "WebGL2 PBR · 32-bit ID-Buf";
@@ -131,10 +147,14 @@ export class CadViewport {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.target.set(0, 0, 20);
-    this.controls.addEventListener("change", () => this.picker.markDirty());
+    this.controls.addEventListener("change", () => {
+      this.picker.markDirty();
+      this.guidesDirty = true;
+    });
+    this.controls.addEventListener("start", () => { this.fitted = false; });
 
     this.picker = new IdBufferPicker(width, height);
-    this.setupLightingAndGrid();
+    this.studio = new Studio(this.scene, this.renderer);
 
     this.scene.add(this.partRoot);
     this.scene.add(this.edgeRoot);
@@ -150,40 +170,20 @@ export class CadViewport {
     this.animate();
   }
 
-  private setupLightingAndGrid(): void {
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.95);
-    hemi.position.set(0, 0, 400);
-    this.scene.add(hemi);
-
-    const key = new THREE.DirectionalLight(0xffffff, 1.45);
-    key.position.set(240, -180, 320);
-    this.scene.add(key);
-
-    const rim = new THREE.DirectionalLight(0x93c5fd, 0.65);
-    rim.position.set(-220, 200, 140);
-    this.scene.add(rim);
-
-    const fill = new THREE.DirectionalLight(0xfde68a, 0.35);
-    fill.position.set(0, 260, -140);
-    this.scene.add(fill);
-
-    // Z-up XY engineering grid (10mm minor / 100mm major)
-    const grid = new THREE.GridHelper(600, 30, 0x2a3b4f, 0x18222f);
-    grid.rotation.x = Math.PI / 2;
-    grid.position.z = -0.15;
-    this.scene.add(grid);
-
-    const axes = new THREE.AxesHelper(36);
-    axes.position.set(-125, -90, 0.2);
-    this.scene.add(axes);
-  }
-
   private bindPointerEvents(): void {
     const el = this.renderer.domElement;
+    el.addEventListener("pointerleave", this.handleLeave);
     el.addEventListener("pointermove", this.handlePointerMove);
     el.addEventListener("pointerdown", this.handlePointerDown);
     el.addEventListener("pointerup", this.handlePointerUp);
   }
+
+  private readonly handleLeave = (): void => {
+    this.pendingHoverCoords = null;
+    this.hoverTarget = null;
+    this.rebuildHighlight();
+    this.onHoverCb?.({ kind: "none", instanceId: null, definitionId: null, brepId: 0, portUuid: null, pickTimeUs: 0 });
+  };
 
   private readonly handlePointerMove = (ev: PointerEvent): void => {
     const rect = this.renderer.domElement.getBoundingClientRect();
@@ -231,8 +231,8 @@ export class CadViewport {
     this.hoverTarget = target;
     if (changed) {
       this.rebuildHighlight();
+      this.onHoverCb?.(target);
     }
-    this.onHoverCb?.(target);
   };
 
   private readonly handlePointerDown = (ev: PointerEvent): void => {
@@ -301,6 +301,8 @@ export class CadViewport {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
     this.picker.resize(width, height);
+    this.guidesDirty = true;
+    if (this.fitted) this.setCameraPreset("fit");
   }
 
   setDragMode(enabled: boolean): void {
@@ -381,10 +383,12 @@ export class CadViewport {
     this.picker.markDirty();
   }
 
-  setDisplayOptions(opts: { showPorts?: boolean; showEdges?: boolean; wireframe?: boolean }): void {
+  setDisplayOptions(opts: { grid?: boolean; showPorts?: boolean; showEdges?: boolean; wireframe?: boolean }): void {
+    if (opts.grid !== undefined) this.studio.grid.visible = opts.grid;
     if (opts.showPorts !== undefined) {
       this.showPorts = opts.showPorts;
       this.portRoot.visible = this.showPorts;
+      if (!this.showPorts && this.selectedTarget?.kind === "port") this.clearSelection();
     }
     if (opts.showEdges !== undefined) {
       this.showEdges = opts.showEdges;
@@ -404,40 +408,75 @@ export class CadViewport {
     }
   }
 
-  setCameraPreset(preset: "iso" | "top" | "front" | "right" | "fit"): void {
-    const center = new THREE.Vector3(0, 0, 20);
-    let radius = 190;
-    if (this.partRoot.children.length > 0) {
-      const box = new THREE.Box3().setFromObject(this.partRoot);
-      if (!box.isEmpty()) {
-        box.getCenter(center);
-        const sz = new THREE.Vector3();
-        box.getSize(sz);
-        radius = Math.max(sz.length() * 1.15, 90);
-      }
-    }
-    this.controls.target.copy(center);
-    if (preset === "top") {
-      this.camera.position.set(center.x, center.y - 0.1, center.z + radius * 1.35);
-    } else if (preset === "front") {
-      this.camera.position.set(center.x, center.y - radius * 1.35, center.z);
-    } else if (preset === "right") {
-      this.camera.position.set(center.x + radius * 1.35, center.y, center.z);
-    } else {
-      this.camera.position.set(
-        center.x + radius * 0.85,
-        center.y - radius * 0.95,
-        center.z + radius * 0.72
-      );
-    }
-    this.camera.lookAt(center);
+  private sceneMoved(): void {
+    this.renderer.shadowMap.needsUpdate = true;
+    this.guidesDirty = true;
+  }
+
+  private visibleBoxes(): THREE.Box3[] {
+    return this.partRoot.children.filter(child => child.visible).map(child => {
+      if (child instanceof THREE.InstancedMesh) child.computeBoundingBox();
+      return new THREE.Box3().setFromObject(child);
+    });
+  }
+
+  setCameraPreset(preset: CameraPreset): void {
+    const dirs = {
+      top: new THREE.Vector3(0, -0.00001, 1),
+      front: new THREE.Vector3(0, -1, 0),
+      bottom: new THREE.Vector3(0, -0.00001, -1),
+      back: new THREE.Vector3(0, 1, 0),
+      left: new THREE.Vector3(-1, 0, 0),
+      right: new THREE.Vector3(1, 0, 0),
+      iso: new THREE.Vector3(0.62, -1, 0.72),
+      fit: this.camera.position.clone().sub(this.controls.target),
+    };
+    this.controls.target.copy(frameParts(this.camera, this.visibleBoxes(), dirs[preset]));
     this.controls.update();
     this.picker.markDirty();
+    this.guidesDirty = true;
+    this.fitted = true;
+  }
+
+  zoom(scale: number): void {
+    this.fitted = false;
+    this.camera.position.lerp(this.controls.target, 1 - scale);
+    this.controls.update();
+  }
+
+  needsVisibleGeometry(doc: AssemblyDocument): boolean {
+    return Object.values(doc.instances).some(inst =>
+      inst.visible && !this.currentDoc?.instances[inst.instance_id]?.visible);
+  }
+
+  clearSelection(): void {
+    this.selectedTarget = null;
+    this.rebuildHighlight();
+  }
+
+  private projectGuides(): void {
+    if (!this.onProjection) return;
+    const { clientWidth: width, clientHeight: height } = this.container;
+    const rotation = this.camera.quaternion.clone().invert();
+    const axes = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
+    const anchors: Projection["anchors"] = [];
+    if (this.instanceVisuals.size <= 8 && !this.instancedGroups.size) {
+      for (const [id, { mesh }] of this.instanceVisuals) {
+        if (!mesh?.visible || !mesh.geometry.boundingBox) continue;
+        const point = mesh.geometry.boundingBox.getCenter(new THREE.Vector3())
+          .applyMatrix4(mesh.matrix).project(this.camera);
+        if (Math.abs(point.z) <= 1) anchors.push({ id, point });
+      }
+    }
+    this.onProjection({ width, height, axes: axes.map(a => a.applyQuaternion(rotation)), anchors });
   }
 
   /** Upload zero-copy decoded ASMK binary mesh bundle and rebuild Three.js scene & GPU ID-Buffer. */
   syncScene(doc: AssemblyDocument, meshBundle: DecodedMeshBundle): void {
+    const firstScene = !this.currentDoc || !this.partRoot.children.length;
     this.currentDoc = doc;
+    this.selectedTarget = null;
+    this.hoverTarget = null;
 
     // 1. Rebuild per-definition BufferGeometries (with aBrepId float attribute for GPU ID-Buffer)
     for (const entry of this.defGeometries.values()) {
@@ -513,12 +552,14 @@ export class CadViewport {
       mesh.matrixAutoUpdate = false;
       mesh.matrix.copy(matWorld);
       mesh.matrixWorld.copy(matWorld);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
       this.partRoot.add(mesh);
 
       const edgeMat = new THREE.LineBasicMaterial({
-        color: 0x0b1016,
+        color: 0x172940,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.55,
       });
       const edges = new THREE.LineSegments(geoEntry.edgeGeo, edgeMat);
       edges.matrixAutoUpdate = false;
@@ -576,6 +617,7 @@ export class CadViewport {
         instMesh.setMatrixAt(idx, matW);
       });
       instMesh.instanceMatrix.needsUpdate = true;
+      instMesh.castShadow = true;
       this.partRoot.add(instMesh);
       this.instancedGroups.set(groupId, {
         instMesh,
@@ -587,6 +629,10 @@ export class CadViewport {
     this.portRoot.visible = this.showPorts;
     this.syncPickerVisibility();
     this.rebuildHighlight();
+    const bounds = this.visibleBoxes().reduce((all, box) => all.union(box), new THREE.Box3());
+    this.studio.fit(bounds);
+    this.sceneMoved();
+    if (firstScene) this.setCameraPreset("iso");
   }
 
   /** Fast-path pose update from ~5KB ASMK pose stream without re-uploading any mesh geometry! */
@@ -656,6 +702,7 @@ export class CadViewport {
     }
 
     this.rebuildHighlight();
+    this.sceneMoved();
     this.picker.markDirty();
   }
 
@@ -826,6 +873,10 @@ export class CadViewport {
     this.rafId = requestAnimationFrame(this.animate);
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
+    if (this.guidesDirty) {
+      this.guidesDirty = false;
+      this.projectGuides();
+    }
 
     this.frameCounter++;
     const now = performance.now();
@@ -851,6 +902,7 @@ export class CadViewport {
     }
     this.resizeObserver.disconnect();
     const el = this.renderer.domElement;
+    el.removeEventListener("pointerleave", this.handleLeave);
     el.removeEventListener("pointermove", this.handlePointerMove);
     el.removeEventListener("pointerdown", this.handlePointerDown);
     el.removeEventListener("pointerup", this.handlePointerUp);
@@ -868,6 +920,7 @@ export class CadViewport {
     }
     this.portSphereGeo.dispose();
     this.portPickSphereGeo.dispose();
+    this.studio.dispose();
     this.renderer.dispose();
     el.remove();
   }

@@ -1,5 +1,8 @@
 import React from "react";
-import { CheckCircle2 } from "lucide-react";
+import { History, PanelRightClose } from "lucide-react";
+import { workspaces, type InspectorTab } from "./workspaces";
+import { Tool } from "./Controls";
+import { instanceName } from "./parts";
 import type {
   ComputeCapabilities,
   CorridorReport,
@@ -17,12 +20,12 @@ import { L1EditAndSnapTabs } from "./inspector/L1EditAndSnapTabs";
 import { L2L3VerificationTabs } from "./inspector/L2L3VerificationTabs";
 import { L4PhysicsTabs } from "./inspector/L4PhysicsTabs";
 
-export type InspectorTab = "snap" | "edit" | "stack" | "ports" | "l2" | "l3" | "l4a" | "l4b" | "stm";
+
 
 interface InspectorPanelProps {
   snapshot: EngineStateSnapshot | null;
   activeTab: InspectorTab;
-  onChangeTab: (tab: InspectorTab) => void;
+  onClose: () => void;
   selectedInstanceId: string | null;
   selectedPortUuid: string | null;
   pickedTarget: PickedTarget | null;
@@ -89,44 +92,34 @@ interface InspectorPanelProps {
   onConfigureRemoteOffload: (url: string | null, enabled: boolean, authToken?: string | null) => void;
 }
 
-const TABS: Array<[InspectorTab, string]> = [
-  ["snap", "Snap"],
-  ["edit", "5 Ops"],
-  ["stack", "Stack"],
-  ["ports", "Ports"],
-  ["l2", "L2"],
-  ["l3", "L3"],
-  ["l4a", "L4A"],
-  ["l4b", "L4B"],
-  ["stm", "STM"],
-];
-
 export const InspectorPanel: React.FC<InspectorPanelProps> = (props) => {
-  const { snapshot, activeTab, onChangeTab, selectedInstanceId, selectedPortUuid } = props;
+  const { snapshot, activeTab, selectedInstanceId, selectedPortUuid } = props;
   const doc = snapshot?.document ?? null;
   const selectedInst = selectedInstanceId && doc ? doc.instances[selectedInstanceId] : null;
   const selectedDef = selectedInst && doc ? doc.definitions[selectedInst.definition_id] : null;
   const selectedPort: PortDatum | null =
     selectedDef?.ports.find((p) => p.port_uuid === selectedPortUuid) ?? selectedDef?.ports[0] ?? null;
 
+  const scroll = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => { scroll.current?.scrollTo(0, 0); }, [activeTab]);
+  const { title, icon: Icon } = workspaces[activeTab];
   return (
-    <aside className="side-panel right">
-      <div className="tab-bar">
-        {TABS.map(([id, label]) => (
-          <button
-            key={id}
-            className={`tab-btn ${activeTab === id ? "active" : ""}`}
-            onClick={() => onChangeTab(id)}
-          >
-            {label}
-          </button>
-        ))}
+    <aside className="side-panel right" aria-label={title}>
+      <div className="panel-header">
+        <Icon size={18}/>{title}
+        {activeTab === "snap" && snapshot && <span className="count">{snapshot.recommendations.length}</span>}
+        <div className="grow"/>
+        <Tool label="收起工具侧栏" icon={PanelRightClose} onClick={props.onClose}/>
       </div>
-
-      <div className="panel-scroll">
-        {snapshot && (activeTab === "snap" || activeTab === "edit" || activeTab === "stack" || activeTab === "ports") && (
+      {(activeTab === "edit" || activeTab === "ports" || activeTab === "stack") && selectedInst && doc &&
+        <div className="selection-heading truncate" title={selectedInst.name}>
+          当前零件　<b>{instanceName(doc, selectedInst)}</b>
+        </div>}
+      <div className="panel-scroll" ref={scroll}>
+        {!snapshot && <div className="empty-state">连接内核后可使用{title}</div>}
+        {snapshot && (
           <L1EditAndSnapTabs
-            tab={activeTab}
+            tab={activeTab === "snap" || activeTab === "edit" || activeTab === "stack" || activeTab === "ports" ? activeTab : null}
             snapshot={snapshot}
             selectedInst={selectedInst}
             selectedDef={selectedDef}
@@ -144,9 +137,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = (props) => {
           />
         )}
 
-        {doc && (activeTab === "l2" || activeTab === "l3") && (
+        {doc && (
           <L2L3VerificationTabs
-            tab={activeTab}
+            tab={activeTab === "l2" || activeTab === "l3" ? activeTab : null}
             doc={doc}
             selectedInst={selectedInst}
             busy={props.busy}
@@ -168,9 +161,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = (props) => {
           />
         )}
 
-        {doc && (activeTab === "l4a" || activeTab === "l4b") && (
+        {doc && (
           <L4PhysicsTabs
-            tab={activeTab}
+            tab={activeTab === "l4a" || activeTab === "l4b" ? activeTab : null}
             selectedDef={selectedDef}
             selectedPort={selectedPort}
             busy={props.busy}
@@ -189,16 +182,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = (props) => {
         {activeTab === "stm" && snapshot && (
           <div className="card">
             <div className="card-title">
-              <span>STM Atomic Transactions</span>
+              <span>事务记录</span>
               <span className="chip chip-ok">rev {snapshot.history.current_revision}</span>
             </div>
             <div className="muted">
-              Every operation executes atomically with disk WAL checkpoint for &lt;0.2s crash recovery.
+              {snapshot.history.undo_depth} 步可撤销 · {snapshot.history.redo_depth} 步可重做
             </div>
             {[...snapshot.history.entries].reverse().map((e) => (
               <div key={e.tx_id} className="port-row" style={{ cursor: "default" }}>
                 <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                  <CheckCircle2 size={11} color="#34d399" />
+                  <History size={14} />
                   <span>{e.label}</span>
                 </span>
                 <span className="chip">r{e.revision}</span>

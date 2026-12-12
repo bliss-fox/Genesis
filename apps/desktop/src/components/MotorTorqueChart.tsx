@@ -11,16 +11,17 @@ export const MotorTorqueChart: React.FC<MotorTorqueChartProps> = ({
   activeFrameIndex,
 }) => {
   const W = 296;
-  const H = 176;
-  const padL = 38;
-  const padR = 12;
-  const padT = 14;
-  const padB = 26;
+  const H = 194;
+  const padL = 40;
+  const padR = 22;
+  const padT = 37;
+  const padB = 38;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
   const nodes = envelope.motor.nodes;
   const pts = envelope.operating_points;
+  if (!nodes.length) return <p className="muted">暂无电机包络数据。</p>;
   const maxRpm = Math.max(
     envelope.motor.max_speed_rpm * 1.05,
     envelope.peak_speed_rpm * 1.08,
@@ -55,85 +56,55 @@ export const MotorTorqueChart: React.FC<MotorTorqueChartProps> = ({
   const activePt = pts[clamped];
 
   return (
-    <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: "block", background: "#0b0f15", borderRadius: 5, border: "1px solid #253347" }}>
-      {/* Grid lines */}
+    <svg
+      role="img"
+      aria-label="扭矩转速包络与当前仿真帧工作点"
+      className="sim-chart"
+      width="100%"
+      viewBox={`0 0 ${W} ${H}`}
+    >
+      <text x={10} y={19}>|扭矩| (N·m)</text>
+      <text x={103} y={19} fill="var(--warn)">┄ 峰值</text>
+      <text x={166} y={19} fill="var(--ok)">─ 连续</text>
+      <text x={225} y={19} fill="var(--accent)">● 工作点</text>
       {[0, 0.25, 0.5, 0.75, 1].map((g) => {
-        const y = padT + plotH * (1 - g);
+        const y = sy(maxTorque * g);
+        const x = sx(maxRpm * g);
         return (
           <g key={g}>
-            <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#1b2636" strokeWidth="1" />
-            <text x={padL - 4} y={y + 3} textAnchor="end" fill="#6b7f99" fontSize="8.5" fontFamily="monospace">
-              {(maxTorque * g).toFixed(2)}
-            </text>
+            <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="var(--border)" />
+            <text x={padL - 5} y={y + 4} textAnchor="end">{(maxTorque * g).toFixed(2)}</text>
+            <text x={x} y={H - 22} textAnchor="middle">{Math.round(maxRpm * g)}</text>
           </g>
         );
       })}
-      {[0, 0.5, 1].map((g) => {
-        const x = padL + plotW * g;
+      <text x={W / 2} y={H - 6} textAnchor="middle">|转速| (rpm)</text>
+      <path d={contFill} fill="var(--ok)" opacity=".08" />
+      <path d={contPath} fill="none" stroke="var(--ok)" strokeWidth="1.6" />
+      <path d={peakPath} fill="none" stroke="var(--warn)" strokeWidth="1.5" strokeDasharray="4 3" />
+      <path d={trajPath} fill="none" stroke="var(--accent)" strokeWidth="1.4" opacity=".85" />
+
+      {pts.map((point, index) => {
+        const exceeded = point.zone === "peak_exceeded" || point.zone === "speed_exceeded";
         return (
-          <text key={g} x={x} y={H - 8} textAnchor="middle" fill="#6b7f99" fontSize="8.5" fontFamily="monospace">
-            {Math.round(maxRpm * g)}
-          </text>
+          <circle
+            key={index}
+            cx={sx(point.speed_rpm)}
+            cy={sy(point.torque_nm)}
+            r={exceeded ? 2.8 : 1.7}
+            fill={exceeded ? "var(--err)" : point.zone === "intermittent_peak" ? "var(--warn)" : "var(--accent)"}
+          >
+            <title>{`${point.time_s.toFixed(3)} s · ${point.speed_rpm.toFixed(0)} rpm · ${point.torque_nm.toFixed(3)} N·m`}</title>
+          </circle>
         );
       })}
 
-      {/* Continuous zone fill & curve */}
-      <path d={contFill} fill="rgba(52, 211, 153, 0.12)" />
-      <path d={contPath} fill="none" stroke="#34d399" strokeWidth="1.6" />
-
-      {/* Peak torque envelope */}
-      <path d={peakPath} fill="none" stroke="#f59e0b" strokeWidth="1.5" strokeDasharray="4 3" />
-
-      {/* Dynamic operating trajectory */}
-      <path d={trajPath} fill="none" stroke="#38bdf8" strokeWidth="1.4" opacity="0.85" />
-
-      {/* Operating sample dots */}
-      {pts.map((p, idx) => (
-        <circle
-          key={idx}
-          cx={sx(p.speed_rpm)}
-          cy={sy(p.torque_nm)}
-          r={p.zone === "peak_exceeded" || p.zone === "speed_exceeded" ? 2.8 : 1.7}
-          fill={
-            p.zone === "peak_exceeded" || p.zone === "speed_exceeded"
-              ? "#f87171"
-              : p.zone === "intermittent_peak"
-              ? "#f59e0b"
-              : "#38bdf8"
-          }
-        />
-      ))}
-
-      {/* Active timeline operating point highlight */}
       {activePt && (
-        <g>
-          <circle
-            cx={sx(activePt.speed_rpm)}
-            cy={sy(activePt.torque_nm)}
-            r="6.5"
-            fill="rgba(56, 189, 248, 0.25)"
-            stroke="#38bdf8"
-            strokeWidth="1.2"
-          />
-          <circle
-            cx={sx(activePt.speed_rpm)}
-            cy={sy(activePt.torque_nm)}
-            r="3.2"
-            fill="#ffffff"
-          />
+        <g transform={`translate(${sx(activePt.speed_rpm)} ${sy(activePt.torque_nm)})`} pointerEvents="none">
+          <circle r={7} fill="var(--accent)" opacity=".2" />
+          <circle r={4.2} fill="var(--accent)" stroke="var(--bg-1)" strokeWidth={1.5} />
         </g>
       )}
-
-      {/* Axis Labels & Legend */}
-      <text x={padL + 3} y={padT + 9} fill="#f59e0b" fontSize="8" fontFamily="monospace">
-        -- Peak (N·m)
-      </text>
-      <text x={padL + 78} y={padT + 9} fill="#34d399" fontSize="8" fontFamily="monospace">
-        — Cont
-      </text>
-      <text x={W - padR} y={H - 2} textAnchor="end" fill="#9eb0c7" fontSize="8" fontFamily="monospace">
-        |ω| (rpm)
-      </text>
     </svg>
   );
 };

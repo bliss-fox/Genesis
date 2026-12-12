@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import "../simulation.css";
 import { Cpu, Server, Zap } from "lucide-react";
 import type {
   ComputeCapabilities,
@@ -12,7 +13,7 @@ import { InsertionForceChart, MonteCarloScatterChart } from "../InsertionForceCh
 import { MotorTorqueChart } from "../MotorTorqueChart";
 
 interface L4PhysicsTabsProps {
-  tab: "l4a" | "l4b";
+  tab: "l4a" | "l4b" | null;
   selectedDef: PartDefinition | null;
   selectedPort: PortDatum | null;
   busy: boolean;
@@ -38,6 +39,32 @@ interface L4PhysicsTabsProps {
     inject_l4a_deflection: boolean;
   }) => void;
   onConfigureRemoteOffload: (url: string | null, enabled: boolean, authToken?: string | null) => void;
+}
+
+const outcomes = {
+  inserted_smooth: "顺利插入",
+  missed_chamfer: "未进入导向倒角",
+  jammed: "卡阻",
+  force_exceeded: "插入力超限",
+};
+
+interface NumberFieldProps {
+  label: string;
+  value: number;
+  step: number;
+  min?: number;
+  max?: number;
+  onChange: (value: number) => void;
+}
+
+function NumberField({ label, value, onChange, ...limits }: NumberFieldProps) {
+  const id = React.useId();
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <input id={id} type="number" {...limits} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+    </div>
+  );
 }
 
 export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
@@ -73,51 +100,45 @@ export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
   const [preferGpu, setPreferGpu] = useState(true);
   const [injectL4A, setInjectL4A] = useState(true);
   const [mcTrials, setMcTrials] = useState(512);
-  const [lanUrl, setLanUrl] = useState("http://192.168.1.50:18430");
+  const [lanUrl, setLanUrl] = useState<string | null>(null);
   const [lanToken, setLanToken] = useState("");
-  const [lanEnabled, setLanEnabled] = useState(false);
 
+  if (!tab) return null;
   if (tab === "l4a") {
+    const env = dynamicsResult?.motor_envelope;
+    const frame = dynamicsResult?.frames[dynamicsFrameIdx];
+
     return (
       <>
-        <div className="card">
+        <section className="card">
           <div className="card-title">
-            <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-              <Zap size={12} color="#f59e0b" /> L4-A ChLinkBushing Dynamics
-            </span>
+            <span className="sim-title"><Zap size={15} />驱动与负载</span>
+            <span className="chip">平移驱动</span>
+          </div>
+          <div className="field">
+            <label htmlFor="servo-preset">伺服电机 · 额定 / 峰值扭矩</label>
+            <select id="servo-preset" value={motorPreset} onChange={(e) => setMotorPreset(e.target.value)}>
+              <option value="servo_100w_compact">100 W 紧凑型 · 0.32 / 0.96 N·m</option>
+              <option value="servo_400w_standard">400 W 标准型 · 1.27 / 3.82 N·m</option>
+              <option value="servo_750w_heavy">750 W 重载型 · 2.39 / 7.16 N·m</option>
+            </select>
           </div>
           <div className="field-grid">
             <div className="field">
-              <label>Servo Motor</label>
-              <select value={motorPreset} onChange={(e) => setMotorPreset(e.target.value)}>
-                <option value="servo_100w_compact">100W Compact (0.32/0.96 N·m)</option>
-                <option value="servo_400w_standard">400W Standard (1.27/3.82 N·m)</option>
-                <option value="servo_750w_heavy">750W Heavy (2.39/7.16 N·m)</option>
+              <label htmlFor="drive-profile">运动曲线</label>
+              <select id="drive-profile" value={dynProfile} onChange={(e) => setDynProfile(e.target.value)}>
+                <option value="trapezoidal">梯形</option>
+                <option value="s_curve">S 曲线</option>
+                <option value="triangular">三角形</option>
               </select>
             </div>
+            <NumberField label="单程时间 (s)" step={0.01} min={0.08} value={dynMoveTime} onChange={setDynMoveTime} />
+            <NumberField label="负载质量 (kg)" step={0.5} min={0} value={dynPayloadKg} onChange={setDynPayloadKg} />
+            <NumberField label="工艺阻力 (N)" step={5} value={dynProcessN} onChange={setDynProcessN} />
+            <NumberField label="悬臂偏移 Y (mm)" step={10} value={dynPayloadY} onChange={setDynPayloadY} />
             <div className="field">
-              <label>Motion Profile</label>
-              <select value={dynProfile} onChange={(e) => setDynProfile(e.target.value)}>
-                <option value="trapezoidal">Trapezoidal</option>
-                <option value="s_curve">S-Curve (C2 Jerk)</option>
-                <option value="triangular">Triangular</option>
-              </select>
-            </div>
-            <div className="field">
-              <label>Move Time (s)</label>
-              <input type="number" step="0.05" min="0.08" value={dynMoveTime} onChange={(e) => setDynMoveTime(Number(e.target.value))} />
-            </div>
-            <div className="field">
-              <label>Payload Mass (kg)</label>
-              <input type="number" step="0.5" min="0" value={dynPayloadKg} onChange={(e) => setDynPayloadKg(Number(e.target.value))} />
-            </div>
-            <div className="field">
-              <label>Cantilever Y (mm)</label>
-              <input type="number" step="10" value={dynPayloadY} onChange={(e) => setDynPayloadY(Number(e.target.value))} />
-            </div>
-            <div className="field">
-              <label>Process Force (N)</label>
-              <input type="number" step="5" value={dynProcessN} onChange={(e) => setDynProcessN(Number(e.target.value))} />
+              <label htmlFor="load-z">悬臂偏移 Z (mm)</label>
+              <input id="load-z" type="number" value={90} readOnly />
             </div>
           </div>
           <button
@@ -135,305 +156,227 @@ export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
               })
             }
           >
-            <Zap size={12} /> Run L4-A Multibody Dynamics
+            运行动力学仿真
           </button>
-        </div>
+          {!env && <p className="muted">需要启用平移驱动副。可用双导轨龙门示例查看电机校核与支承反力。</p>}
+        </section>
 
-        {dynamicsResult && (() => {
-          const env = dynamicsResult.motor_envelope;
-          const curFrame =
-            dynamicsResult.frames[
-              Math.max(0, Math.min(dynamicsResult.frames.length - 1, dynamicsFrameIdx))
-            ];
-          return (
-            <>
-              <div className="card">
-                <div className="card-title">
-                  <span>Motor τ(t)–ω(t) Envelope</span>
-                  <span
-                    className={`chip ${
-                      env.status === "pass"
-                        ? "chip-ok"
-                        : env.status === "warning"
-                        ? "chip-warn"
-                        : "chip-err"
-                    }`}
-                  >
-                    {env.status.toUpperCase()} · RMS {env.rms_utilization_pct.toFixed(0)}%
-                  </span>
-                </div>
-
-                <MotorTorqueChart envelope={env} activeFrameIndex={dynamicsFrameIdx} />
-
-                <div className="port-row" style={{ cursor: "default" }}>
-                  <span>RMS / Peak Torque</span>
-                  <span className="mono">
-                    {env.rms_torque_nm.toFixed(3)} / {env.peak_torque_nm.toFixed(3)} N·m
-                  </span>
-                </div>
-                <div className="port-row" style={{ cursor: "default" }}>
-                  <span>Peak Speed / Power</span>
-                  <span className="mono">
-                    {env.peak_speed_rpm.toFixed(0)} rpm · {env.peak_power_w.toFixed(1)} W
-                  </span>
-                </div>
-                <div className="port-row" style={{ cursor: "default" }}>
-                  <span>OCCT Mass / J_eq</span>
-                  <span className="mono">
-                    {dynamicsResult.total_translating_mass_kg.toFixed(2)} kg ·{" "}
-                    {(dynamicsResult.equivalent_motor_inertia_kg_m2 * 1e4).toFixed(2)} kg·cm²
-                  </span>
-                </div>
-                {env.diagnostics.map((d, i) => (
-                  <div
-                    key={i}
-                    className={`chip ${d.startsWith("FAIL") ? "chip-err" : d.startsWith("WARNING") ? "chip-warn" : "chip-ok"}`}
-                    style={{ borderRadius: 4, whiteSpace: "normal" }}
-                  >
-                    {d}
-                  </div>
-                ))}
+        {dynamicsResult && env && (
+          <section className="card">
+            <div className="card-title">
+              <span>电机扭矩包络</span>
+              <span className={`chip ${env.status === "pass" ? "chip-ok" : env.status === "warning" ? "chip-warn" : "chip-err"}`}>
+                {{ pass: "通过", warning: "警告", fail: "未通过" }[env.status]} · RMS {env.rms_utilization_pct.toFixed(0)}%
+              </span>
+            </div>
+            <MotorTorqueChart envelope={env} activeFrameIndex={dynamicsFrameIdx} />
+            <dl className="sim-metrics">
+              <dt>有效 / 峰值扭矩</dt><dd>{env.rms_torque_nm.toFixed(3)} / {env.peak_torque_nm.toFixed(3)} N·m</dd>
+              <dt>最高转速</dt><dd>{env.peak_speed_rpm.toFixed(0)} rpm</dd>
+              <dt>峰值功率</dt><dd>{env.peak_power_w.toFixed(1)} W</dd>
+              <dt>平移总质量</dt><dd>{dynamicsResult.total_translating_mass_kg.toFixed(2)} kg</dd>
+              <dt>折算到电机的惯量</dt><dd>{(dynamicsResult.equivalent_motor_inertia_kg_m2 * 1e4).toFixed(2)} kg·cm²</dd>
+            </dl>
+            {env.diagnostics.length > 0 && (
+              <details className="sim-details" open={env.status !== "pass"}>
+                <summary>校核详情 · {env.diagnostics.length} 条</summary>
+                {env.diagnostics.map((d, i) => <p key={i} className={d.startsWith("FAIL") ? "sim-warning" : "sim-note"}>{d}</p>)}
+              </details>
+            )}
+          </section>
+        )}
+        {dynamicsResult && frame && (
+          <section className="card">
+            <div className="card-title">
+              <span>支承反力</span>
+              <span className="chip chip-accent">{frame.time_s.toFixed(3)} s</span>
+            </div>
+            <div className="muted">Z 向反力 / 法向载荷</div>
+            <dl className="sim-metrics">
+              {frame.bushing.reactions.map((r) => (
+                <React.Fragment key={r.support_id}>
+                  <dt title={r.label}>{r.support_id}</dt>
+                  <dd>{r.reaction_force_world_n[2].toFixed(1)} / {r.normal_load_n.toFixed(1)} N</dd>
+                </React.Fragment>
+              ))}
+            </dl>
+            <div className="sim-row">
+              <span>末端最大偏移</span>
+              <strong>{dynamicsResult.max_tip_deflection_um.toFixed(2)} µm</strong>
+            </div>
+            <details className="sim-details">
+              <summary>传给插装仿真的末端偏差</summary>
+              <div className="muted mono">
+                Δx = [{dynamicsResult.l4b_handoff_deflection_mm.map((v) => (v * 1000).toFixed(2)).join(", ")}] µm<br />
+                Δθ = [{dynamicsResult.l4b_handoff_tilt_mrad.map((v) => v.toFixed(3)).join(", ")}] mrad
               </div>
-
-              <div className="card">
-                <div className="card-title">
-                  <span>ChLinkBushing Reactions @ t={curFrame.time_s.toFixed(2)}s</span>
-                  <span className="chip chip-accent">
-                    Δtip {dynamicsResult.max_tip_deflection_um.toFixed(2)} µm
-                  </span>
-                </div>
-                <div className="muted mono">
-                  L4-B Handoff Δx=[{dynamicsResult.l4b_handoff_deflection_mm.map((v) => (v * 1000).toFixed(2)).join(", ")}] µm · Δθ=[
-                  {dynamicsResult.l4b_handoff_tilt_mrad.map((v) => v.toFixed(3)).join(", ")}] mrad
-                </div>
-                {curFrame.bushing.reactions.map((r) => (
-                  <div key={r.support_id} className="port-row" style={{ cursor: "default" }}>
-                    <span className="mono" style={{ fontSize: 10.5 }}>{r.support_id}</span>
-                    <span className="mono">
-                      Fz={r.reaction_force_world_n[2].toFixed(1)}N · |F|={r.normal_load_n.toFixed(1)}N
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </>
-          );
-        })()}
+            </details>
+          </section>
+        )}
       </>
     );
   }
 
+  const request = {
+    definition_id: selectedDef?.definition_id ?? null,
+    port_uuid: selectedPort?.port_uuid ?? null,
+    inject_l4a_deflection: injectL4A,
+    config: {
+      hole_diameter_mm: holeDiamMm,
+      peg_diameter_mm: pegDiamMm,
+      hole_chamfer_mm: holeChamferMm,
+      peg_chamfer_mm: pegChamferMm,
+      init_offset_x_mm: initOffX,
+      init_offset_y_mm: initOffY,
+      init_tilt_x_mrad: initTiltX,
+      init_tilt_y_mrad: initTiltX * 0.5,
+      friction_mu: contactMu,
+      prefer_gpu: preferGpu,
+    },
+  };
+  const enabled = computeCaps?.remote_offload_enabled;
+  const endpoint = lanUrl ?? computeCaps?.remote_compute_url ?? "";
+  const remoteStatus = computeCaps?.remote_status;
+
   return (
     <>
-      <div className="card">
+      <section className="card">
         <div className="card-title">
-          <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <Cpu size={12} color="#38bdf8" /> L4-B Tight-Fit SDF Insertion (Warp GPU / CPU)
-          </span>
-          <span className="chip chip-accent">
-            {computeCaps?.local_device === "cuda:0" ? "CUDA GPU" : "CPU"}
-          </span>
+          <span className="sim-title"><Cpu size={15} />轴孔插装参数</span>
+          <span className="chip">{enabled ? "远程计算" : computeCaps?.local_device ?? "设备待确认"}</span>
         </div>
-
+        <p className="muted">{selectedPort?.name ?? "未选择接口"} · 以下为仿真输入值</p>
         <div className="field-grid">
-          <div className="field">
-            <label>Hole Ø (mm)</label>
-            <input type="number" step="0.005" value={holeDiamMm} onChange={(e) => setHoleDiamMm(Number(e.target.value))} />
-          </div>
-          <div className="field">
-            <label>Peg Ø (mm)</label>
-            <input type="number" step="0.005" value={pegDiamMm} onChange={(e) => setPegDiamMm(Number(e.target.value))} />
-          </div>
-          <div className="field">
-            <label>Hole Chamfer (mm)</label>
-            <input type="number" step="0.1" min="0" value={holeChamferMm} onChange={(e) => setHoleChamferMm(Number(e.target.value))} />
-          </div>
-          <div className="field">
-            <label>Peg Chamfer (mm)</label>
-            <input type="number" step="0.1" min="0" value={pegChamferMm} onChange={(e) => setPegChamferMm(Number(e.target.value))} />
-          </div>
-          <div className="field">
-            <label>Offset X / Y (mm)</label>
-            <div style={{ display: "flex", gap: 4 }}>
-              <input type="number" step="0.05" value={initOffX} onChange={(e) => setInitOffX(Number(e.target.value))} />
-              <input type="number" step="0.05" value={initOffY} onChange={(e) => setInitOffY(Number(e.target.value))} />
-            </div>
-          </div>
-          <div className="field">
-            <label>Tilt (mrad) / µ</label>
-            <div style={{ display: "flex", gap: 4 }}>
-              <input type="number" step="0.5" value={initTiltX} onChange={(e) => setInitTiltX(Number(e.target.value))} />
-              <input type="number" step="0.02" value={contactMu} onChange={(e) => setContactMu(Number(e.target.value))} />
-            </div>
-          </div>
+          <NumberField label="孔径 (mm)" step={0.005} value={holeDiamMm} onChange={setHoleDiamMm} />
+          <NumberField label="轴径 (mm)" step={0.005} value={pegDiamMm} onChange={setPegDiamMm} />
+          <NumberField label="孔口倒角 (mm)" step={0.1} min={0} value={holeChamferMm} onChange={setHoleChamferMm} />
+          <NumberField label="轴端倒角 (mm)" step={0.1} min={0} value={pegChamferMm} onChange={setPegChamferMm} />
+          <NumberField label="偏移 X (mm)" step={0.05} value={initOffX} onChange={setInitOffX} />
+          <NumberField label="偏移 Y (mm)" step={0.05} value={initOffY} onChange={setInitOffY} />
+          <NumberField label="倾角 X (mrad)" step={0.5} value={initTiltX} onChange={setInitTiltX} />
+          <NumberField label="摩擦系数 μ" step={0.02} value={contactMu} onChange={setContactMu} />
         </div>
-
-        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11 }}>
-          <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
-            <input type="checkbox" checked={injectL4A} onChange={(e) => setInjectL4A(e.target.checked)} style={{ width: "auto" }} />
-            Inject L4-A Elastic Sag
+        <p className="muted">Y 向倾角按 X 向的 50% 计算。</p>
+        <div className="sim-checks">
+          <label>
+            <input type="checkbox" checked={injectL4A} onChange={(e) => setInjectL4A(e.target.checked)} />
+            引入动力学偏差
           </label>
-          <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
-            <input type="checkbox" checked={preferGpu} onChange={(e) => setPreferGpu(e.target.checked)} style={{ width: "auto" }} />
-            GPU Warp SDF
+          <label>
+            <input type="checkbox" checked={preferGpu} onChange={(e) => setPreferGpu(e.target.checked)} />
+            优先使用 GPU
           </label>
         </div>
-
-        <div style={{ display: "flex", gap: 6 }}>
+        {injectL4A && !dynamicsResult && <p className="muted">如需引入偏差，请先运行动力学仿真。</p>}
+        <button className="btn btn-primary" disabled={busy} onClick={() => onRunL4BInsertion(request)}>
+          运行插装仿真
+        </button>
+        <div className="field-grid" style={{ alignItems: "end" }}>
+          <NumberField label="抽样次数" step={64} min={64} max={4096} value={mcTrials} onChange={setMcTrials} />
           <button
-            className="btn btn-primary btn-xs"
-            style={{ flex: 1 }}
-            disabled={busy}
-            onClick={() =>
-              onRunL4BInsertion({
-                definition_id: selectedDef?.definition_id ?? null,
-                port_uuid: selectedPort?.port_uuid ?? null,
-                inject_l4a_deflection: injectL4A,
-                config: {
-                  hole_diameter_mm: holeDiamMm,
-                  peg_diameter_mm: pegDiamMm,
-                  hole_chamfer_mm: holeChamferMm,
-                  peg_chamfer_mm: pegChamferMm,
-                  init_offset_x_mm: initOffX,
-                  init_offset_y_mm: initOffY,
-                  init_tilt_x_mrad: initTiltX,
-                  init_tilt_y_mrad: initTiltX * 0.5,
-                  friction_mu: contactMu,
-                  prefer_gpu: preferGpu,
-                },
-              })
-            }
-          >
-            Run Tight-Fit Insertion
-          </button>
-          <button
-            className="btn btn-ok btn-xs"
+            className="btn"
             disabled={busy}
             onClick={() =>
               onRunL4BMonteCarlo({
-                definition_id: selectedDef?.definition_id ?? null,
-                port_uuid: selectedPort?.port_uuid ?? null,
+                ...request,
                 num_trials: mcTrials,
                 sigma_offset_mm: 0.22,
                 sigma_tilt_mrad: 1.4,
-                inject_l4a_deflection: injectL4A,
-                config: {
-                  hole_diameter_mm: holeDiamMm,
-                  peg_diameter_mm: pegDiamMm,
-                  hole_chamfer_mm: holeChamferMm,
-                  peg_chamfer_mm: pegChamferMm,
-                  init_offset_x_mm: initOffX,
-                  init_offset_y_mm: initOffY,
-                  init_tilt_x_mrad: initTiltX,
-                  init_tilt_y_mrad: initTiltX * 0.5,
-                  friction_mu: contactMu,
-                  prefer_gpu: preferGpu,
-                },
               })
             }
           >
-            MC {mcTrials}×
+            蒙特卡洛分析
           </button>
         </div>
-      </div>
+      </section>
 
       {l4bInsertion && (
-        <div className="card">
+        <section className="card">
           <div className="card-title">
-            <span>Insertion & Jamming Diagnosis</span>
+            插装结果
             <span className={`chip ${l4bInsertion.passed ? "chip-ok" : "chip-err"}`}>
-              {l4bInsertion.outcome}
+              {outcomes[l4bInsertion.outcome] ?? l4bInsertion.outcome}
             </span>
           </div>
           <InsertionForceChart result={l4bInsertion} />
-          <div className="port-row" style={{ cursor: "default" }}>
-            <span>F_max / Depth / Clear</span>
-            <span className="mono">
-              {l4bInsertion.peak_insertion_force_n.toFixed(1)}N · {l4bInsertion.final_depth_mm.toFixed(1)}mm · {l4bInsertion.diametral_clearance_um.toFixed(0)}µm
-            </span>
+          <dl className="sim-metrics">
+            <dt>峰值插入力</dt><dd>{l4bInsertion.peak_insertion_force_n.toFixed(1)} N</dd>
+            <dt>最终深度</dt><dd>{l4bInsertion.final_depth_mm.toFixed(1)} mm</dd>
+            <dt>直径间隙</dt><dd>{l4bInsertion.diametral_clearance_um.toFixed(1)} µm</dd>
+            {l4bInsertion.l4a_deflection_injected !== undefined && (
+              <><dt>动力学偏差</dt><dd>{l4bInsertion.l4a_deflection_injected ? "已引入" : "未引入"}</dd></>
+            )}
+          </dl>
+          <div className="muted">
+            {l4bInsertion.executed_on} · {l4bInsertion.elapsed_ms.toFixed(1)} ms
+            {l4bInsertion.roi && ` · ROI ${l4bInsertion.roi.grid_shape.join("×")}`}
           </div>
-          <div className="muted mono">
-            Run on: {l4bInsertion.executed_on} ({l4bInsertion.elapsed_ms.toFixed(1)}ms)
-            {l4bInsertion.roi ? ` · ROI ${l4bInsertion.roi.grid_shape.join("×")}` : ""}
-          </div>
-          <div
-            className={`chip ${l4bInsertion.passed ? "chip-ok" : "chip-err"}`}
-            style={{ borderRadius: 4, whiteSpace: "normal" }}
-          >
-            {l4bInsertion.diagnosis}
-          </div>
-        </div>
+          {l4bInsertion.fallback_note && <p className="sim-warning">{l4bInsertion.fallback_note}</p>}
+          <p className={l4bInsertion.passed ? "sim-note" : "sim-warning"}>{l4bInsertion.diagnosis}</p>
+        </section>
       )}
 
       {l4bMonteCarlo && (
-        <div className="card">
+        <section className="card">
           <div className="card-title">
-            <span>Monte Carlo Yield ({l4bMonteCarlo.num_trials} Trials)</span>
-            <span className={`chip ${l4bMonteCarlo.yield_pct >= 95 ? "chip-ok" : l4bMonteCarlo.yield_pct >= 80 ? "chip-warn" : "chip-err"}`}>
-              Yield {l4bMonteCarlo.yield_pct.toFixed(1)}%
-            </span>
+            良率分析 · {l4bMonteCarlo.num_trials} 次
+            <span className="chip chip-accent">{l4bMonteCarlo.yield_pct.toFixed(1)}%</span>
           </div>
           <MonteCarloScatterChart mc={l4bMonteCarlo} />
-          <div className="port-row" style={{ cursor: "default" }}>
-            <span>OK / Miss / Jam / Force</span>
-            <span className="mono">
-              {l4bMonteCarlo.counts.inserted_smooth} / {l4bMonteCarlo.counts.missed_chamfer} / {l4bMonteCarlo.counts.jammed} / {l4bMonteCarlo.counts.force_exceeded}
-            </span>
-          </div>
-          <div className="muted mono">
-            F_p95={l4bMonteCarlo.peak_force_p95_n}N · {l4bMonteCarlo.executed_on} · {l4bMonteCarlo.elapsed_ms.toFixed(1)}ms
-          </div>
-        </div>
+          <dl className="sim-metrics">
+            {Object.entries(l4bMonteCarlo.counts).map(([key, value]) => (
+              <React.Fragment key={key}>
+                <dt>{outcomes[key as keyof typeof outcomes] ?? key}</dt><dd>{value}</dd>
+              </React.Fragment>
+            ))}
+            <dt>峰值插入力 P95</dt><dd>{l4bMonteCarlo.peak_force_p95_n} N</dd>
+          </dl>
+          <p className="muted">{l4bMonteCarlo.executed_on} · {l4bMonteCarlo.elapsed_ms.toFixed(1)} ms</p>
+          {l4bMonteCarlo.fallback_note && <p className="sim-warning">{l4bMonteCarlo.fallback_note}</p>}
+        </section>
       )}
 
-      <div className="card">
+      <section className="card">
         <div className="card-title">
-          <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <Server size={12} color="#38bdf8" /> LAN Heavy-Compute Offload (DGX / GPU)
-          </span>
-          <span className={`chip ${computeCaps?.remote_offload_enabled ? "chip-ok" : ""}`}>
-            {computeCaps?.remote_offload_enabled ? "OFFLOAD ON" : "LOCAL"}
-          </span>
+          <span className="sim-title"><Server size={15} />计算节点</span>
+          <span className="chip">{!computeCaps ? "待确认" : enabled ? "远程已启用" : "本机"}</span>
         </div>
-        <div className="field-grid">
-          <div className="field">
-            <label>Worker Node URL</label>
-            <input value={lanUrl} onChange={(e) => setLanUrl(e.target.value)} />
-          </div>
-          <div className="field">
-            <label>MC Batch Trials</label>
-            <input type="number" step="128" min="64" max="4096" value={mcTrials} onChange={(e) => setMcTrials(Number(e.target.value))} />
-          </div>
+        {computeCaps && <p className="muted">本机 · {computeCaps.local_backend}</p>}
+        {remoteStatus && (
+          <p className="muted">
+            {remoteStatus.reachable ? `远程在线 · ${remoteStatus.device ?? remoteStatus.url}` : "远程节点不可达"}
+          </p>
+        )}
+        <div className="field">
+          <label htmlFor="node-url">局域网节点地址</label>
+          <input
+            id="node-url"
+            type="url"
+            placeholder="http://192.168.1.50:18430"
+            disabled={enabled}
+            value={endpoint}
+            onChange={(e) => setLanUrl(e.target.value)}
+          />
         </div>
         <div className="field">
-          <label>Offload Auth Token (optional)</label>
+          <label htmlFor="node-token">访问令牌（可选）</label>
           <input
+            id="node-token"
             type="password"
             placeholder="X-Asmk-Offload-Token"
+            disabled={enabled}
             value={lanToken}
             onChange={(e) => setLanToken(e.target.value)}
           />
         </div>
-        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-          <button
-            className={`btn btn-xs ${lanEnabled ? "btn-ok" : ""}`}
-            disabled={busy}
-            onClick={() => {
-              const next = !lanEnabled;
-              setLanEnabled(next);
-              onConfigureRemoteOffload(lanUrl, next, lanToken.trim() || null);
-            }}
-          >
-            {lanEnabled ? "Disable LAN Offload" : "Enable LAN Offload"}
-          </button>
-          <span className="muted mono" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-            {computeCaps?.remote_status
-              ? computeCaps.remote_status.reachable
-                ? `Online (${computeCaps.remote_status.device})`
-                : "Offline (local fallback)"
-              : computeCaps?.local_backend ?? "Ready"}
-          </span>
-        </div>
-      </div>
+        <button
+          className="btn"
+          disabled={busy || (!enabled && !endpoint.trim())}
+          onClick={() => onConfigureRemoteOffload(endpoint.trim(), !enabled, lanToken.trim() || null)}
+        >
+          {enabled ? "切换至本机计算" : "启用远程计算"}
+        </button>
+      </section>
     </>
   );
 };

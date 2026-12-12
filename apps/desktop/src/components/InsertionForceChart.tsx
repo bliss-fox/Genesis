@@ -1,144 +1,112 @@
 import React from "react";
 import type { L4BInsertionResult, L4BMonteCarloResult } from "../types/engine";
 
-export const InsertionForceChart: React.FC<{ result: L4BInsertionResult }> = ({ result }) => {
-  const W = 296;
-  const H = 148;
-  const padL = 36;
-  const padR = 10;
-  const padT = 12;
-  const padB = 24;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
+const width = 296;
+const height = 174;
+const left = 37;
+const right = width - 21;
+const top = 35;
+const bottom = height - 37;
 
-  const trace = result.trace;
-  if (!trace.length) return null;
+interface ChartAxesProps {
+  xMin: number;
+  xMax: number;
+  yMax: number;
+  xLabel: string;
+  yLabel: string;
+  yDigits: number;
+}
+
+function ChartAxes({ xMin, xMax, yMax, xLabel, yLabel, yDigits }: ChartAxesProps) {
+  return (
+    <>
+      <text x={10} y={19}>{yLabel}</text>
+      <text x={width / 2} y={height - 6} textAnchor="middle">{xLabel}</text>
+      {[0, 0.25, 0.5, 0.75, 1].map((fraction) => {
+        const x = left + (right - left) * fraction;
+        const y = bottom - (bottom - top) * fraction;
+        return (
+          <g key={fraction}>
+            <line x1={left} y1={y} x2={right} y2={y} stroke="var(--border)" />
+            <text x={left - 5} y={y + 4} textAnchor="end">{(yMax * fraction).toFixed(yDigits)}</text>
+            <text x={x} y={bottom + 15} textAnchor="middle">{(xMin + (xMax - xMin) * fraction).toFixed(2)}</text>
+          </g>
+        );
+      })}
+    </>
+  );
+}
+
+export const InsertionForceChart: React.FC<{ result: L4BInsertionResult }> = ({ result }) => {
+  const { trace, config, jam_depth_mm: jam } = result;
+  if (!trace.length) return <p className="muted">暂无插入力曲线。</p>;
 
   const zMin = trace[0].z_cmd_mm;
-  const zMax = Math.max(result.config.target_depth_mm, trace[trace.length - 1].z_cmd_mm, 5);
-  const fLimit = result.config.force_limit_n;
+  const zMax = Math.max(config.target_depth_mm, trace[trace.length - 1].z_cmd_mm, 5);
+  const fLimit = config.force_limit_n;
   const fMax = Math.max(fLimit * 1.15, result.peak_insertion_force_n * 1.15, 40);
 
-  const sx = (z: number) => padL + ((z - zMin) / Math.max(zMax - zMin, 1e-3)) * plotW;
-  const sy = (f: number) => padT + plotH - (Math.min(f, fMax) / fMax) * plotH;
-
+  const sx = (z: number) => left + ((z - zMin) / Math.max(zMax - zMin, 1e-3)) * (right - left);
+  const sy = (f: number) => bottom - (Math.min(f, fMax) / fMax) * (bottom - top);
   const forcePath = trace
     .map((pt, i) => `${i === 0 ? "M" : "L"} ${sx(pt.z_cmd_mm).toFixed(1)} ${sy(pt.force_z_n).toFixed(1)}`)
     .join(" ");
 
-  const entryX0 = sx(0);
-  const entryX1 = sx(Math.max(0.4, result.config.hole_chamfer_mm + result.config.peg_chamfer_mm));
-  const limitY = sy(fLimit);
+  const entryStart = Math.max(left, sx(0));
+  const entryEnd = Math.min(right, sx(config.hole_chamfer_mm + config.peg_chamfer_mm));
 
   return (
-    <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: "block", background: "#0b0f15", borderRadius: 5, border: "1px solid #253347" }}>
-      {/* Chamfer lead-in band */}
+    <svg width="100%" viewBox={`0 0 ${width} ${height}`} className="sim-chart" role="img" aria-label="插入力随指令深度变化">
+      <ChartAxes xMin={zMin} xMax={zMax} yMax={fMax} xLabel="指令深度 (mm)" yLabel="插入力 (N)" yDigits={0} />
       <rect
-        x={Math.max(padL, entryX0)}
-        y={padT}
-        width={Math.max(2, entryX1 - Math.max(padL, entryX0))}
-        height={plotH}
-        fill="rgba(56, 189, 248, 0.14)"
+        x={entryStart}
+        y={top}
+        width={Math.max(0, entryEnd - entryStart)}
+        height={bottom - top}
+        fill="var(--accent)"
+        opacity=".08"
       />
-
-      {/* Horizontal grid */}
-      {[0, 0.5, 1].map((g) => {
-        const y = padT + plotH * (1 - g);
-        return (
-          <g key={g}>
-            <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#1b2636" strokeWidth="1" />
-            <text x={padL - 4} y={y + 3} textAnchor="end" fill="#6b7f99" fontSize="8" fontFamily="monospace">
-              {Math.round(fMax * g)}
-            </text>
-          </g>
-        );
-      })}
-
-      {/* Force limit threshold */}
-      <line x1={padL} y1={limitY} x2={W - padR} y2={limitY} stroke="#f87171" strokeWidth="1.2" strokeDasharray="4 3" />
-
-      {/* Insertion force Fz(z) trajectory */}
-      <path
-        d={forcePath}
-        fill="none"
-        stroke={result.passed ? "#34d399" : "#f87171"}
-        strokeWidth="1.8"
-      />
-
-      {/* Jam depth marker */}
-      {result.jam_depth_mm !== null && (
-        <line
-          x1={sx(result.jam_depth_mm)}
-          y1={padT}
-          x2={sx(result.jam_depth_mm)}
-          y2={padT + plotH}
-          stroke="#f59e0b"
-          strokeWidth="1.3"
-          strokeDasharray="3 2"
-        />
+      <text x={width - 12} y={19} textAnchor="end" fill="var(--err)">┄ 力上限 {fLimit} N</text>
+      <line x1={left} y1={sy(fLimit)} x2={right} y2={sy(fLimit)} stroke="var(--err)" strokeWidth="1.2" strokeDasharray="4 3" />
+      <path d={forcePath} fill="none" stroke="var(--accent)" strokeWidth="1.8" />
+      {jam !== null && (
+        <line x1={sx(jam)} y1={top} x2={sx(jam)} y2={bottom} stroke="var(--warn)" strokeWidth="1.3" strokeDasharray="3 2">
+          <title>{`卡阻深度 ${jam.toFixed(2)} mm`}</title>
+        </line>
       )}
-
-      <text x={padL + 3} y={padT + 9} fill="#f87171" fontSize="8" fontFamily="monospace">
-        -- F_lim {fLimit}N
-      </text>
-      <text x={W - padR} y={H - 4} textAnchor="end" fill="#9eb0c7" fontSize="8" fontFamily="monospace">
-        z_cmd (mm) → {zMax.toFixed(0)}mm
-      </text>
     </svg>
   );
 };
 
 export const MonteCarloScatterChart: React.FC<{ mc: L4BMonteCarloResult }> = ({ mc }) => {
-  const W = 296;
-  const H = 136;
-  const padL = 34;
-  const padR = 10;
-  const padT = 12;
-  const padB = 22;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
-
+  if (!mc.scatter.length) return <p className="muted">暂无抽样散点。</p>;
   const maxOff = Math.max(0.5, ...mc.scatter.map((s) => s.radial_offset_mm)) * 1.08;
   const maxTilt = Math.max(2.0, ...mc.scatter.map((s) => s.tilt_mrad)) * 1.08;
 
-  const sx = (v: number) => padL + (v / maxOff) * plotW;
-  const sy = (v: number) => padT + plotH - (v / maxTilt) * plotH;
-
   return (
-    <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: "block", background: "#0b0f15", borderRadius: 5, border: "1px solid #253347" }}>
-      {[0, 0.5, 1].map((g) => {
-        const y = padT + plotH * (1 - g);
-        return (
-          <g key={g}>
-            <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#1b2636" strokeWidth="1" />
-            <text x={padL - 4} y={y + 3} textAnchor="end" fill="#6b7f99" fontSize="8" fontFamily="monospace">
-              {(maxTilt * g).toFixed(1)}
-            </text>
-          </g>
-        );
-      })}
+    <svg width="100%" viewBox={`0 0 ${width} ${height}`} className="sim-chart" role="img" aria-label="偏移和倾角对插装结果的影响">
+      <ChartAxes xMin={0} xMax={maxOff} yMax={maxTilt} xLabel="径向偏移 (mm)" yLabel="倾角 (mrad)" yDigits={1} />
+      <text x={95} y={19} fill="var(--ok)">● 成功</text>
+      <text x={145} y={19} fill="var(--warn)">● 超限</text>
+      <text x={195} y={19} fill="var(--err)">● 卡阻或未导入</text>
       {mc.scatter.map((pt, i) => (
         <circle
           key={i}
-          cx={sx(pt.radial_offset_mm)}
-          cy={sy(pt.tilt_mrad)}
-          r="2.4"
-          opacity="0.88"
+          cx={left + (pt.radial_offset_mm / maxOff) * (right - left)}
+          cy={bottom - (pt.tilt_mrad / maxTilt) * (bottom - top)}
+          r="2.1"
+          opacity=".72"
           fill={
             pt.outcome === "inserted_smooth"
-              ? "#34d399"
+              ? "var(--ok)"
               : pt.outcome === "force_exceeded"
-              ? "#f59e0b"
-              : "#f87171"
+              ? "var(--warn)"
+              : "var(--err)"
           }
-        />
+        >
+          <title>{`${pt.radial_offset_mm} mm · ${pt.tilt_mrad} mrad · ${pt.peak_force_n} N`}</title>
+        </circle>
       ))}
-      <text x={padL + 3} y={padT + 9} fill="#34d399" fontSize="8" fontFamily="monospace">
-        ● OK  <tspan fill="#f87171">● Jam/Miss</tspan>
-      </text>
-      <text x={W - padR} y={H - 4} textAnchor="end" fill="#9eb0c7" fontSize="8" fontFamily="monospace">
-        Radial Offset (mm) vs Tilt (mrad)
-      </text>
     </svg>
   );
 };

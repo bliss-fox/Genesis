@@ -1,6 +1,12 @@
-import React, { useState } from "react";
-import { Anchor, ChevronDown, ChevronRight, FlipHorizontal2, FolderTree, Layers, Link2, Lock, RotateCw } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
+import {
+  Boxes, ChevronDown, ChevronRight, CircleDot, Eye, EyeOff, FlipHorizontal2, Folder,
+  Layers3, Link2, LockKeyhole, PanelLeftClose, RotateCw, Search, TriangleAlert, X,
+} from "lucide-react";
 import type { AssemblyDocument, PartInstance, SubAssemblyNode } from "../types/engine";
+import { PartIcon, Tool } from "./Controls";
+import { assemblyName, instanceName, partGroups, type PartGroup } from "./parts";
+import { portLabel } from "./portLabel";
 
 interface AssemblyTreeProps {
   doc: AssemblyDocument | null;
@@ -10,268 +16,185 @@ interface AssemblyTreeProps {
   onSelectPort: (instanceId: string, portUuid: string) => void;
   onFlipMate: (mateId: string) => void;
   onRotateMate: (mateId: string) => void;
+  onVisibility: (instance: PartInstance) => void;
+  onClose: () => void;
+  busy: boolean;
 }
 
-export const AssemblyTree: React.FC<AssemblyTreeProps> = ({
-  doc,
-  selectedInstanceId,
-  selectedPortUuid,
-  onSelectInstance,
-  onSelectPort,
-  onFlipMate,
-  onRotateMate,
-}) => {
-  const [collapsedSubs, setCollapsedSubs] = useState<Record<string, boolean>>({});
+function PartsList({ groups, query, onSelect }: {
+  groups: PartGroup[]; query: string; onSelect: (id: string) => void;
+}) {
+  return <div className="parts-list">
+    {groups.map(({ demo, category, rows }, i) => <section key={i}>
+      {(!i || groups[i - 1].demo !== demo) && <div className="list-heading">
+        {demo ? "示例零件" : "项目零件"}
+        <div>计划量待 BOM 确认，实例数含隐藏零件。</div>
+      </div>}
+      <div className="group-title">{category}
+        <small>{rows.length} 种 · {rows.reduce((n, row) => n + row.instances.length, 0)} 件</small>
+      </div>
+      {rows.length > 0 && <div className="parts-row muted"><span>名称 / 编号</span><span>计划</span><span>实例</span></div>}
+      {rows.filter(row => [row.name, row.number, row.definitionId, ...row.instances.map(i => i.name)]
+        .some(v => v.toLowerCase().includes(query))).map(row =>
+        <button className="parts-row" key={row.definitionId} onClick={() => onSelect(row.instances[0].instance_id)}>
+          <span>{row.name}<small>{row.number}</small></span><span>{row.planned ?? "待确认"}</span><b>{row.instances.length}</b>
+        </button>)}
+    </section>)}
+  </div>;
+}
 
-  if (!doc) {
-    return (
-      <aside className="side-panel">
-        <div className="panel-header">Assembly Tree</div>
-        <div className="panel-scroll muted">Waiting for local microkernel...</div>
-      </aside>
-    );
-  }
-
-  const subassemblies = doc.subassemblies ?? {};
-  const standalone: PartInstance[] = [];
-  const instancedCounts = new Map<string, { label: string; count: number; defId: string }>();
-
+function indexScene(doc: AssemblyDocument) {
+  const subs = doc.subassemblies ?? {};
+  const nodes = new Map<string, SubAssemblyNode[]>();
+  const children = new Map<string, PartInstance[]>();
+  // The kernel may retain empty folders from an earlier import after a demo switch.
+  const occupied = new Set<string>();
   for (const inst of Object.values(doc.instances)) {
-    if (inst.instancing_group_id) {
-      const existing = instancedCounts.get(inst.instancing_group_id);
-      if (existing) existing.count += 1;
-      else {
-        const defn = doc.definitions[inst.definition_id];
-        instancedCounts.set(inst.instancing_group_id, {
-          label: defn?.name || inst.name,
-          count: 1,
-          defId: inst.definition_id,
-        });
-      }
-    } else {
-      standalone.push(inst);
+    let parent = inst.parent_subassembly_id;
+    while (parent && subs[parent] && !occupied.has(parent)) {
+      occupied.add(parent);
+      parent = subs[parent].parent_node_id;
     }
   }
-
-  const subChildren = new Map<string | null, SubAssemblyNode[]>();
-  for (const sub of Object.values(subassemblies)) {
-    const parentKey = sub.parent_node_id && subassemblies[sub.parent_node_id] ? sub.parent_node_id : null;
-    const list = subChildren.get(parentKey) ?? [];
-    list.push(sub);
-    subChildren.set(parentKey, list);
+  for (const sub of Object.values(subs)) {
+    if (!occupied.has(sub.node_id)) continue;
+    const key = sub.parent_node_id && subs[sub.parent_node_id] ? sub.parent_node_id : "";
+    if (!nodes.has(key)) nodes.set(key, []);
+    nodes.get(key)!.push(sub);
   }
-
-  const instBySub = new Map<string | null, PartInstance[]>();
-  for (const inst of standalone) {
-    const subKey =
-      inst.parent_subassembly_id && subassemblies[inst.parent_subassembly_id]
-        ? inst.parent_subassembly_id
-        : null;
-    const list = instBySub.get(subKey) ?? [];
-    list.push(inst);
-    instBySub.set(subKey, list);
+  for (const inst of Object.values(doc.instances)) {
+    const key = inst.parent_subassembly_id && subs[inst.parent_subassembly_id] ? inst.parent_subassembly_id : "";
+    if (!children.has(key)) children.set(key, []);
+    children.get(key)!.push(inst);
   }
+  const groups = partGroups(doc);
+  const examples = new Set(groups.filter(g => g.demo).flatMap(g => g.rows.flatMap(row => row.instances)));
+  const mixed = examples.size > 0 && groups.some(g => !g.demo);
+  return { nodes, children, groups, examples, mixed, title: assemblyName(doc) };
+}
 
-  const toggleSub = (nodeId: string) =>
-    setCollapsedSubs((prev) => ({ ...prev, [nodeId]: !prev[nodeId] }));
-
-  const renderInstanceCard = (inst: PartInstance) => {
-    const defn = doc.definitions[inst.definition_id];
-    if (!defn) return null;
-    const active = inst.instance_id === selectedInstanceId;
-    return (
-      <div
-        key={inst.instance_id}
-        className={`card ${active ? "card-active" : ""}`}
-        onClick={() => onSelectInstance(inst.instance_id)}
-        style={{ cursor: "pointer" }}
-      >
-        <div className="card-title">
-          <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-            <span
-              style={{
-                width: 9,
-                height: 9,
-                borderRadius: 2,
-                background: defn.color_hex,
-                flexShrink: 0,
-              }}
-            />
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {inst.name}
-            </span>
-          </span>
-          {inst.fixed && (
-            <span className="chip">
-              <Lock size={9} /> FIX
-            </span>
-          )}
-        </div>
-
-        <div className="muted mono" style={{ display: "flex", justifyContent: "space-between" }}>
-          <span>
-            {defn.geometry_cache.face_count}F / {defn.geometry_cache.edge_count}E ·{" "}
-            {(defn.geometry_cache.volume_mm3 / 1000).toFixed(1)} cm³
-          </span>
-          {defn.modifiers.length > 0 && (
-            <span style={{ color: "#38bdf8" }}>{defn.modifiers.length} mod</span>
-          )}
-        </div>
-
-        {defn.hot_reload_warnings.length > 0 && (
-          <div className="chip chip-warn" style={{ borderRadius: 4, whiteSpace: "normal" }}>
-            ⚠ {defn.hot_reload_warnings[0]}
-          </div>
-        )}
-
-        <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-          {defn.ports.map((p) => (
-            <div
-              key={p.port_uuid}
-              className={`port-row ${selectedPortUuid === p.port_uuid && active ? "selected" : ""}`}
-              onClick={(ev) => {
-                ev.stopPropagation();
-                onSelectPort(inst.instance_id, p.port_uuid);
-              }}
-            >
-              <span style={{ display: "flex", alignItems: "center", gap: 5, overflow: "hidden" }}>
-                <Anchor size={10} color={p.health === "broken" ? "#f87171" : "#38bdf8"} />
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {p.name}
-                </span>
-              </span>
-              <span
-                className={`chip ${
-                  p.health === "broken" ? "chip-err" : p.health === "evolved" ? "chip-ok" : ""
-                }`}
-              >
-                {p.interface_type}
-              </span>
-            </div>
-          ))}
-        </div>
+export function AssemblyTree(p: AssemblyTreeProps) {
+  const { doc, selectedInstanceId, selectedPortUuid } = p;
+  const [list, setList] = useState(false);
+  const [search, setSearch] = useState("");
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const scene = useMemo(() => doc && indexScene(doc), [doc]);
+  const query = search.trim().toLowerCase();
+  const select = (id: string) => {
+    p.onSelectInstance(id);
+    setList(false);
+    setSearch("");
+  };
+  const toggle = (id: string, value: boolean) => setExpanded(prev => ({ ...prev, [id]: !value }));
+  const selected = doc && selectedInstanceId ? doc.instances[selectedInstanceId] : null;
+  const definition = doc && selected && doc.definitions[selected.definition_id];
+  const mates = Object.values(doc?.mates ?? {});
+  const renderPart = (inst: PartInstance) => {
+    if (!doc) return null;
+    const def = doc.definitions[inst.definition_id];
+    const id = inst.instance_id;
+    const active = selectedInstanceId === id;
+    const name = instanceName(doc, inst);
+    const open = expanded[id] ?? (active && def.ports.length <= 5);
+    return <div key={id}>
+      <div className={"tree-row" + (active ? " active" : "") + (inst.visible ? "" : " hidden-part")}>
+        {def.ports.length ? <button className="twist" aria-expanded={open} aria-label={name + "的接口"}
+          onClick={() => toggle(id, open)}>{open ? <ChevronDown/> : <ChevronRight/>}</button> : <span className="twist"/>}
+        <button className="part-name" title={inst.name + " · " + id} onClick={() => select(id)} aria-pressed={active}>
+          <PartIcon color={def.color_hex}/><span className="truncate">{name}</span>
+          {scene?.mixed && scene.examples.has(inst) && <span className="demo-label">示例</span>}
+          {inst.fixed && <LockKeyhole size={13} aria-label="固定"/>}
+          {!!def.modifiers.length && <span className="count" title="修饰操作">{def.modifiers.length}</span>}
+        </button>
+        <Tool label={(inst.visible ? "隐藏" : "显示") + name + "（改变装配可见性并更新校核状态）"}
+          icon={inst.visible ? Eye : EyeOff} disabled={p.busy} onClick={() => p.onVisibility(inst)}/>
       </div>
-    );
+      {def.hot_reload_warnings.map((warning, i) => <div className="warning" key={i}><TriangleAlert size={14}/>{warning}</div>)}
+      {open && !!def.ports.length && <div className="tree-branch">
+        {def.ports.map(port => <button key={port.port_uuid} className={"tree-port " + port.health}
+          aria-pressed={active && port.port_uuid === selectedPortUuid}
+          title={[port.name, port.interface_type, port.health_note].filter(Boolean).join(" · ")}
+          onClick={() => p.onSelectPort(id, port.port_uuid)}>
+          <CircleDot size={13}/><span className="truncate">{portLabel(def, port)}</span>
+        </button>)}
+      </div>}
+    </div>;
   };
 
-  const renderSubTree = (parentKey: string | null, depth: number): React.ReactNode => {
-    const subs = subChildren.get(parentKey) ?? [];
-    return subs.map((sub) => {
-      const isCollapsed = !!collapsedSubs[sub.node_id];
-      const directParts = instBySub.get(sub.node_id) ?? [];
-      const childSubs = subChildren.get(sub.node_id) ?? [];
-      return (
-        <div
-          key={sub.node_id}
-          style={{
-            marginLeft: depth > 0 ? 10 : 0,
-            paddingLeft: depth > 0 ? 6 : 0,
-            borderLeft: depth > 0 ? "1px solid rgba(148,163,184,0.22)" : undefined,
-            marginBottom: 6,
-          }}
-        >
-          <div
-            className="port-row"
-            onClick={() => toggleSub(sub.node_id)}
-            style={{ cursor: "pointer", marginBottom: 4, background: "rgba(56,189,248,0.08)" }}
-          >
-            <span style={{ display: "flex", alignItems: "center", gap: 5, overflow: "hidden" }}>
-              {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-              <FolderTree size={11} color="#38bdf8" />
-              <span style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {sub.name}
-              </span>
-            </span>
-            <span className="chip">{directParts.length}P{childSubs.length > 0 ? `/${childSubs.length}S` : ""}</span>
-          </div>
-          {!isCollapsed && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {renderSubTree(sub.node_id, depth + 1)}
-              {directParts.map((inst) => renderInstanceCard(inst))}
-            </div>
-          )}
-        </div>
-      );
-    });
+  const branch = (id: string, name: string, content: () => ReactNode, count?: number, grouped = false) => {
+    const open = expanded[id] ?? !grouped;
+    const Icon = grouped ? Layers3 : id ? Folder : Boxes;
+    return <div key={id}>
+      <button className="tree-row tree-folder" aria-expanded={open} onClick={() => toggle(id, open)}>
+        {open ? <ChevronDown size={15}/> : <ChevronRight size={15}/>}<Icon size={18}/>
+        <span className="truncate" title={name}>{name}</span>{count != null && <span className="count">{count}</span>}
+      </button>
+      {open && <div className="tree-branch">{content()}</div>}
+    </div>;
   };
-
-  const mates = Object.values(doc.mates);
-  const rootParts = instBySub.get(null) ?? [];
-
-  return (
-    <aside className="side-panel">
-      <div className="panel-header">
-        <span>Assembly Scene Graph (L0)</span>
-        <span className="mono">rev {doc.revision}</span>
-      </div>
-
-      <div className="panel-scroll">
-        {renderSubTree(null, 0)}
-        {rootParts.map((inst) => renderInstanceCard(inst))}
-
-        {instancedCounts.size > 0 && (
-          <div className="card">
-            <div className="card-title">
-              <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                <Layers size={12} color="#34d399" /> Hardware Instanced Fasteners
-              </span>
-              <span className="chip chip-ok">GPU InstancedMesh</span>
-            </div>
-            {Array.from(instancedCounts.entries()).map(([gid, info]) => (
-              <div key={gid} className="port-row" style={{ cursor: "default" }}>
-                <span>{info.label}</span>
-                <span className="chip chip-accent">×{info.count}</span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <div className="card">
-          <div className="card-title">
-            <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-              <Link2 size={12} color="#38bdf8" /> Active Mates (Port UUID Bound)
-            </span>
-            <span className="mono">{mates.length}</span>
-          </div>
-          {mates.length === 0 ? (
-            <div className="muted">No mates yet. Use Snap Mate tab or click a recommendation.</div>
-          ) : (
-            mates.map((m) => (
-              <div key={m.mate_id} className="port-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span className="mono" style={{ fontSize: 10.5 }}>
-                    {m.child_instance_id} → {m.parent_instance_id}
-                  </span>
-                  <span className={`chip ${m.health === "valid" ? "chip-ok" : "chip-err"}`}>
-                    {m.health}
-                  </span>
+  const subtree = (key: string): ReactNode => {
+    const grouped = new Map<string, PartInstance[]>();
+    const parts = scene?.children.get(key) ?? [];
+    for (const inst of parts) {
+      const group = inst.instancing_group_id;
+      if (!group) continue;
+      if (!grouped.has(group)) grouped.set(group, []);
+      grouped.get(group)!.push(inst);
+    }
+    return <>
+      {scene?.nodes.get(key)?.map(sub => branch(sub.node_id, sub.name, () => subtree(sub.node_id)))}
+      {parts.filter(inst => !inst.instancing_group_id).map(renderPart)}
+      {Array.from(grouped, ([id, items]) => branch(key + "/" + id,
+        doc!.definitions[items[0].definition_id].name, () => items.map(renderPart), items.length, true))}
+    </>;
+  };
+  const matches = doc && query ? Object.values(doc.instances).filter(inst =>
+    [inst.name, instanceName(doc, inst), inst.instance_id, inst.definition_id].some(v => v.toLowerCase().includes(query))) : [];
+  return <aside className="side-panel left" aria-label="装配侧栏">
+    <div className="panel-header">
+      <button aria-pressed={!list} onClick={() => setList(false)}>装配树</button>
+      <button aria-pressed={list} onClick={() => setList(true)}>零件清单</button>
+      <div className="grow"/><Tool label="收起装配侧栏" icon={PanelLeftClose} onClick={p.onClose} />
+    </div>
+    <label className="search"><Search size={16}/><input placeholder="搜索零件名称或编号" aria-label="搜索零件" value={search}
+      onKeyDown={e => { if (e.key === "Escape") setSearch(""); }} onChange={e => setSearch(e.target.value)}/>
+      {search && <Tool label="清除搜索" icon={X} onClick={() => setSearch("")}/>}
+    </label>
+    <div className="tree-scroll">
+      {!doc || !scene ? <div className="empty-state">等待装配数据</div> :
+        list ? <PartsList groups={scene.groups} query={query} onSelect={select}/> :
+        query ? matches.length ? matches.map(renderPart) : <div className="empty-state">未找到匹配零件</div> :
+        <>
+          {branch("", scene.title, () => subtree(""), Object.keys(doc.instances).length)}
+          <details open className="mates">
+            <summary><Link2 size={16}/>配合关系<span className="count">{mates.length}</span><ChevronDown size={15}/></summary>
+            {!mates.length && <span className="muted">尚未建立配合</span>}
+            {mates.map(m => {
+              const label = (id: string) => doc.instances[id] ? instanceName(doc, doc.instances[id]) : id;
+              return <div className="mate" key={m.mate_id} title={m.health_note || m.mate_kind}>
+                <div><b>{label(m.child_instance_id)} → {label(m.parent_instance_id)}</b>
+                  <small className={m.health === "valid" ? "muted" : "warning"}>{{ valid: "有效", broken: "失效", warning: "警告" }[m.health]} · {m.step_rotation_deg}° {m.flipped && "· 已翻转"}</small>
                 </div>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 4 }}>
-                  <span className="muted mono">
-                    {m.mate_kind} · {m.step_rotation_deg}° {m.flipped ? "· FLIP" : ""}
-                  </span>
-                  <div style={{ display: "flex", gap: 4 }}>
-                    <button
-                      className="btn btn-xs"
-                      onClick={() => onFlipMate(m.mate_id)}
-                      title="Flip mate normal (F)"
-                    >
-                      <FlipHorizontal2 size={10} /> F
-                    </button>
-                    <button
-                      className="btn btn-xs"
-                      onClick={() => onRotateMate(m.mate_id)}
-                      title="Step-rotate 90° (R)"
-                    >
-                      <RotateCw size={10} /> R
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
+                <Tool icon={FlipHorizontal2} disabled={p.busy} label="翻转配合 (F)" onClick={() => p.onFlipMate(m.mate_id)} />
+                <Tool icon={RotateCw} disabled={p.busy} label="旋转 90° (R)" onClick={() => p.onRotateMate(m.mate_id)} />
+              </div>;
+            })}
+          </details>
+        </>}
+    </div>
+    {!list && definition && selected && doc && <details className="part-info" open>
+      <summary>零件属性<ChevronDown size={16}/></summary>
+      <div className="part-id" title={selected.name}>
+        <PartIcon size={21} color={definition.color_hex}/>
+        <b className="truncate">{instanceName(doc, selected)}</b>
+        {selected.fixed && <span className="chip">已固定</span>}
       </div>
-    </aside>
-  );
-};
+      <dl>
+        <dt>材质</dt><dd>{definition.material_name || "待确认"}</dd>
+        <dt>体积</dt><dd>{(definition.geometry_cache.volume_mm3 / 1000).toLocaleString("zh-CN", { maximumFractionDigits: 3 })} cm³</dd>
+        <dt>拓扑</dt><dd>{definition.geometry_cache.face_count} 面 · {definition.geometry_cache.edge_count} 边</dd>
+        <dt>装配接口</dt><dd>{definition.ports.length} 个</dd>
+      </dl>
+    </details>}
+  </aside>;
+}

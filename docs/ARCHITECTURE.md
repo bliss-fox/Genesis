@@ -13,6 +13,7 @@
 
 | 架构层级 | 当前真实实现 | 状态 | 关键缺口 / 演进依据 |
 | :--- | :--- | :--- | :--- |
+| **桌面工作台交互** | 中文任务工具栏、装配树与零件清单、分组配合、三维取景与标注、项目零件独立预览 | `[浏览器联调通过]` | 实例按当前装配定义和来源分组，示例单列。场景协议未提供版本 BOM，料号、计划用量及未知类别标记为待确认。预览不改变校核或导出范围。 |
 | **桌面外壳 & IPC** | Tauri v2 + WebGL2 + 32-bit ID-Buffer + Windows SHM (Seqlock) + 本地鉴权 HTTP 控制通道 | `[部分落地]` | 缺原生文件框、缺 3D 自由拖拽磁吸、缺 `InstancedMesh` 拾取、缺内嵌 Python 绿色运行时（Slice 3，见 ADR-004/005） |
 | **C++20 `asm_kernel.pyd`** | 已编出 `.pyd`，**生产 `SharedMemoryChannel` 已真实委托 C++ `ShmWriter`**；OCCT/Eigen/Ondsel/Coal/Chrono 均未编入 | `[部分落地 / SHM 已接通]` | 按 ADR-001 收敛职责：`ShmWriter` 已上线生产路径；后续按 Slice 2 压测按需编入头文件 `Eigen` 与 `Ondsel` 扩展 |
 | **L0 事务与修饰栈** | STM 原子回滚 + **嵌套 `SubAssemblyNode` 装配树** + 非破坏性修饰栈 + STEP 热重载 + 无 TNP 演化 | `[已落地]` | 重启丢 Undo 栈（Slice 3） |

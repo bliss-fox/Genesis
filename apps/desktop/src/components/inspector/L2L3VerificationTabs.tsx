@@ -1,14 +1,10 @@
-import React, { useMemo, useState } from "react";
-import {
-  AlertTriangle,
-  ArrowUpFromLine,
-  Pause,
-  Play,
-  ShieldCheck,
-  SlidersHorizontal,
-} from "lucide-react";
+import React, { useState } from "react";
+import { AlertTriangle, ArrowUpFromLine, Pause, Play, ScanLine, SlidersHorizontal } from "lucide-react";
+import "../simulation.css";
+import { instanceName } from "../parts";
 import type {
   AssemblyDocument,
+  NarrowphasePairResult,
   CorridorReport,
   MechanismSolveResult,
   PartInstance,
@@ -17,7 +13,7 @@ import type {
 } from "../../types/engine";
 
 interface L2L3VerificationTabsProps {
-  tab: "l2" | "l3";
+  tab: "l2" | "l3" | null;
   doc: AssemblyDocument;
   selectedInst: PartInstance | null;
   busy: boolean;
@@ -37,6 +33,30 @@ interface L2L3VerificationTabsProps {
   onVerifyL3Corridor: (instanceId: string, axis: [number, number, number], distanceMm: number) => void;
   onJumpToCollisionFrame: (stepIndex: number) => void;
 }
+
+const axes: Record<string, [number, number, number]> = {
+  "+Z": [0, 0, 1],
+  "-Z": [0, 0, -1],
+  "+X": [1, 0, 0],
+  "-X": [-1, 0, 0],
+  "+Y": [0, 1, 0],
+  "-Y": [0, -1, 0],
+};
+
+const pairLabels: Record<NarrowphasePairResult["status"], string> = {
+  clear: "无干涉",
+  touching: "接触",
+  interference: "干涉",
+  whitelisted_thread: "螺纹豁免",
+  whitelisted_press_fit: "压配豁免",
+};
+
+const solveLabels: Record<string, string> = {
+  solved: "已收敛",
+  limit_clamped: "已限位",
+  overconstrained_conflict: "过约束冲突",
+  not_converged: "未收敛",
+};
 
 export const L2L3VerificationTabs: React.FC<L2L3VerificationTabsProps> = ({
   tab,
@@ -62,290 +82,255 @@ export const L2L3VerificationTabs: React.FC<L2L3VerificationTabsProps> = ({
   const [corridorAxisKey, setCorridorAxisKey] = useState("+Z");
   const [corridorDistMm, setCorridorDistMm] = useState(80);
 
-  const primaryDriveJoint = useMemo(() => {
-    const joints = Object.values(doc.kinematic_joints || {});
-    return (
-      joints.find((j) => j.is_driven && j.enabled) ??
-      joints.find((j) => j.enabled && (j.joint_type === "prismatic" || j.joint_type === "revolute")) ??
-      null
-    );
-  }, [doc]);
 
-  const obstacleInst = doc.instances["inst-obstacle"] ?? null;
+  if (!tab) return null;
+  const joints = Object.values(doc.kinematic_joints);
+  const drive =
+    joints.find((j) => j.is_driven && j.enabled) ??
+    joints.find((j) => j.enabled && (j.joint_type === "prismatic" || j.joint_type === "revolute"));
+  const obstacle = doc.instances["inst-obstacle"];
+  const couplings = Object.values(doc.couplings);
+  const reduction = lastSolve?.reduction;
 
   if (tab === "l2") {
+    // Match the engine's sweep defaults for joints without explicit limits.
+    const rotating = drive?.joint_type === "revolute";
+    const lo = drive?.limit_min ?? 0;
+    const hi = drive?.limit_max ?? (rotating ? 360 : 100);
+    const unit = rotating ? "°" : "mm";
+    const driveValue = lo + (hi - lo) * sweepFraction;
+
     return (
       <>
-        <div className="card">
+        <section className="card">
           <div className="card-title">
-            <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-              <SlidersHorizontal size={12} color="#38bdf8" /> L2 QR/SVD Virtual Constraint Solver
-            </span>
-            <span className={`chip ${lastSolve?.reduction.is_consistent ?? true ? "chip-ok" : "chip-err"}`}>
-              {lastSolve ? `${lastSolve.reduction.actual_dof} DOF` : `${Object.keys(doc.kinematic_joints || {}).length} Jnt`}
-            </span>
+            <span className="sim-title"><SlidersHorizontal size={15} />约束分析</span>
+            <span className="chip">{joints.length} 个运动副</span>
           </div>
-          <div style={{ display: "flex", gap: 6 }}>
-            <button className="btn btn-primary btn-xs" disabled={busy} onClick={() => onSolveKinematics()}>
-              Analyze DOF & SVD
+          <div className="field-grid">
+            <button className="btn btn-primary" disabled={busy} onClick={() => onSolveKinematics()}>
+              求解自由度
             </button>
-            <button className="btn btn-xs" disabled={busy} onClick={() => onSweepKinematics(primaryDriveJoint?.joint_id)}>
-              Compute 0–100% Sweep
+            <button className="btn" disabled={busy || !drive} onClick={() => onSweepKinematics(drive?.joint_id)}>
+              全行程扫掠
             </button>
           </div>
-
-          {lastSolve && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}>
-              <div className="port-row" style={{ cursor: "default" }}>
-                <span>Jacobian Rank / Vars</span>
-                <span className="mono">
-                  {lastSolve.reduction.numerical_rank} / {lastSolve.reduction.total_variables} (Eqs {lastSolve.reduction.total_equations})
+          {lastSolve && reduction ? (
+            <>
+              <div className="sim-row">
+                <span className={`chip ${lastSolve.converged && reduction.is_consistent ? "chip-ok" : "chip-err"}`}>
+                  {solveLabels[lastSolve.status] ?? lastSolve.status}
                 </span>
+                <strong>{reduction.actual_dof} 个自由度</strong>
               </div>
-              <div className="port-row" style={{ cursor: "default" }}>
-                <span>Virtual Constraints Eliminated</span>
-                <span className="chip chip-ok">{lastSolve.reduction.virtual_redundant_count}</span>
-              </div>
-              <div className="port-row" style={{ cursor: "default" }}>
-                <span>Over-Constraint Conflicts</span>
-                <span className={`chip ${lastSolve.reduction.overconstraint_conflict_count === 0 ? "chip-ok" : "chip-err"}`}>
-                  {lastSolve.reduction.overconstraint_conflict_count}
-                </span>
-              </div>
-              <div className="muted mono">
-                Status: {lastSolve.status} · Max residual: {lastSolve.max_residual_mm.toFixed(5)} mm
-              </div>
-
-              {lastSolve.reduction.overconstraint_conflicts.map((c) => (
-                <div key={c.conflict_index} className="chip chip-err" style={{ borderRadius: 4, whiteSpace: "normal" }}>
-                  <AlertTriangle size={11} /> {c.message}
-                </div>
+              <dl className="sim-metrics">
+                <dt>矩阵秩 / 变量 / 方程</dt>
+                <dd>{reduction.numerical_rank} / {reduction.total_variables} / {reduction.total_equations}</dd>
+                <dt>已消除虚约束</dt><dd>{reduction.virtual_redundant_count}</dd>
+                <dt>过约束冲突</dt><dd>{reduction.overconstraint_conflict_count}</dd>
+                <dt>最大残差</dt><dd>{lastSolve.max_residual_mm.toFixed(5)} mm</dd>
+              </dl>
+              {reduction.overconstraint_conflicts.map((conflict) => (
+                <p key={conflict.conflict_index} className="sim-warning">
+                  <AlertTriangle size={13} /> {conflict.message}
+                </p>
               ))}
-            </div>
+            </>
+          ) : (
+            <p className="muted">求解后可查看自由度、冗余约束和冲突。</p>
           )}
-        </div>
+        </section>
 
-        {primaryDriveJoint && (
-          <div className="card">
+        {drive ? (
+          <section className="card">
             <div className="card-title">
-              <span>Drive Stroke: {primaryDriveJoint.label}</span>
-              <span className="mono">{Math.round(sweepFraction * 100)}%</span>
+              <span>驱动行程</span>
+              <span className="chip chip-accent">{Math.round(sweepFraction * 100)}%</span>
             </div>
-            {(() => {
-              const lo = primaryDriveJoint.limit_min ?? 0;
-              const hi = primaryDriveJoint.limit_max ?? 110;
-              const curVal = lo + (hi - lo) * sweepFraction;
-              const unit = primaryDriveJoint.joint_type === "revolute" ? "deg" : "mm";
-              return (
-                <>
-                  <input
-                    type="range"
-                    min={lo}
-                    max={hi}
-                    step={(hi - lo) / 100}
-                    value={curVal}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      onScrubDrive(primaryDriveJoint.joint_id, v, (v - lo) / Math.max(hi - lo, 1e-6));
-                    }}
-                  />
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <span className="mono">
-                      {curVal.toFixed(1)} {unit} [{lo}..{hi}]
-                    </span>
-                    <button className="btn btn-xs btn-ok" onClick={onToggleSweepPlay}>
-                      {sweepPlaying ? <Pause size={11} /> : <Play size={11} />}
-                      {sweepPlaying ? "Pause" : "Play 0→100%"}
-                    </button>
-                  </div>
-                </>
-              );
-            })()}
+            <div className="muted">{drive.label || drive.joint_id}</div>
+            <input
+              type="range"
+              aria-label="驱动行程"
+              min={lo}
+              max={hi}
+              step={(hi - lo) / 100}
+              value={driveValue}
+              disabled={busy || hi <= lo}
+              onChange={(e) => {
+                const value = e.target.valueAsNumber;
+                onScrubDrive(drive.joint_id, value, (value - lo) / (hi - lo));
+              }}
+            />
+            <div className="sim-row">
+              <span><strong>{driveValue.toFixed(1)} {unit}</strong> <span className="muted">({lo} – {hi})</span></span>
+              <button className="btn btn-xs" disabled={busy && !sweepPlaying} onClick={onToggleSweepPlay}>
+                {sweepPlaying ? <Pause size={13} /> : <Play size={13} />}
+                {sweepPlaying ? "暂停" : "播放行程"}
+              </button>
+            </div>
 
             {lastSolve && Object.keys(lastSolve.joint_coordinates).length > 0 && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 3, marginTop: 4 }}>
-                <div className="muted">Live Coupled Coordinates (Ballscrew / Belt / Rails):</div>
-                {Object.entries(lastSolve.joint_coordinates).map(([jid, val]) => {
-                  const j = doc.kinematic_joints[jid];
-                  const u = j?.joint_type === "revolute" ? "°" : "mm";
-                  return (
-                    <div key={jid} className="port-row" style={{ cursor: "default" }}>
-                      <span className="mono" style={{ fontSize: 10.5 }}>{jid}</span>
-                      <span className="mono">{val.toFixed(2)} {u}</span>
-                    </div>
-                  );
-                })}
-              </div>
+              <details className="sim-details">
+                <summary>上次求解的运动副坐标</summary>
+                <dl className="sim-metrics">
+                  {Object.entries(lastSolve.joint_coordinates).map(([id, value]) => {
+                    const type = doc.kinematic_joints[id]?.joint_type;
+                    const angle = ["revolute", "cylindrical", "normal_angle_limit"].includes(type);
+                    return (
+                      <React.Fragment key={id}>
+                        <dt>{id}</dt><dd>{value.toFixed(2)} {angle ? "°" : "mm"}</dd>
+                      </React.Fragment>
+                    );
+                  })}
+                </dl>
+              </details>
             )}
-          </div>
+          </section>
+        ) : (
+          <section className="card">
+            <div className="card-title">驱动行程</div>
+            <p className="muted">未找到可用的驱动副。可打开双导轨龙门示例，拖动滑块或播放全行程。</p>
+          </section>
         )}
 
-        <div className="card">
-          <div className="card-title">
-            <span>Phase Couplings (Screw / Belt / Gear)</span>
-            <span className="chip">{Object.keys(doc.couplings || {}).length}</span>
-          </div>
-          {Object.values(doc.couplings || {}).length === 0 ? (
-            <div className="muted">Load M2 Gantry Demo to inspect live ballscrew & 2:1 timing-belt couplings.</div>
+        <section className="card">
+          <div className="card-title">相位耦合<span className="chip">{couplings.length}</span></div>
+          {couplings.length === 0 ? (
+            <p className="muted">当前装配未定义丝杠、同步带或齿轮耦合。</p>
           ) : (
-            Object.values(doc.couplings).map((c) => (
-              <div key={c.coupling_id} className="port-row" style={{ cursor: "default" }}>
-                <span>{c.label}</span>
+            couplings.map((c) => (
+              <div key={c.coupling_id} className="sim-row">
+                <span>{c.label || c.coupling_id}</span>
                 <span className="chip chip-accent">
-                  {c.coupling_type === "screw" ? `lead ${c.lead_mm}mm` : `ratio ${c.ratio}`}
+                  {c.coupling_type === "screw" ? `导程 ${c.lead_mm} mm` : `传动比 ${c.ratio}`}
                 </span>
               </div>
             ))
           )}
-          {obstacleInst && (
-            <button className="btn btn-xs btn-warn" disabled={busy} onClick={onToggleObstacle}>
-              {obstacleInst.visible ? "Hide Travel Obstacle Bracket" : "Show Travel Obstacle Bracket (Collision Test)"}
+          {obstacle && (
+            <button className="btn" disabled={busy} onClick={onToggleObstacle}>
+              {obstacle.visible ? "隐藏示例障碍支架" : "显示示例障碍支架"}
             </button>
           )}
-        </div>
+        </section>
       </>
     );
   }
 
+  const report = sweptReport ?? staticReport;
+  const reportAxis = corridorReport && Object.keys(axes).find((name) =>
+    axes[name].every((v, i) => v === corridorReport.axis_world[i])
+  );
+  const partName = (id: string) => doc.instances[id] ? instanceName(doc, doc.instances[id]) : id;
+
   return (
     <>
-      <div className="card">
+      <section className="card">
         <div className="card-title">
-          <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <ShieldCheck size={12} color="#34d399" /> L3 Stage 1 (FCL BVH) + Stage 2 (OCCT mm³)
-          </span>
-        </div>
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-          <button className="btn btn-primary btn-xs" disabled={busy} onClick={onVerifyL3Static}>
-            Static Interference
-          </button>
-          <button className="btn btn-ok btn-xs" disabled={busy} onClick={onVerifyL3Swept}>
-            0–100% Swept Envelope
-          </button>
-        </div>
-
-        {(sweptReport || staticReport) && (() => {
-          const rep = sweptReport ?? staticReport!;
-          return (
-            <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: 6 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span className={`chip ${rep.passed ? "chip-ok" : "chip-err"}`}>
-                  {rep.passed ? "PASS · ZERO INTERFERENCE" : `FAIL · ${rep.interference_count} COLLISION(S)`}
-                </span>
-                <span className="muted mono">{rep.elapsed_ms.toFixed(1)} ms</span>
-              </div>
-              <div className="muted mono">
-                Broadphase pairs: {rep.broadphase_candidate_count} · Whitelisted: {rep.whitelisted_count}
-              </div>
-
-              {rep.pairs.map((p, idx) => (
-                <div
-                  key={idx}
-                  className="port-row"
-                  style={{
-                    flexDirection: "column",
-                    alignItems: "stretch",
-                    cursor: p.frame_index !== null ? "pointer" : "default",
-                  }}
-                  onClick={() => p.frame_index !== null && onJumpToCollisionFrame(p.frame_index)}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <span className="mono" style={{ fontSize: 10.5 }}>
-                      {p.instance_a_id} ↔ {p.instance_b_id}
-                    </span>
-                    <span
-                      className={`chip ${
-                        p.is_failure
-                          ? "chip-err"
-                          : p.status.startsWith("whitelisted")
-                          ? "chip-accent"
-                          : "chip-ok"
-                      }`}
-                    >
-                      {p.status}
-                    </span>
-                  </div>
-                  <div className="muted mono">
-                    {p.interference_volume_mm3 > 0
-                      ? `Vol: ${p.interference_volume_mm3.toFixed(2)} mm³`
-                      : `Gap: ${p.min_distance_mm.toFixed(3)} mm`}
-                    {p.fraction !== null ? ` · @ ${Math.round(p.fraction * 100)}% stroke (click)` : ""}
-                  </div>
-                  {p.whitelist_reason && (
-                    <div className="muted" style={{ fontSize: 10.5 }}>{p.whitelist_reason}</div>
-                  )}
-                </div>
-              ))}
-            </div>
-          );
-        })()}
-      </div>
-
-      <div className="card">
-        <div className="card-title">
-          <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <ArrowUpFromLine size={12} color="#38bdf8" /> Axial Insertion / Withdrawal Corridor
-          </span>
-        </div>
-        <div className="muted">
-          Target Part: <b>{selectedInst?.name ?? "Select a part"}</b>
+          <span className="sim-title"><ScanLine size={15} />干涉检查</span>
+          {!report && <span className="chip">未检查</span>}
         </div>
         <div className="field-grid">
+          <button className="btn btn-primary" disabled={busy} onClick={onVerifyL3Static}>静态干涉</button>
+          <button className="btn" disabled={busy || !drive} onClick={onVerifyL3Swept}>全行程干涉</button>
+        </div>
+        {!drive && <p className="muted">全行程检查需要可用的驱动副。</p>}
+
+        {report && (
+          <>
+            <div className="sim-row">
+              <strong>{sweptReport ? `全行程 · ${sweptReport.frames_checked} 帧` : "静态检查"}</strong>
+              <span className={`chip ${report.passed ? "chip-ok" : "chip-err"}`}>
+                {report.passed ? "通过" : `未通过 · ${report.interference_count} 处干涉`}
+              </span>
+            </div>
+            <p className="muted">
+              {report.broadphase_candidate_count} 对候选 · {report.whitelisted_count} 对豁免 · {report.elapsed_ms.toFixed(1)} ms
+            </p>
+            {report.pairs.map((pair, index) => {
+              const frame = pair.frame_index;
+              const content = (
+                <>
+                  <span className="sim-row">
+                    <span>{partName(pair.instance_a_id)} ↔ {partName(pair.instance_b_id)}</span>
+                    <span className={`chip ${pair.is_failure ? "chip-err" : pair.status.startsWith("whitelisted") ? "chip-accent" : ""}`}>
+                      {pairLabels[pair.status] ?? pair.status}
+                    </span>
+                  </span>
+                  <span className="muted">
+                    {pair.interference_volume_mm3 > 0
+                      ? `体积 ${pair.interference_volume_mm3.toFixed(2)} mm³`
+                      : `间距 ${pair.min_distance_mm.toFixed(3)} mm`}
+                    {pair.fraction !== null && ` · 行程 ${Math.round(pair.fraction * 100)}%`}
+                    {frame !== null && <span className="sim-link"> 定位帧 ↗</span>}
+                  </span>
+                  {pair.whitelist_reason && <span className="muted">{pair.whitelist_reason}</span>}
+                </>
+              );
+              const title = `${pair.instance_a_id} ↔ ${pair.instance_b_id}`;
+              return frame === null ? (
+                <div key={index} className="sim-pair" title={title}>{content}</div>
+              ) : (
+                <button key={index} className="sim-pair" title={title} disabled={busy} onClick={() => onJumpToCollisionFrame(frame)}>
+                  {content}
+                </button>
+              );
+            })}
+          </>
+        )}
+      </section>
+
+      <section className="card">
+        <div className="card-title">
+          <span className="sim-title"><ArrowUpFromLine size={15} />轴向插装走廊</span>
+          {!corridorReport && <span className="chip">未检查</span>}
+        </div>
+        <div className="muted">目标零件　<strong>{selectedInst ? partName(selectedInst.instance_id) : "请选择零件"}</strong></div>
+        <div className="field-grid">
           <div className="field">
-            <label>Withdrawal Axis</label>
-            <select value={corridorAxisKey} onChange={(e) => setCorridorAxisKey(e.target.value)}>
-              <option value="+Z">+Z (Lift Up)</option>
-              <option value="-Z">-Z (Drop Down)</option>
-              <option value="+X">+X (Forward)</option>
-              <option value="-X">-X (Backward)</option>
-              <option value="+Y">+Y (Right)</option>
-              <option value="-Y">-Y (Left)</option>
+            <label htmlFor="corridor-axis">退出方向</label>
+            <select id="corridor-axis" value={corridorAxisKey} onChange={(e) => setCorridorAxisKey(e.target.value)}>
+              {Object.keys(axes).map((name) => <option key={name}>{name}</option>)}
             </select>
           </div>
           <div className="field">
-            <label>Retreat (mm)</label>
+            <label htmlFor="corridor-distance">退出距离 (mm)</label>
             <input
+              id="corridor-distance"
               type="number"
+              min="0"
               value={corridorDistMm}
               onChange={(e) => setCorridorDistMm(Number(e.target.value))}
             />
           </div>
         </div>
         <button
-          className="btn btn-xs"
-          disabled={busy || !selectedInst}
-          onClick={() => {
-            if (!selectedInst) return;
-            const axisMap: Record<string, [number, number, number]> = {
-              "+Z": [0, 0, 1],
-              "-Z": [0, 0, -1],
-              "+X": [1, 0, 0],
-              "-X": [-1, 0, 0],
-              "+Y": [0, 1, 0],
-              "-Y": [0, -1, 0],
-            };
-            onVerifyL3Corridor(selectedInst.instance_id, axisMap[corridorAxisKey], corridorDistMm);
-          }}
+          className="btn"
+          disabled={busy || !selectedInst || corridorDistMm <= 0}
+          onClick={() => selectedInst && onVerifyL3Corridor(selectedInst.instance_id, axes[corridorAxisKey], corridorDistMm)}
         >
-          Check Axial Insertability
+          检查可插装性
         </button>
-
         {corridorReport && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}>
-            <span className={`chip ${corridorReport.insertable ? "chip-ok" : "chip-err"}`}>
-              {corridorReport.insertable
-                ? `CLEAR · Insertable along ${corridorAxisKey} (${corridorReport.retreat_distance_mm}mm)`
-                : `BLOCKED · ${corridorReport.obstructions.length} obstruction(s)`}
-            </span>
-            {corridorReport.obstructions.map((o, idx) => (
-              <div key={idx} className="port-row" style={{ cursor: "default" }}>
-                <span className="mono">{o.blocking_instance_id}</span>
-                <span className="chip chip-err">@ {o.distance_along_axis_mm.toFixed(1)} mm</span>
+          <>
+            <div className="sim-row">
+              <span>上次检查</span>
+              <span className={`chip ${corridorReport.insertable ? "chip-ok" : "chip-err"}`}>
+                {corridorReport.insertable ? "可插装" : `受阻 · ${corridorReport.obstructions.length} 处`}
+              </span>
+            </div>
+            <p className="muted">
+              {partName(corridorReport.instance_id)} · {reportAxis ?? corridorReport.axis_world.join(", ")} · {corridorReport.retreat_distance_mm} mm
+            </p>
+            {corridorReport.obstructions.map((o, index) => (
+              <div key={index} className="sim-row">
+                <span>{partName(o.blocking_instance_id)}</span>
+                <span className="chip chip-err">{o.distance_along_axis_mm.toFixed(1)} mm</span>
               </div>
             ))}
-          </div>
+          </>
         )}
-      </div>
+      </section>
     </>
   );
 };
