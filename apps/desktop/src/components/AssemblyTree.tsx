@@ -1,6 +1,6 @@
-import React from "react";
-import { Anchor, FlipHorizontal2, Layers, Link2, Lock, RotateCw } from "lucide-react";
-import type { AssemblyDocument, PartInstance } from "../types/engine";
+import React, { useState } from "react";
+import { Anchor, ChevronDown, ChevronRight, FlipHorizontal2, FolderTree, Layers, Link2, Lock, RotateCw } from "lucide-react";
+import type { AssemblyDocument, PartInstance, SubAssemblyNode } from "../types/engine";
 
 interface AssemblyTreeProps {
   doc: AssemblyDocument | null;
@@ -21,6 +21,8 @@ export const AssemblyTree: React.FC<AssemblyTreeProps> = ({
   onFlipMate,
   onRotateMate,
 }) => {
+  const [collapsedSubs, setCollapsedSubs] = useState<Record<string, boolean>>({});
+
   if (!doc) {
     return (
       <aside className="side-panel">
@@ -30,6 +32,7 @@ export const AssemblyTree: React.FC<AssemblyTreeProps> = ({
     );
   }
 
+  const subassemblies = doc.subassemblies ?? {};
   const standalone: PartInstance[] = [];
   const instancedCounts = new Map<string, { label: string; count: number; defId: string }>();
 
@@ -50,7 +53,150 @@ export const AssemblyTree: React.FC<AssemblyTreeProps> = ({
     }
   }
 
+  const subChildren = new Map<string | null, SubAssemblyNode[]>();
+  for (const sub of Object.values(subassemblies)) {
+    const parentKey = sub.parent_node_id && subassemblies[sub.parent_node_id] ? sub.parent_node_id : null;
+    const list = subChildren.get(parentKey) ?? [];
+    list.push(sub);
+    subChildren.set(parentKey, list);
+  }
+
+  const instBySub = new Map<string | null, PartInstance[]>();
+  for (const inst of standalone) {
+    const subKey =
+      inst.parent_subassembly_id && subassemblies[inst.parent_subassembly_id]
+        ? inst.parent_subassembly_id
+        : null;
+    const list = instBySub.get(subKey) ?? [];
+    list.push(inst);
+    instBySub.set(subKey, list);
+  }
+
+  const toggleSub = (nodeId: string) =>
+    setCollapsedSubs((prev) => ({ ...prev, [nodeId]: !prev[nodeId] }));
+
+  const renderInstanceCard = (inst: PartInstance) => {
+    const defn = doc.definitions[inst.definition_id];
+    if (!defn) return null;
+    const active = inst.instance_id === selectedInstanceId;
+    return (
+      <div
+        key={inst.instance_id}
+        className={`card ${active ? "card-active" : ""}`}
+        onClick={() => onSelectInstance(inst.instance_id)}
+        style={{ cursor: "pointer" }}
+      >
+        <div className="card-title">
+          <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+            <span
+              style={{
+                width: 9,
+                height: 9,
+                borderRadius: 2,
+                background: defn.color_hex,
+                flexShrink: 0,
+              }}
+            />
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {inst.name}
+            </span>
+          </span>
+          {inst.fixed && (
+            <span className="chip">
+              <Lock size={9} /> FIX
+            </span>
+          )}
+        </div>
+
+        <div className="muted mono" style={{ display: "flex", justifyContent: "space-between" }}>
+          <span>
+            {defn.geometry_cache.face_count}F / {defn.geometry_cache.edge_count}E ·{" "}
+            {(defn.geometry_cache.volume_mm3 / 1000).toFixed(1)} cm³
+          </span>
+          {defn.modifiers.length > 0 && (
+            <span style={{ color: "#38bdf8" }}>{defn.modifiers.length} mod</span>
+          )}
+        </div>
+
+        {defn.hot_reload_warnings.length > 0 && (
+          <div className="chip chip-warn" style={{ borderRadius: 4, whiteSpace: "normal" }}>
+            ⚠ {defn.hot_reload_warnings[0]}
+          </div>
+        )}
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+          {defn.ports.map((p) => (
+            <div
+              key={p.port_uuid}
+              className={`port-row ${selectedPortUuid === p.port_uuid && active ? "selected" : ""}`}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                onSelectPort(inst.instance_id, p.port_uuid);
+              }}
+            >
+              <span style={{ display: "flex", alignItems: "center", gap: 5, overflow: "hidden" }}>
+                <Anchor size={10} color={p.health === "broken" ? "#f87171" : "#38bdf8"} />
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {p.name}
+                </span>
+              </span>
+              <span
+                className={`chip ${
+                  p.health === "broken" ? "chip-err" : p.health === "evolved" ? "chip-ok" : ""
+                }`}
+              >
+                {p.interface_type}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  const renderSubTree = (parentKey: string | null, depth: number): React.ReactNode => {
+    const subs = subChildren.get(parentKey) ?? [];
+    return subs.map((sub) => {
+      const isCollapsed = !!collapsedSubs[sub.node_id];
+      const directParts = instBySub.get(sub.node_id) ?? [];
+      const childSubs = subChildren.get(sub.node_id) ?? [];
+      return (
+        <div
+          key={sub.node_id}
+          style={{
+            marginLeft: depth > 0 ? 10 : 0,
+            paddingLeft: depth > 0 ? 6 : 0,
+            borderLeft: depth > 0 ? "1px solid rgba(148,163,184,0.22)" : undefined,
+            marginBottom: 6,
+          }}
+        >
+          <div
+            className="port-row"
+            onClick={() => toggleSub(sub.node_id)}
+            style={{ cursor: "pointer", marginBottom: 4, background: "rgba(56,189,248,0.08)" }}
+          >
+            <span style={{ display: "flex", alignItems: "center", gap: 5, overflow: "hidden" }}>
+              {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+              <FolderTree size={11} color="#38bdf8" />
+              <span style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {sub.name}
+              </span>
+            </span>
+            <span className="chip">{directParts.length}P{childSubs.length > 0 ? `/${childSubs.length}S` : ""}</span>
+          </div>
+          {!isCollapsed && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {renderSubTree(sub.node_id, depth + 1)}
+              {directParts.map((inst) => renderInstanceCard(inst))}
+            </div>
+          )}
+        </div>
+      );
+    });
+  };
+
   const mates = Object.values(doc.mates);
+  const rootParts = instBySub.get(null) ?? [];
 
   return (
     <aside className="side-panel">
@@ -60,84 +206,8 @@ export const AssemblyTree: React.FC<AssemblyTreeProps> = ({
       </div>
 
       <div className="panel-scroll">
-        {standalone.map((inst) => {
-          const defn = doc.definitions[inst.definition_id];
-          if (!defn) return null;
-          const active = inst.instance_id === selectedInstanceId;
-          return (
-            <div
-              key={inst.instance_id}
-              className={`card ${active ? "card-active" : ""}`}
-              onClick={() => onSelectInstance(inst.instance_id)}
-              style={{ cursor: "pointer" }}
-            >
-              <div className="card-title">
-                <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                  <span
-                    style={{
-                      width: 9,
-                      height: 9,
-                      borderRadius: 2,
-                      background: defn.color_hex,
-                      flexShrink: 0,
-                    }}
-                  />
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {inst.name}
-                  </span>
-                </span>
-                {inst.fixed && (
-                  <span className="chip">
-                    <Lock size={9} /> FIX
-                  </span>
-                )}
-              </div>
-
-              <div className="muted mono" style={{ display: "flex", justifyContent: "space-between" }}>
-                <span>
-                  {defn.geometry_cache.face_count}F / {defn.geometry_cache.edge_count}E ·{" "}
-                  {(defn.geometry_cache.volume_mm3 / 1000).toFixed(1)} cm³
-                </span>
-                {defn.modifiers.length > 0 && (
-                  <span style={{ color: "#38bdf8" }}>{defn.modifiers.length} mod</span>
-                )}
-              </div>
-
-              {defn.hot_reload_warnings.length > 0 && (
-                <div className="chip chip-warn" style={{ borderRadius: 4, whiteSpace: "normal" }}>
-                  ⚠ {defn.hot_reload_warnings[0]}
-                </div>
-              )}
-
-              <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                {defn.ports.map((p) => (
-                  <div
-                    key={p.port_uuid}
-                    className={`port-row ${selectedPortUuid === p.port_uuid && active ? "selected" : ""}`}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      onSelectPort(inst.instance_id, p.port_uuid);
-                    }}
-                  >
-                    <span style={{ display: "flex", alignItems: "center", gap: 5, overflow: "hidden" }}>
-                      <Anchor size={10} color={p.health === "broken" ? "#f87171" : "#38bdf8"} />
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {p.name}
-                      </span>
-                    </span>
-                    <span
-                      className={`chip ${
-                        p.health === "broken" ? "chip-err" : p.health === "evolved" ? "chip-ok" : ""
-                      }`}
-                    >
-                      {p.interface_type}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          );
-        })}
+        {renderSubTree(null, 0)}
+        {rootParts.map((inst) => renderInstanceCard(inst))}
 
         {instancedCounts.size > 0 && (
           <div className="card">

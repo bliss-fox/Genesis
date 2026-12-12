@@ -22,6 +22,7 @@ class SourceAssetRef:
     mtime_ns: int = 0
     schema: str = "AP242"
     generator_params: dict[str, Any] = field(default_factory=dict)
+    xcaf_label_entry: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -31,6 +32,7 @@ class SourceAssetRef:
             "mtime_ns": self.mtime_ns,
             "schema": self.schema,
             "generator_params": dict(self.generator_params),
+            "xcaf_label_entry": self.xcaf_label_entry,
         }
 
     @classmethod
@@ -42,6 +44,7 @@ class SourceAssetRef:
             mtime_ns=int(data.get("mtime_ns") or 0),
             schema=str(data.get("schema") or "AP242"),
             generator_params=dict(data.get("generator_params") or {}),
+            xcaf_label_entry=data.get("xcaf_label_entry"),
         )
 
 
@@ -202,6 +205,45 @@ class PartDefinition:
 
 
 @dataclass
+class SubAssemblyNode:
+    """Nested subassembly hierarchy node preserved from OCCT XCAF STEP trees or user grouping."""
+
+    node_id: str
+    name: str
+    parent_node_id: str | None = None
+    transform: Transform3D = field(default_factory=Transform3D)
+    source_step_path: str | None = None
+    xcaf_label_entry: str | None = None
+    flexible: bool = False
+    visible: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "node_id": self.node_id,
+            "name": self.name,
+            "parent_node_id": self.parent_node_id,
+            "transform": self.transform.to_dict(),
+            "source_step_path": self.source_step_path,
+            "xcaf_label_entry": self.xcaf_label_entry,
+            "flexible": self.flexible,
+            "visible": self.visible,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SubAssemblyNode:
+        return cls(
+            node_id=str(data["node_id"]),
+            name=str(data.get("name") or data["node_id"]),
+            parent_node_id=data.get("parent_node_id"),
+            transform=Transform3D.from_dict(data.get("transform")),
+            source_step_path=data.get("source_step_path"),
+            xcaf_label_entry=data.get("xcaf_label_entry"),
+            flexible=bool(data.get("flexible", False)),
+            visible=bool(data.get("visible", True)),
+        )
+
+
+@dataclass
 class PartInstance:
     """Placed instance of a PartDefinition in the assembly scene graph."""
 
@@ -214,10 +256,18 @@ class PartInstance:
     instancing_group_id: str | None = None  # non-null enables GPU InstancedMesh batching
     owner_modifier_id: str | None = None  # set for auto-generated fasteners linked to HolePatternOp
     owner_instance_id: str | None = None  # exact host PartInstance owning this auto-fastener
-    subassembly_id: str | None = None
+    parent_subassembly_id: str | None = None
+    subassembly_id: str | None = None  # legacy alias synchronized with parent_subassembly_id
     flexible_subassembly: bool = False
 
+    def __post_init__(self) -> None:
+        if self.parent_subassembly_id is None and self.subassembly_id is not None:
+            self.parent_subassembly_id = self.subassembly_id
+        elif self.parent_subassembly_id is not None and self.subassembly_id is None:
+            self.subassembly_id = self.parent_subassembly_id
+
     def to_dict(self) -> dict[str, Any]:
+        sub_id = self.parent_subassembly_id or self.subassembly_id
         return {
             "instance_id": self.instance_id,
             "definition_id": self.definition_id,
@@ -228,12 +278,14 @@ class PartInstance:
             "instancing_group_id": self.instancing_group_id,
             "owner_modifier_id": self.owner_modifier_id,
             "owner_instance_id": self.owner_instance_id,
-            "subassembly_id": self.subassembly_id,
+            "parent_subassembly_id": sub_id,
+            "subassembly_id": sub_id,
             "flexible_subassembly": self.flexible_subassembly,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PartInstance:
+        sub_id = data.get("parent_subassembly_id") or data.get("subassembly_id")
         return cls(
             instance_id=str(data["instance_id"]),
             definition_id=str(data["definition_id"]),
@@ -244,7 +296,8 @@ class PartInstance:
             instancing_group_id=data.get("instancing_group_id"),
             owner_modifier_id=data.get("owner_modifier_id"),
             owner_instance_id=data.get("owner_instance_id"),
-            subassembly_id=data.get("subassembly_id"),
+            parent_subassembly_id=sub_id,
+            subassembly_id=sub_id,
             flexible_subassembly=bool(data.get("flexible_subassembly", False)),
         )
 
@@ -329,6 +382,7 @@ class AssemblyDocument:
     document_id: str = field(default_factory=lambda: f"doc-{uuid.uuid4().hex[:8]}")
     name: str = "Untitled Assembly"
     revision: int = 0
+    subassemblies: dict[str, SubAssemblyNode] = field(default_factory=dict)
     definitions: dict[str, PartDefinition] = field(default_factory=dict)
     instances: dict[str, PartInstance] = field(default_factory=dict)
     mates: dict[str, AssemblyMate] = field(default_factory=dict)
@@ -341,6 +395,7 @@ class AssemblyDocument:
             "document_id": self.document_id,
             "name": self.name,
             "revision": self.revision,
+            "subassemblies": {k: v.to_dict() for k, v in self.subassemblies.items()},
             "definitions": {k: v.to_dict() for k, v in self.definitions.items()},
             "instances": {k: v.to_dict() for k, v in self.instances.items()},
             "mates": {k: v.to_dict() for k, v in self.mates.items()},
@@ -355,6 +410,10 @@ class AssemblyDocument:
             document_id=str(data.get("document_id") or f"doc-{uuid.uuid4().hex[:8]}"),
             name=str(data.get("name") or "Untitled Assembly"),
             revision=int(data.get("revision", 0)),
+            subassemblies={
+                k: SubAssemblyNode.from_dict(v)
+                for k, v in (data.get("subassemblies") or {}).items()
+            },
             definitions={
                 k: PartDefinition.from_dict(v) for k, v in (data.get("definitions") or {}).items()
             },

@@ -121,6 +121,7 @@ export interface PartDefinition {
     mtime_ns: number;
     schema: string;
     generator_params: Record<string, unknown>;
+    xcaf_label_entry?: string | null;
   };
   color_hex: string;
   metallic: number;
@@ -136,6 +137,17 @@ export interface PartDefinition {
   hot_reload_warnings: string[];
 }
 
+export interface SubAssemblyNode {
+  node_id: string;
+  name: string;
+  parent_node_id: string | null;
+  transform: Transform3D;
+  source_step_path: string | null;
+  xcaf_label_entry?: string | null;
+  flexible: boolean;
+  visible: boolean;
+}
+
 export interface PartInstance {
   instance_id: string;
   definition_id: string;
@@ -145,6 +157,7 @@ export interface PartInstance {
   visible: boolean;
   instancing_group_id: string | null;
   owner_modifier_id: string | null;
+  parent_subassembly_id?: string | null;
 }
 
 export interface AssemblyMate {
@@ -207,6 +220,7 @@ export interface AssemblyDocument {
   document_id: string;
   name: string;
   revision: number;
+  subassemblies?: Record<string, SubAssemblyNode>;
   definitions: Record<string, PartDefinition>;
   instances: Record<string, PartInstance>;
   mates: Record<string, AssemblyMate>;

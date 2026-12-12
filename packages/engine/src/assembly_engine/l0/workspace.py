@@ -57,6 +57,7 @@ from ..domain.scene_graph import (
     PartDefinition,
     PartInstance,
     SourceAssetRef,
+    SubAssemblyNode,
 )
 from ..export.gltf_exporter import export_assembly_to_gltf
 from ..export.usd_exporter import export_assembly_to_usd
@@ -606,44 +607,158 @@ class AssemblyWorkspace:
         transform: Transform3D | None = None,
         fixed: bool = False,
         color_hex: str | None = None,
+        extract_ports: bool = True,
+        split_multi_solid_compound: bool = False,
     ) -> dict[str, Any]:
+        """Import a single STEP part OR a full multi-part XCAF STEP assembly preserving hierarchy, names, colors & instancing."""
         path = Path(step_path).resolve()
-        shape, sha256, mtime_ns = self.kernel.import_step(path)
-        part_name = name or path.stem
-        def_id = f"def-{uuid.uuid4().hex[:8]}"
-        inst_id = f"inst-{uuid.uuid4().hex[:8]}"
+        xcaf = self.kernel.import_step_assembly(
+            path, split_multi_solid_compound=split_multi_solid_compound
+        )
+        root_tf = transform or Transform3D()
 
-        def _tx(doc: AssemblyDocument) -> tuple[str, str]:
-            idx = len(doc.definitions) % len(_PART_PALETTE)
-            defn = PartDefinition(
-                definition_id=def_id,
-                name=part_name,
-                source=SourceAssetRef(
-                    kind="step_file",
-                    path=str(path),
-                    sha256=sha256,
-                    mtime_ns=mtime_ns,
-                    schema="AP242",
-                ),
-                color_hex=color_hex or _PART_PALETTE[idx],
-            )
-            doc.definitions[def_id] = defn
-            doc.instances[inst_id] = PartInstance(
-                instance_id=inst_id,
-                definition_id=def_id,
-                name=part_name,
-                transform=transform or Transform3D(),
-                fixed=fixed,
-            )
-            self._base_shapes[def_id] = shape
-            self._evaluate_definition(doc, defn, force_extract_ports=True)
-            return def_id, inst_id
+        # Single-part fast path (preserves exact legacy behavior when STEP is a single solid/part)
+        if not xcaf.is_assembly and len(xcaf.instances) == 1:
+            inst_x = xcaf.instances[0]
+            proto_x = xcaf.prototypes[inst_x.proto_key]
+            part_name = name or (proto_x.name if proto_x.name else path.stem)
+            def_id = f"def-{uuid.uuid4().hex[:8]}"
+            inst_id = f"inst-{uuid.uuid4().hex[:8]}"
 
-        self._execute_atomic(f"Import STEP {part_name}", _tx)
+            def _tx_single(doc: AssemblyDocument) -> None:
+                idx = len(doc.definitions) % len(_PART_PALETTE)
+                defn = PartDefinition(
+                    definition_id=def_id,
+                    name=part_name,
+                    source=SourceAssetRef(
+                        kind="step_file",
+                        path=str(path),
+                        sha256=xcaf.sha256,
+                        mtime_ns=xcaf.mtime_ns,
+                        schema="AP242",
+                        xcaf_label_entry=proto_x.xcaf_entry,
+                    ),
+                    color_hex=color_hex or proto_x.color_hex or _PART_PALETTE[idx],
+                )
+                doc.definitions[def_id] = defn
+                doc.instances[inst_id] = PartInstance(
+                    instance_id=inst_id,
+                    definition_id=def_id,
+                    name=part_name,
+                    transform=compose_transform(root_tf, inst_x.transform),
+                    fixed=fixed,
+                )
+                self._base_shapes[def_id] = proto_x.shape
+                self._evaluate_definition(
+                    doc,
+                    defn,
+                    force_extract_ports=extract_ports,
+                    keep_base_cache=True,
+                    extract_ports=extract_ports,
+                )
+
+            self._execute_atomic(f"Import STEP {part_name}", _tx_single)
+            self._publish_streams(meshes_dirty=True)
+            return {
+                "definition_id": def_id,
+                "instance_id": inst_id,
+                "subassembly_ids": [],
+                "definition_ids": [def_id],
+                "instance_ids": [inst_id],
+                "subassembly_count": 0,
+                "definition_count": 1,
+                "instance_count": 1,
+                "snapshot": self.get_state_snapshot(),
+            }
+
+        # Multi-part XCAF Assembly path: preserves nested subassemblies, names, colors & prototype reuse!
+        batch_tag = uuid.uuid4().hex[:6]
+        sub_id_map: dict[str, str] = {}
+        def_id_map: dict[str, str] = {}
+        created_sub_ids: list[str] = []
+        created_def_ids: list[str] = []
+        created_inst_ids: list[str] = []
+
+        # Pre-count occurrences per prototype to automatically enable GPU InstancedMesh batching
+        proto_occ_counts: dict[str, int] = {}
+        for x_inst in xcaf.instances:
+            proto_occ_counts[x_inst.proto_key] = proto_occ_counts.get(x_inst.proto_key, 0) + 1
+
+        def _tx_asm(doc: AssemblyDocument) -> None:
+            for s_idx, x_sub in enumerate(xcaf.subassemblies, start=1):
+                sid = f"sub-{batch_tag}-{s_idx}"
+                sub_id_map[x_sub.node_key] = sid
+            for x_sub in xcaf.subassemblies:
+                sid = sub_id_map[x_sub.node_key]
+                parent_sid = sub_id_map.get(x_sub.parent_node_key) if x_sub.parent_node_key else None
+                doc.subassemblies[sid] = SubAssemblyNode(
+                    node_id=sid,
+                    name=x_sub.name,
+                    parent_node_id=parent_sid,
+                    transform=compose_transform(root_tf, x_sub.transform),
+                    source_step_path=str(path),
+                    xcaf_label_entry=x_sub.xcaf_entry,
+                )
+                created_sub_ids.append(sid)
+
+            for p_idx, (p_key, x_proto) in enumerate(xcaf.prototypes.items(), start=1):
+                did = f"def-{batch_tag}-{p_idx}"
+                def_id_map[p_key] = did
+                palette_col = _PART_PALETTE[(len(doc.definitions) + p_idx) % len(_PART_PALETTE)]
+                defn = PartDefinition(
+                    definition_id=did,
+                    name=x_proto.name,
+                    source=SourceAssetRef(
+                        kind="step_file",
+                        path=str(path),
+                        sha256=xcaf.sha256,
+                        mtime_ns=xcaf.mtime_ns,
+                        schema="AP242",
+                        xcaf_label_entry=x_proto.xcaf_entry,
+                    ),
+                    color_hex=color_hex or x_proto.color_hex or palette_col,
+                )
+                doc.definitions[did] = defn
+                self._base_shapes[did] = x_proto.shape
+                self._evaluate_definition(
+                    doc,
+                    defn,
+                    force_extract_ports=extract_ports,
+                    keep_base_cache=True,
+                    extract_ports=extract_ports,
+                )
+                created_def_ids.append(did)
+
+            for i_idx, x_inst in enumerate(xcaf.instances, start=1):
+                iid = f"inst-{batch_tag}-{i_idx}"
+                did = def_id_map[x_inst.proto_key]
+                parent_sid = sub_id_map.get(x_inst.parent_node_key) if x_inst.parent_node_key else None
+                inst_grp = f"xcaf-grp-{did}" if proto_occ_counts.get(x_inst.proto_key, 0) >= 2 else None
+                doc.instances[iid] = PartInstance(
+                    instance_id=iid,
+                    definition_id=did,
+                    name=x_inst.name,
+                    transform=compose_transform(root_tf, x_inst.transform),
+                    fixed=fixed,
+                    instancing_group_id=inst_grp,
+                    parent_subassembly_id=parent_sid,
+                )
+                created_inst_ids.append(iid)
+
+        asm_label = name or (xcaf.subassemblies[0].name if xcaf.subassemblies else path.stem)
+        self._execute_atomic(
+            f"Import XCAF STEP Assembly {asm_label} ({len(xcaf.instances)} parts)", _tx_asm
+        )
         self._publish_streams(meshes_dirty=True)
         return {
-            "definition_id": def_id,
-            "instance_id": inst_id,
+            "definition_id": created_def_ids[0],
+            "instance_id": created_inst_ids[0],
+            "subassembly_ids": created_sub_ids,
+            "definition_ids": created_def_ids,
+            "instance_ids": created_inst_ids,
+            "subassembly_count": len(created_sub_ids),
+            "definition_count": len(created_def_ids),
+            "instance_count": len(created_inst_ids),
             "snapshot": self.get_state_snapshot(),
         }
 
@@ -798,6 +913,43 @@ class AssemblyWorkspace:
         self._execute_atomic(f"Update K_6x6 Stiffness ({port_uuid})", _tx)
         return self.get_state_snapshot()
 
+    def promote_topology_to_port(
+        self,
+        *,
+        definition_id: str,
+        face_id: int | None = None,
+        edge_id: int | None = None,
+        interface_type: str | None = None,
+        name: str | None = None,
+        size_overrides: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Promote ANY GPU-picked B-Rep face or edge into a strongly-typed Port (ADR-004 manual fallback)."""
+        created_uuid = ""
+
+        def _tx(doc: AssemblyDocument) -> None:
+            nonlocal created_uuid
+            defn = doc.definitions.get(definition_id)
+            if defn is None:
+                raise ValueError(f"Unknown definition_id: {definition_id!r}")
+            shape = self._evaluated_shapes.get(definition_id)
+            if shape is None:
+                raise RuntimeError(f"Evaluated shape missing for {definition_id!r}")
+            port = self.kernel.promote_topology_to_port(
+                shape,
+                part_name=defn.name,
+                face_id=face_id,
+                edge_id=edge_id,
+                interface_type=interface_type,
+                name=name,
+                size_overrides=size_overrides,
+            )
+            defn.ports.append(port)
+            created_uuid = port.port_uuid
+
+        target_tag = f"F#{face_id}" if face_id is not None else f"E#{edge_id}"
+        self._execute_atomic(f"Promote {target_tag} to Port", _tx)
+        return {"port_uuid": created_uuid, "snapshot": self.get_state_snapshot()}
+
     def create_port_from_face(
         self,
         definition_id: str,
@@ -807,47 +959,12 @@ class AssemblyWorkspace:
         interface_type: str = "clamp-plane",
     ) -> dict[str, Any]:
         """Promote any GPU-picked B-Rep face into a strongly-typed Port with deterministic geometry."""
-        created_uuid = ""
-
-        def _tx(doc: AssemblyDocument) -> None:
-            nonlocal created_uuid
-            defn = doc.definitions[definition_id]
-            fmeta = defn.face_metadata.get(face_id)
-            if fmeta is None:
-                raise ValueError(f"Face #{face_id} not found on {definition_id!r}")
-            z_ax = unit_vec3(fmeta["normal_or_axis"])
-            x_ax, _, z_ax = make_orthonormal_frame(z_ax)
-            c = fmeta["centroid_mm"]
-            size: dict[str, Any] = {}
-            if interface_type in ("shaft-axis", "bearing-bore", "pilot-register"):
-                if fmeta.get("diameter_mm") is None:
-                    raise ValueError(f"Face #{face_id} is not cylindrical; cannot create {interface_type}")
-                size["diameter"] = round(float(fmeta["diameter_mm"]), 3)
-            fp = GeometricFingerprint(
-                surface_kind=str(fmeta["surface_kind"]),
-                normal_or_axis=(float(z_ax[0]), float(z_ax[1]), float(z_ax[2])),
-                centroid_mm=(float(c[0]), float(c[1]), float(c[2])),
-                radius_mm=float(fmeta["radius_mm"]) if fmeta.get("radius_mm") is not None else None,
-                area_mm2=float(fmeta["area_mm2"]) if fmeta.get("area_mm2") is not None else None,
-                plane_offset_mm=float(fmeta["plane_offset_mm"]) if fmeta.get("plane_offset_mm") is not None else None,
-                is_internal=bool(fmeta["is_internal"]) if fmeta.get("is_internal") is not None else None,
-            )
-            port = PortDatum.create(
-                name=name or f"{defn.name} Face#{face_id} Port",
-                interface_type=interface_type,
-                origin_mm=(float(c[0]), float(c[1]), float(c[2])),
-                x_axis=(float(x_ax[0]), float(x_ax[1]), float(x_ax[2])),
-                z_axis=(float(z_ax[0]), float(z_ax[1]), float(z_ax[2])),
-                size=size,
-                anchor_face_id=face_id,
-                fingerprint=fp,
-                semantic_source="user",
-            )
-            defn.ports.append(port)
-            created_uuid = port.port_uuid
-
-        self._execute_atomic(f"Create Port on Face #{face_id}", _tx)
-        return {"port_uuid": created_uuid, "snapshot": self.get_state_snapshot()}
+        return self.promote_topology_to_port(
+            definition_id=definition_id,
+            face_id=face_id,
+            interface_type=interface_type,
+            name=name,
+        )
 
     # ------------------------------------------------------------------
     # L1 Magnetic Snap Mating & Transform Updates
@@ -1834,9 +1951,8 @@ class AssemblyWorkspace:
         *,
         instance_id: str | None = None,
     ) -> dict[str, Any]:
-        """Export full modified assembly OR a single modified part to standard STEP AP242."""
+        """Export full modified assembly via OCCT XCAF STEP AP242 (preserving tree/names/colors) OR a single part."""
         doc = self.document
-        items: list[tuple[TopoDS_Shape, Transform3D]] = []
         if instance_id is not None:
             inst = doc.instances.get(instance_id)
             if inst is None:
@@ -1844,21 +1960,29 @@ class AssemblyWorkspace:
             shape = self._evaluated_shapes.get(inst.definition_id)
             if shape is None:
                 raise RuntimeError(f"Geometry not evaluated for {inst.definition_id!r}")
-            items.append((shape, Transform3D()))
-        else:
-            for inst in doc.instances.values():
-                if not inst.visible:
-                    continue
-                shape = self._evaluated_shapes.get(inst.definition_id)
-                if shape is not None:
-                    items.append((shape, inst.transform))
-        if not items:
+            out = self.kernel.export_step_ap242([(shape, Transform3D())], output_path)
+            return {
+                "output_path": str(out),
+                "schema": "AP242DIS",
+                "xcaf_assembly": False,
+                "exported_count": 1,
+                "file_size_bytes": out.stat().st_size,
+            }
+
+        visible_cnt = sum(
+            1
+            for inst in doc.instances.values()
+            if inst.visible and inst.definition_id in self._evaluated_shapes
+        )
+        if visible_cnt == 0:
             raise ValueError("No visible shapes to export")
-        out = self.kernel.export_step_ap242(items, output_path)
+        out = self.kernel.export_step_assembly_ap242(doc, self._evaluated_shapes, output_path)
         return {
             "output_path": str(out),
             "schema": "AP242DIS",
-            "exported_count": len(items),
+            "xcaf_assembly": True,
+            "exported_count": visible_cnt,
+            "subassembly_count": len(doc.subassemblies),
             "file_size_bytes": out.stat().st_size,
         }
 
@@ -1886,9 +2010,23 @@ class AssemblyWorkspace:
     # ------------------------------------------------------------------
     # Internal Evaluation & Fastener Instancing Helpers
     # ------------------------------------------------------------------
-    def _load_base_shape(self, defn: PartDefinition) -> TopoDS_Shape:
+    def _load_base_shape(
+        self,
+        defn: PartDefinition,
+        *,
+        xcaf_cache: dict[str, Any] | None = None,
+    ) -> TopoDS_Shape:
         src = defn.source
         if src.kind == "step_file" and src.path:
+            if src.xcaf_label_entry:
+                cache = xcaf_cache if xcaf_cache is not None else {}
+                xcaf = cache.get(src.path)
+                if xcaf is None:
+                    xcaf = self.kernel.import_step_assembly(src.path)
+                    cache[src.path] = xcaf
+                proto = xcaf.prototypes.get(src.xcaf_label_entry)
+                if proto is not None:
+                    return proto.shape
             shape, _, _ = self.kernel.import_step(src.path)
             return shape
         if src.kind == "demo_part":
@@ -1928,8 +2066,14 @@ class AssemblyWorkspace:
                 self._evaluated_shapes.pop(stale, None)
                 self._base_shapes.pop(stale, None)
                 self._visual_meshes.pop(stale, None)
+        xcaf_cache: dict[str, Any] = {}
         for defn in doc.definitions.values():
-            self._evaluate_definition(doc, defn, force_extract_ports=force_extract_ports)
+            self._evaluate_definition(
+                doc,
+                defn,
+                force_extract_ports=force_extract_ports,
+                xcaf_cache=xcaf_cache,
+            )
         self._validate_mates_health(doc)
 
     def _evaluate_definition(
@@ -1943,19 +2087,23 @@ class AssemblyWorkspace:
         skip_rebind: bool = False,
         strict_modifiers: bool = False,
         precomputed_base_features: Any | None = None,
+        extract_ports: bool = True,
+        xcaf_cache: dict[str, Any] | None = None,
     ) -> None:
         if not keep_base_cache or defn.definition_id not in self._base_shapes:
-            self._base_shapes[defn.definition_id] = self._load_base_shape(defn)
+            self._base_shapes[defn.definition_id] = self._load_base_shape(defn, xcaf_cache=xcaf_cache)
         current_shape = self._base_shapes[defn.definition_id]
 
-        base_features = (
-            precomputed_base_features
-            if precomputed_base_features is not None
-            else self.kernel.extract_features(current_shape, part_name=defn.name)
-        )
-        if force_extract_ports or not defn.ports:
+        if precomputed_base_features is not None:
+            base_features = precomputed_base_features
+        elif extract_ports or defn.modifiers or defn.ports:
+            base_features = self.kernel.extract_features(current_shape, part_name=defn.name)
+        else:
+            base_features = self.kernel.compute_basic_geometry_stats(current_shape)
+
+        if extract_ports and (force_extract_ports or not defn.ports):
             defn.ports = self.classifier.refine_ports(base_features, part_name=defn.name)
-        elif not skip_rebind:
+        elif defn.ports and not skip_rebind:
             # Ensure anchor face IDs match base shape before replaying modifiers
             _, defn.ports = self.kernel.rebind_ports_after_reload(
                 current_shape, defn.ports, base_features.face_metadata

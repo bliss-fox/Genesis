@@ -73,6 +73,7 @@ from .scene_graph import (
     PartInstance,
     PortInheritanceRecord,
     SourceAssetRef,
+    SubAssemblyNode,
 )
 
 __all__ = [
@@ -113,6 +114,7 @@ __all__ = [
     "SourceAssetRef",
     "StiffnessMatrix6x6",
     "StockBridgeOp",
+    "SubAssemblyNode",
     "Transform3D",
     "clearance_hole_diameter_mm",
     "cluster_sites",

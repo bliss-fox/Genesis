@@ -363,6 +363,17 @@ export class EngineClient {
     return this.rpc("export_verification_report", { output_path: outputPath ?? null });
   }
 
+  promoteTopologyToPort(params: {
+    definition_id: string;
+    face_id?: number | null;
+    edge_id?: number | null;
+    interface_type?: string | null;
+    name?: string | null;
+    size_overrides?: Record<string, unknown> | null;
+  }): Promise<{ port_uuid: string; snapshot: EngineStateSnapshot }> {
+    return this.rpc("promote_topology_to_port", params);
+  }
+
   importStep(stepPath: string, name?: string): Promise<{ definition_id: string; instance_id: string; snapshot: EngineStateSnapshot }> {
     return this.rpc("import_step", { step_path: stepPath, name });
   }

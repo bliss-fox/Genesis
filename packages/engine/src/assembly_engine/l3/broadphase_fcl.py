@@ -85,6 +85,24 @@ class FCLBroadphaseEngine:
 
     def __init__(self) -> None:
         self._bvh_cache: dict[tuple[str, int], fcl.BVHModel] = {}
+        self._local_aabb_cache: dict[tuple[str, int], tuple[np.ndarray, np.ndarray]] = {}
+
+    def get_local_aabb(
+        self,
+        definition_id: str,
+        shape_revision: int,
+        mesh: VisualPickingMesh,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        key = (definition_id, shape_revision)
+        cached = self._local_aabb_cache.get(key)
+        if cached is not None:
+            return cached
+        for old_key in [k for k in self._local_aabb_cache if k[0] == definition_id]:
+            self._local_aabb_cache.pop(old_key, None)
+        bmin = mesh.positions.min(axis=0).astype(np.float64)
+        bmax = mesh.positions.max(axis=0).astype(np.float64)
+        self._local_aabb_cache[key] = (bmin, bmax)
+        return bmin, bmax
 
     def get_bvh_model(
         self,
@@ -138,19 +156,57 @@ class FCLBroadphaseEngine:
         poses: dict[str, Transform3D] | None = None,
         clearance_eps_mm: float = 0.25,
     ) -> list[BroadphaseCandidate]:
-        """Find all visible instance pairs within `clearance_eps_mm` (or colliding) via native FCL BVH."""
+        """Find all visible instance pairs within `clearance_eps_mm` (or colliding) via world-AABB culling + native FCL BVH."""
         pose_map = poses or {iid: inst.transform for iid, inst in doc.instances.items()}
         objs = self._build_collision_objects(doc, visual_meshes, pose_map)
         ids = sorted(objs.keys())
+        n = len(ids)
+        if n < 2:
+            return []
+
+        # Exact O(N) world-AABB pre-filter (transforms each local AABB via |R|*half_extents) to avoid O(N^2) FCL calls!
+        w_mins = np.empty((n, 3), dtype=np.float64)
+        w_maxs = np.empty((n, 3), dtype=np.float64)
+        for idx, iid in enumerate(ids):
+            inst = doc.instances[iid]
+            defn = doc.definitions[inst.definition_id]
+            mesh = visual_meshes[inst.definition_id]
+            lmin, lmax = self.get_local_aabb(inst.definition_id, defn.geometry_cache.shape_revision, mesh)
+            center = 0.5 * (lmin + lmax)
+            half = 0.5 * (lmax - lmin)
+            tf = pose_map.get(iid, inst.transform)
+            rot = tf.rotation_matrix()
+            trans = np.asarray(tf.translation_mm, dtype=np.float64)
+            w_center = rot @ center + trans
+            w_half = np.abs(rot) @ half
+            w_mins[idx] = w_center - w_half
+            w_maxs[idx] = w_center + w_half
 
         col_req = fcl.CollisionRequest(num_max_contacts=1, enable_contact=True)
         dist_req = fcl.DistanceRequest(enable_nearest_points=True)
         candidates: list[BroadphaseCandidate] = []
+        eps = float(clearance_eps_mm)
 
-        for i in range(len(ids)):
+        for i in range(n - 1):
+            # Vectorized AABB separation test against all j > i simultaneously!
+            mi_max = w_maxs[i] + eps
+            mi_min = w_mins[i] - eps
+            overlap_mask = (
+                (w_mins[i + 1 :, 0] <= mi_max[0])
+                & (w_maxs[i + 1 :, 0] >= mi_min[0])
+                & (w_mins[i + 1 :, 1] <= mi_max[1])
+                & (w_maxs[i + 1 :, 1] >= mi_min[1])
+                & (w_mins[i + 1 :, 2] <= mi_max[2])
+                & (w_maxs[i + 1 :, 2] >= mi_min[2])
+            )
+            near_js = np.flatnonzero(overlap_mask)
+            if near_js.size == 0:
+                continue
+
             id_a = ids[i]
             obj_a = objs[id_a]
-            for j in range(i + 1, len(ids)):
+            for rel_j in near_js:
+                j = i + 1 + int(rel_j)
                 id_b = ids[j]
                 obj_b = objs[id_b]
 

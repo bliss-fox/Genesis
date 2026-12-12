@@ -257,6 +257,8 @@ class EngineRPCDispatcher:
                     transform=tf,
                     fixed=bool(p.get("fixed", False)),
                     color_hex=p.get("color_hex"),
+                    extract_ports=bool(p.get("extract_ports", True)),
+                    split_multi_solid_compound=bool(p.get("split_multi_solid_compound", False)),
                 )
             if method == "hot_reload":
                 return ws.hot_reload_step(
@@ -295,6 +297,15 @@ class EngineRPCDispatcher:
                     axial_offset_mm=(
                         float(p["axial_offset_mm"]) if p.get("axial_offset_mm") is not None else None
                     ),
+                )
+            if method == "promote_topology_to_port":
+                return ws.promote_topology_to_port(
+                    definition_id=p["definition_id"],
+                    face_id=int(p["face_id"]) if p.get("face_id") is not None else None,
+                    edge_id=int(p["edge_id"]) if p.get("edge_id") is not None else None,
+                    interface_type=p.get("interface_type"),
+                    name=p.get("name"),
+                    size_overrides=p.get("size_overrides"),
                 )
             if method == "create_port_from_face":
                 return ws.create_port_from_face(

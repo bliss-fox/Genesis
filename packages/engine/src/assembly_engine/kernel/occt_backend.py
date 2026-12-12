@@ -52,15 +52,36 @@ from OCP.GProp import GProp_GProps
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.Interface import Interface_Static
 from OCP.Message import Message
+from OCP.Quantity import Quantity_Color, Quantity_TOC_RGB
+from OCP.STEPCAFControl import STEPCAFControl_Reader, STEPCAFControl_Writer
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Writer
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_FORWARD, TopAbs_REVERSED
+from OCP.TCollection import TCollection_AsciiString, TCollection_ExtendedString
+from OCP.TDataStd import TDataStd_Name
+from OCP.TDF import TDF_Label, TDF_LabelSequence, TDF_Tool
+from OCP.TDocStd import TDocStd_Document
+from OCP.TopAbs import (
+    TopAbs_COMPOUND,
+    TopAbs_EDGE,
+    TopAbs_FACE,
+    TopAbs_FORWARD,
+    TopAbs_REVERSED,
+    TopAbs_SOLID,
+)
 from OCP.TopExp import TopExp
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Edge, TopoDS_Face, TopoDS_Shape
 from OCP.TopTools import TopTools_IndexedMapOfShape
+from OCP.XCAFApp import XCAFApp_Application
+from OCP.XCAFDoc import (
+    XCAFDoc_ColorCurv,
+    XCAFDoc_ColorGen,
+    XCAFDoc_ColorSurf,
+    XCAFDoc_DocumentTool,
+)
 
 from ..domain.fasteners import (
     BUTTON,
+    COARSE,
     NUT,
     SOCKET,
     WASHER,
@@ -68,7 +89,13 @@ from ..domain.fasteners import (
     iso_metric_thread_from_bore,
 )
 from ..domain.hole_patterns import cluster_sites
-from ..domain.math3d import Transform3D, make_orthonormal_frame, unit_vec3
+from ..domain.math3d import (
+    Transform3D,
+    compose_transform,
+    invert_transform,
+    make_orthonormal_frame,
+    unit_vec3,
+)
 from ..domain.modifiers import (
     ChamferFilletOp,
     CutoutSlotOp,
@@ -143,12 +170,127 @@ class ExtractedFeatures:
     candidate_ports: list[PortDatum] = field(default_factory=list)
 
 
+@dataclass
+class XcafPrototype:
+    proto_key: str
+    xcaf_entry: str
+    name: str
+    shape: TopoDS_Shape
+    color_hex: str | None = None
+
+
+@dataclass
+class XcafSubAssembly:
+    node_key: str
+    xcaf_entry: str
+    name: str
+    parent_node_key: str | None
+    transform: Transform3D
+
+
+@dataclass
+class XcafInstance:
+    instance_key: str
+    proto_key: str
+    name: str
+    parent_node_key: str | None
+    transform: Transform3D
+    color_hex: str | None = None
+
+
+@dataclass
+class XcafAssemblyImportResult:
+    source_path: Path
+    sha256: str
+    mtime_ns: int
+    is_assembly: bool
+    subassemblies: list[XcafSubAssembly] = field(default_factory=list)
+    prototypes: dict[str, XcafPrototype] = field(default_factory=dict)
+    instances: list[XcafInstance] = field(default_factory=list)
+    skipped_empty_leaves: int = 0
+
+
 def _gp_trsf_from_transform3d(tf: Transform3D) -> gp_Trsf:
     trsf = gp_Trsf()
     qx, qy, qz, qw = tf.quaternion_xyzw
     tx, ty, tz = tf.translation_mm
     trsf.SetTransformation(gp_Quaternion(qx, qy, qz, qw), gp_Vec(tx, ty, tz))
     return trsf
+
+
+def _transform3d_from_gp_trsf(trsf: gp_Trsf) -> Transform3D:
+    q = trsf.GetRotation()
+    t = trsf.TranslationPart()
+    return Transform3D(
+        translation_mm=(float(t.X()), float(t.Y()), float(t.Z())),
+        quaternion_xyzw=(float(q.X()), float(q.Y()), float(q.Z()), float(q.W())),
+    )
+
+
+def _xcaf_label_name(lbl: TDF_Label) -> str:
+    attr = TDataStd_Name()
+    if lbl.FindAttribute(TDataStd_Name.GetID_s(), attr):
+        return str(attr.Get().ToExtString()).strip()
+    return ""
+
+
+def _xcaf_label_entry(lbl: TDF_Label) -> str:
+    s = TCollection_AsciiString()
+    TDF_Tool.Entry_s(lbl, s)
+    return str(s.ToCString())
+
+
+def _is_generic_xcaf_name(name: str) -> bool:
+    if not name:
+        return True
+    low = name.strip().lower()
+    if low.startswith("open cascade step translator"):
+        return True
+    if low.startswith("nauo") and low[4:].isdigit():
+        return True
+    if low in ("compound", "solid", "shape", "assembly", "none"):
+        return True
+    return False
+
+
+def _quantity_color_to_hex(col: Quantity_Color) -> str:
+    r = max(0, min(255, round(float(col.Red()) * 255.0)))
+    g = max(0, min(255, round(float(col.Green()) * 255.0)))
+    b = max(0, min(255, round(float(col.Blue()) * 255.0)))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _hex_to_quantity_color(hex_color: str) -> Quantity_Color:
+    h = hex_color.lstrip("#")
+    if len(h) != 6:
+        return Quantity_Color(0.55, 0.62, 0.70, Quantity_TOC_RGB)
+    r = int(h[0:2], 16) / 255.0
+    g = int(h[2:4], 16) / 255.0
+    b = int(h[4:6], 16) / 255.0
+    return Quantity_Color(r, g, b, Quantity_TOC_RGB)
+
+
+def _xcaf_extract_color_hex(
+    color_tool: Any,
+    shape: TopoDS_Shape,
+    *,
+    inspect_faces: bool = True,
+) -> str | None:
+    if shape.IsNull():
+        return None
+    col = Quantity_Color()
+    for ctype in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen, XCAFDoc_ColorCurv):
+        if color_tool.GetColor(shape, ctype, col):
+            return _quantity_color_to_hex(col)
+    if inspect_faces:
+        fmap = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(shape, TopAbs_FACE, fmap)
+        for fi in range(1, min(fmap.Extent() + 1, 16)):
+            face = fmap.FindKey(fi)
+            for ctype in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen):
+                if color_tool.GetColor(face, ctype, col):
+                    return _quantity_color_to_hex(col)
+    return None
 
 
 def _map_faces(shape: TopoDS_Shape) -> TopTools_IndexedMapOfShape:
@@ -235,14 +377,23 @@ def _face_normal_and_info(face: TopoDS_Face, face_id: int) -> dict[str, Any]:
         )
     elif stype == GeomAbs_Cone:
         cone = surf.Cone()
-        d = cone.Axis().Direction()
+        ax = cone.Axis()
+        loc = ax.Location()
+        d = ax.Direction()
         axis_dir = unit_vec3((float(d.X()), float(d.Y()), float(d.Z())))
+        semi_rad = float(cone.SemiAngle())
+        v_span = abs(v2 - v1) if (math.isfinite(v1) and math.isfinite(v2)) else 0.0
+        chamfer_w = abs(v_span * math.sin(semi_rad))
+        chamfer_h = abs(v_span * math.cos(semi_rad))
         info.update(
             {
                 "surface_kind": "cone",
                 "normal_or_axis": [round(float(v), 6) for v in axis_dir],
+                "axis_origin_mm": [round(float(loc.X()), 4), round(float(loc.Y()), 4), round(float(loc.Z()), 4)],
                 "radius_mm": round(float(cone.RefRadius()), 4),
-                "semi_angle_deg": round(math.degrees(float(cone.SemiAngle())), 3),
+                "semi_angle_deg": round(math.degrees(semi_rad), 3),
+                "chamfer_width_mm": round(chamfer_w, 4),
+                "chamfer_height_mm": round(chamfer_h, 4),
             }
         )
     elif stype == GeomAbs_Torus:
@@ -561,6 +712,379 @@ class BRepKernel:
         if shape.IsNull():
             raise RuntimeError(f"Imported STEP file contains null B-Rep shape: {path}")
         return shape, sha256, mtime_ns
+
+    def import_step_assembly(
+        self,
+        file_path: str | Path,
+        *,
+        split_multi_solid_compound: bool = False,
+        skip_empty_leaves: bool = True,
+    ) -> XcafAssemblyImportResult:
+        """Import STEP AP214/AP242 via OCCT XCAF preserving nested subassemblies, names, colors & prototype reuse."""
+        path = Path(file_path).resolve()
+        if not path.exists():
+            raise FileNotFoundError(f"STEP file not found: {path}")
+        raw_bytes = path.read_bytes()
+        sha256 = hashlib.sha256(raw_bytes).hexdigest()
+        mtime_ns = path.stat().st_mtime_ns
+
+        with _silence_occt_messenger():
+            app = XCAFApp_Application.GetApplication_s()
+            xcaf_doc = TDocStd_Document(TCollection_ExtendedString("MDTV-XCAF"))
+            app.NewDocument(TCollection_ExtendedString("MDTV-XCAF"), xcaf_doc)
+
+            reader = STEPCAFControl_Reader()
+            reader.SetColorMode(True)
+            reader.SetNameMode(True)
+            reader.SetLayerMode(True)
+            status = reader.ReadFile(str(path))
+            if status != IFSelect_RetDone:
+                raise RuntimeError(f"OCCT STEPCAFControl_Reader failed on {path} (status={status})")
+            if not reader.Transfer(xcaf_doc):
+                raise RuntimeError(f"OCCT STEPCAFControl_Reader Transfer failed on {path}")
+
+            shape_tool = XCAFDoc_DocumentTool.ShapeTool_s(xcaf_doc.Main())
+            color_tool = XCAFDoc_DocumentTool.ColorTool_s(xcaf_doc.Main())
+
+            roots = TDF_LabelSequence()
+            shape_tool.GetFreeShapes(roots)
+
+            result = XcafAssemblyImportResult(
+                source_path=path,
+                sha256=sha256,
+                mtime_ns=mtime_ns,
+                is_assembly=False,
+            )
+            sub_counter = 0
+            inst_counter = 0
+            name_usage: dict[str, int] = {}
+
+            def _dedup_display_name(raw_name: str, fallback: str) -> str:
+                base = raw_name if not _is_generic_xcaf_name(raw_name) else fallback
+                cnt = name_usage.get(base, 0) + 1
+                name_usage[base] = cnt
+                return base if cnt == 1 else f"{base} #{cnt}"
+
+            def _register_prototype(lbl: TDF_Label, fallback_name: str) -> tuple[str, TopLoc_Location]:
+                entry = _xcaf_label_entry(lbl)
+                raw_shp = shape_tool.GetShape_s(lbl)
+                proto_loc = raw_shp.Location() if not raw_shp.IsNull() else TopLoc_Location()
+                if entry in result.prototypes:
+                    return entry, proto_loc
+                local_shp = raw_shp.Located(TopLoc_Location()) if not raw_shp.IsNull() else raw_shp
+                lbl_nm = _xcaf_label_name(lbl)
+                proto_name = lbl_nm if not _is_generic_xcaf_name(lbl_nm) else fallback_name
+                col_hex = _xcaf_extract_color_hex(color_tool, raw_shp, inspect_faces=True)
+                result.prototypes[entry] = XcafPrototype(
+                    proto_key=entry,
+                    xcaf_entry=entry,
+                    name=proto_name,
+                    shape=local_shp,
+                    color_hex=col_hex,
+                )
+                return entry, proto_loc
+
+            def _walk(
+                lbl: TDF_Label,
+                acc_loc: TopLoc_Location,
+                parent_sub_key: str | None,
+                occ_name_hint: str = "",
+                occ_color_hint: str | None = None,
+            ) -> None:
+                nonlocal sub_counter, inst_counter
+
+                if shape_tool.IsReference_s(lbl):
+                    comp_loc = shape_tool.GetLocation_s(lbl)
+                    next_loc = acc_loc.Multiplied(comp_loc)
+                    comp_name = _xcaf_label_name(lbl)
+                    comp_shp = shape_tool.GetShape_s(lbl)
+                    comp_col = _xcaf_extract_color_hex(color_tool, comp_shp, inspect_faces=False) or occ_color_hint
+                    ref_lbl = TDF_Label()
+                    if shape_tool.GetReferredShape_s(lbl, ref_lbl):
+                        _walk(
+                            ref_lbl,
+                            next_loc,
+                            parent_sub_key,
+                            occ_name_hint=comp_name if not _is_generic_xcaf_name(comp_name) else occ_name_hint,
+                            occ_color_hint=comp_col,
+                        )
+                    return
+
+                if shape_tool.IsAssembly_s(lbl):
+                    result.is_assembly = True
+                    sub_counter += 1
+                    sub_key = f"sub-{sub_counter}"
+                    lbl_name = _xcaf_label_name(lbl)
+                    chosen_name = (
+                        lbl_name
+                        if not _is_generic_xcaf_name(lbl_name)
+                        else (occ_name_hint if not _is_generic_xcaf_name(occ_name_hint) else f"{path.stem}_SubAsm_{sub_counter}")
+                    )
+                    trsf = acc_loc.Transformation()
+                    result.subassemblies.append(
+                        XcafSubAssembly(
+                            node_key=sub_key,
+                            xcaf_entry=_xcaf_label_entry(lbl),
+                            name=chosen_name,
+                            parent_node_key=parent_sub_key,
+                            transform=_transform3d_from_gp_trsf(trsf),
+                        )
+                    )
+                    comps = TDF_LabelSequence()
+                    shape_tool.GetComponents_s(lbl, comps)
+                    for ci in range(1, comps.Length() + 1):
+                        _walk(comps.Value(ci), acc_loc, sub_key)
+                    return
+
+                # Leaf simple shape or compound part
+                raw_shp = shape_tool.GetShape_s(lbl)
+                if raw_shp.IsNull():
+                    return
+
+                # Skip empty vendor CAD dummy nodes (0 faces & 0 edges, e.g. Festo `---(d)` datum point)
+                if skip_empty_leaves:
+                    fcheck = TopTools_IndexedMapOfShape()
+                    TopExp.MapShapes_s(raw_shp, TopAbs_FACE, fcheck)
+                    if fcheck.Extent() == 0:
+                        result.skipped_empty_leaves += 1
+                        return
+
+                # Optional split of flat multi-solid compounds (e.g. FreeCAD compound STEP with NAUO=0)
+                if (
+                    split_multi_solid_compound
+                    and not result.is_assembly
+                    and raw_shp.ShapeType() == TopAbs_COMPOUND
+                ):
+                    smap = TopTools_IndexedMapOfShape()
+                    TopExp.MapShapes_s(raw_shp, TopAbs_SOLID, smap)
+                    if smap.Extent() > 1:
+                        result.is_assembly = True
+                        sub_counter += 1
+                        sub_key = f"sub-{sub_counter}"
+                        result.subassemblies.append(
+                            XcafSubAssembly(
+                                node_key=sub_key,
+                                xcaf_entry=_xcaf_label_entry(lbl),
+                                name=path.stem,
+                                parent_node_key=parent_sub_key,
+                                transform=_transform3d_from_gp_trsf(acc_loc.Transformation()),
+                            )
+                        )
+                        for si in range(1, smap.Extent() + 1):
+                            sol = smap.FindKey(si)
+                            p_key = f"{_xcaf_label_entry(lbl)}:solid:{si}"
+                            col_s = _xcaf_extract_color_hex(color_tool, sol, inspect_faces=True) or occ_color_hint
+                            result.prototypes[p_key] = XcafPrototype(
+                                proto_key=p_key,
+                                xcaf_entry=p_key,
+                                name=f"{path.stem}_Solid_{si}",
+                                shape=sol.Located(TopLoc_Location()),
+                                color_hex=col_s,
+                            )
+                            leaf_loc = acc_loc.Multiplied(sol.Location())
+                            inst_counter += 1
+                            result.instances.append(
+                                XcafInstance(
+                                    instance_key=f"inst-{inst_counter}",
+                                    proto_key=p_key,
+                                    name=f"{path.stem}_Solid_{si}",
+                                    parent_node_key=sub_key,
+                                    transform=_transform3d_from_gp_trsf(leaf_loc.Transformation()),
+                                    color_hex=col_s,
+                                )
+                            )
+                        return
+
+                proto_key, proto_loc = _register_prototype(lbl, fallback_name=path.stem)
+                proto = result.prototypes[proto_key]
+                leaf_loc = acc_loc.Multiplied(proto_loc)
+                trsf = leaf_loc.Transformation()
+                # If non-unit scale exists on a STEP component, bake scale into dedicated prototype safely
+                if abs(float(trsf.ScaleFactor()) - 1.0) > 1e-5:
+                    scaled_key = f"{proto_key}:scale:{trsf.ScaleFactor():.6f}"
+                    if scaled_key not in result.prototypes:
+                        sc_trsf = gp_Trsf()
+                        sc_trsf.SetScaleFactor(float(trsf.ScaleFactor()))
+                        scaled_shp = BRepBuilderAPI_Transform(proto.shape, sc_trsf, True).Shape()
+                        result.prototypes[scaled_key] = XcafPrototype(
+                            proto_key=scaled_key,
+                            xcaf_entry=proto.xcaf_entry,
+                            name=proto.name,
+                            shape=scaled_shp,
+                            color_hex=proto.color_hex,
+                        )
+                    proto_key = scaled_key
+
+                inst_counter += 1
+                raw_inst_name = (
+                    occ_name_hint
+                    if not _is_generic_xcaf_name(occ_name_hint)
+                    else proto.name
+                )
+                disp_name = _dedup_display_name(raw_inst_name, proto.name)
+                result.instances.append(
+                    XcafInstance(
+                        instance_key=f"inst-{inst_counter}",
+                        proto_key=proto_key,
+                        name=disp_name,
+                        parent_node_key=parent_sub_key,
+                        transform=_transform3d_from_gp_trsf(trsf),
+                        color_hex=occ_color_hint or proto.color_hex,
+                    )
+                )
+
+            for ri in range(1, roots.Length() + 1):
+                _walk(roots.Value(ri), TopLoc_Location(), None)
+
+            if len(result.instances) > 1 or len(result.subassemblies) >= 1:
+                result.is_assembly = True
+
+        if not result.instances:
+            # Fallback to STEPControl_Reader if XCAF produced no free shapes
+            shape, sha256, mtime_ns = self.import_step(path)
+            result.prototypes["root"] = XcafPrototype(
+                proto_key="root",
+                xcaf_entry="0:1:1:1",
+                name=path.stem,
+                shape=shape,
+                color_hex=None,
+            )
+            result.instances.append(
+                XcafInstance(
+                    instance_key="inst-1",
+                    proto_key="root",
+                    name=path.stem,
+                    parent_node_key=None,
+                    transform=Transform3D(),
+                    color_hex=None,
+                )
+            )
+        return result
+
+    def export_step_assembly_ap242(
+        self,
+        doc: Any,
+        evaluated_shapes: dict[str, TopoDS_Shape],
+        output_path: str | Path,
+    ) -> Path:
+        """Export full AssemblyDocument via OCCT XCAF STEP AP242 preserving subassemblies, names, colors & instancing."""
+        out = Path(output_path).resolve()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        Interface_Static.SetCVal_s("write.step.schema", "AP242DIS")
+        Interface_Static.SetCVal_s("write.step.unit", "MM")
+
+        tmp_out = out.with_name(f".{out.stem}.tmp{out.suffix}")
+        with _silence_occt_messenger():
+            app = XCAFApp_Application.GetApplication_s()
+            xcaf_doc = TDocStd_Document(TCollection_ExtendedString("MDTV-XCAF"))
+            app.NewDocument(TCollection_ExtendedString("MDTV-XCAF"), xcaf_doc)
+
+            shape_tool = XCAFDoc_DocumentTool.ShapeTool_s(xcaf_doc.Main())
+            color_tool = XCAFDoc_DocumentTool.ColorTool_s(xcaf_doc.Main())
+
+            # 1. Register each visible PartDefinition ONCE as a reusable XCAF prototype with name & color
+            proto_labels: dict[str, TDF_Label] = {}
+            visible_instances = [
+                inst
+                for inst in doc.instances.values()
+                if inst.visible and inst.definition_id in evaluated_shapes
+            ]
+            if not visible_instances:
+                raise ValueError("No visible evaluated shapes to export")
+
+            for inst in visible_instances:
+                def_id = inst.definition_id
+                if def_id in proto_labels:
+                    continue
+                defn = doc.definitions[def_id]
+                shape = evaluated_shapes[def_id]
+                proto_lbl = shape_tool.AddShape(shape, False)
+                TDataStd_Name.Set_s(proto_lbl, TCollection_ExtendedString(defn.name or def_id))
+                color_tool.SetColor(
+                    proto_lbl,
+                    _hex_to_quantity_color(defn.color_hex),
+                    XCAFDoc_ColorSurf,
+                )
+                proto_labels[def_id] = proto_lbl
+
+            # 2. Build nested SubAssemblyNode labels (topologically parent before child)
+            sub_labels: dict[str, TDF_Label] = {}
+            sub_world_tfs: dict[str, Transform3D] = {}
+
+            # Create an implicit top-level root assembly when no explicit root subassembly holds root instances
+            has_root_instances = any(
+                (inst.parent_subassembly_id not in doc.subassemblies) for inst in visible_instances
+            )
+            root_sub_ids = [
+                sid
+                for sid, snode in doc.subassemblies.items()
+                if snode.parent_node_id not in doc.subassemblies
+            ]
+
+            root_asm_lbl: TDF_Label | None = None
+            if has_root_instances or len(root_sub_ids) != 1:
+                root_asm_lbl = shape_tool.NewShape()
+                TDataStd_Name.Set_s(
+                    root_asm_lbl,
+                    TCollection_ExtendedString(doc.name or "Assembly"),
+                )
+
+            for sid, snode in doc.subassemblies.items():
+                slbl = shape_tool.NewShape()
+                TDataStd_Name.Set_s(slbl, TCollection_ExtendedString(snode.name or sid))
+                sub_labels[sid] = slbl
+                sub_world_tfs[sid] = snode.transform
+
+            # Attach child subassemblies under their parent subassemblies (or root assembly)
+            for sid, snode in doc.subassemblies.items():
+                parent_id = snode.parent_node_id
+                if parent_id in sub_labels:
+                    parent_lbl = sub_labels[parent_id]
+                    local_tf = compose_transform(invert_transform(sub_world_tfs[parent_id]), snode.transform)
+                    comp_lbl = shape_tool.AddComponent(
+                        parent_lbl, sub_labels[sid], TopLoc_Location(_gp_trsf_from_transform3d(local_tf))
+                    )
+                    TDataStd_Name.Set_s(comp_lbl, TCollection_ExtendedString(snode.name or sid))
+                elif root_asm_lbl is not None:
+                    comp_lbl = shape_tool.AddComponent(
+                        root_asm_lbl,
+                        sub_labels[sid],
+                        TopLoc_Location(_gp_trsf_from_transform3d(snode.transform)),
+                    )
+                    TDataStd_Name.Set_s(comp_lbl, TCollection_ExtendedString(snode.name or sid))
+
+            # 3. Attach every visible PartInstance under its owning subassembly (or root assembly)
+            for inst in visible_instances:
+                proto_lbl = proto_labels[inst.definition_id]
+                parent_sub_id = inst.parent_subassembly_id
+                if parent_sub_id in sub_labels:
+                    owner_lbl = sub_labels[parent_sub_id]
+                    local_tf = compose_transform(invert_transform(sub_world_tfs[parent_sub_id]), inst.transform)
+                else:
+                    assert root_asm_lbl is not None
+                    owner_lbl = root_asm_lbl
+                    local_tf = inst.transform
+                comp_lbl = shape_tool.AddComponent(
+                    owner_lbl, proto_lbl, TopLoc_Location(_gp_trsf_from_transform3d(local_tf))
+                )
+                TDataStd_Name.Set_s(comp_lbl, TCollection_ExtendedString(inst.name or inst.instance_id))
+
+            shape_tool.UpdateAssemblies()
+
+            writer = STEPCAFControl_Writer()
+            writer.SetColorMode(True)
+            writer.SetNameMode(True)
+            writer.SetLayerMode(True)
+            if not writer.Transfer(xcaf_doc, STEPControl_AsIs):
+                raise RuntimeError(f"OCCT STEPCAFControl_Writer Transfer failed for {out}")
+            status = writer.Write(str(tmp_out))
+
+        if status != IFSelect_RetDone:
+            if tmp_out.exists():
+                tmp_out.unlink()
+            raise RuntimeError(f"OCCT STEPCAFControl_Writer failed writing {out} (status={status})")
+        os.replace(tmp_out, out)
+        return out
 
     def export_step_ap242(
         self,
@@ -897,6 +1421,7 @@ class BRepKernel:
         face_meta: dict[int, dict[str, Any]] = {}
         planes: list[dict[str, Any]] = []
         cylinders: list[dict[str, Any]] = []
+        cones: list[dict[str, Any]] = []
 
         for idx in range(1, fmap.Extent() + 1):
             face = TopoDS.Face_s(fmap.FindKey(idx))
@@ -906,16 +1431,45 @@ class BRepKernel:
                 planes.append(info)
             elif info["surface_kind"] == "cylinder":
                 cylinders.append(info)
+            elif info["surface_kind"] == "cone":
+                cones.append(info)
 
         edge_meta: dict[int, dict[str, Any]] = {}
         for idx in range(1, emap.Extent() + 1):
             edge = TopoDS.Edge_s(emap.FindKey(idx))
             edge_meta[idx] = _edge_info(edge, idx)
 
+        # Pre-identify coaxial counterbore pocket cylinders so they attach as counterbore metadata
+        # instead of spawning phantom larger-thread bolt groups (e.g., Ø11 M6 CB != M10 hole!)
+        counterbore_face_ids: set[int] = set()
+        for cyl in cylinders:
+            if not cyl.get("is_internal"):
+                continue
+            d_big = float(cyl["diameter_mm"])
+            span_big = float(cyl.get("axial_span_mm") or 0.0)
+            if span_big <= 0.5 or span_big > 25.0 or d_big < 4.0:
+                continue
+            dir_big = unit_vec3(cyl["normal_or_axis"])
+            orig_big = np.asarray(cyl.get("axis_origin_mm") or cyl["centroid_mm"], dtype=np.float64)
+            for small in cylinders:
+                if not small.get("is_internal") or small["face_id"] == cyl["face_id"]:
+                    continue
+                d_sm = float(small["diameter_mm"])
+                if not (d_sm + 1.0 < d_big <= d_sm * 2.6):
+                    continue
+                dir_sm = unit_vec3(small["normal_or_axis"])
+                if abs(float(np.dot(dir_big, dir_sm))) < 0.995:
+                    continue
+                orig_sm = np.asarray(small.get("axis_origin_mm") or small["centroid_mm"], dtype=np.float64)
+                diff_ax = orig_sm - orig_big
+                if float(np.linalg.norm(diff_ax - float(np.dot(diff_ax, dir_big)) * dir_big)) < 0.25:
+                    counterbore_face_ids.add(int(cyl["face_id"]))
+                    break
+
         # Pair internal cylindrical bores with perpendicular planar faces to discover bolt-hole clusters
         sites: list[dict[str, Any]] = []
         for cyl in cylinders:
-            if not cyl.get("is_internal"):
+            if not cyl.get("is_internal") or int(cyl["face_id"]) in counterbore_face_ids:
                 continue
             diam = float(cyl["diameter_mm"])
             if diam < 1.5 or diam > 26.0:
@@ -933,10 +1487,30 @@ class BRepKernel:
                 if abs(float(np.dot(c_dir, p_n))) < 0.998:
                     continue
                 p_c = np.asarray(pln["centroid_mm"], dtype=np.float64)
-                # Verify axial proximity using centroid, then project exact axis line onto plane!
+                # Verify axial proximity using centroid (allowing coaxial counterbore step up to 25mm), then project exact axis onto plane!
                 axial_gap = abs(float(np.dot(p_c - c_centroid, p_n)))
                 if axial_gap > max(span * 0.65, 2.0) + 1.0:
-                    continue
+                    # Check if a coaxial internal counterbore bridges this bolt hole to this planar face
+                    bridged_by_cb = False
+                    for cb in cylinders:
+                        if not cb.get("is_internal") or cb["face_id"] == cyl["face_id"]:
+                            continue
+                        cbd = float(cb["diameter_mm"])
+                        cb_span = float(cb.get("axial_span_mm") or 0.0)
+                        if cbd <= diam + 1.0 or cbd > diam * 2.6 or cb_span <= 0.5 or cb_span > 25.0:
+                            continue
+                        cb_dir = unit_vec3(cb["normal_or_axis"])
+                        if abs(float(np.dot(cb_dir, c_dir))) < 0.995:
+                            continue
+                        cb_orig = np.asarray(cb.get("axis_origin_mm") or cb["centroid_mm"], dtype=np.float64)
+                        diff_ax = c_axis_pt - cb_orig
+                        if float(np.linalg.norm(diff_ax - float(np.dot(diff_ax, c_dir)) * c_dir)) < 0.25:
+                            cb_gap = abs(float(np.dot(p_c - np.asarray(cb["centroid_mm"], dtype=np.float64), p_n)))
+                            if cb_gap <= max(cb_span * 0.65, 2.0) + 1.0:
+                                bridged_by_cb = True
+                                break
+                    if not bridged_by_cb:
+                        continue
                 t = float(np.dot(p_c - c_axis_pt, p_n) / np.dot(c_dir, p_n))
                 pt_on_plane = c_axis_pt + t * c_dir
                 sites.append(
@@ -1018,6 +1592,38 @@ class BRepKernel:
                 x_ax, y_ax = best_x, best_y
 
             used_plane_ids.add(plane_face_id)
+
+            # Detect coaxial counterbores adjacent to holes in this bolt cluster!
+            cb_diam: float | None = None
+            cb_depth: float | None = None
+            bolt_diam = float(grp["diameter_mm"])
+            for s_item in grp["sites"]:
+                h_pt = np.asarray(s_item["point"], dtype=np.float64)
+                for cyl in cylinders:
+                    if not cyl.get("is_internal"):
+                        continue
+                    cd = float(cyl["diameter_mm"])
+                    cspan = float(cyl.get("axial_span_mm") or 0.0)
+                    if cd <= bolt_diam + 1.0 or cd > bolt_diam * 2.6 or cspan <= 0.5 or cspan > 25.0:
+                        continue
+                    c_dir = unit_vec3(cyl["normal_or_axis"])
+                    if abs(float(np.dot(c_dir, z_ax))) < 0.995:
+                        continue
+                    c_orig = np.asarray(cyl.get("axis_origin_mm") or cyl["centroid_mm"], dtype=np.float64)
+                    diff = h_pt - c_orig
+                    perp_dist = float(np.linalg.norm(diff - float(np.dot(diff, c_dir)) * c_dir))
+                    if perp_dist < 0.25:
+                        cb_diam = round(cd, 3)
+                        cb_depth = round(cspan, 3)
+                        break
+                if cb_diam is not None:
+                    break
+
+            bolt_size: dict[str, Any] = {}
+            if cb_diam is not None:
+                bolt_size["counterbore_diameter_mm"] = cb_diam
+                bolt_size["counterbore_depth_mm"] = cb_depth
+
             candidate_ports.append(
                 PortDatum.create(
                     name=f"{part_name} Bolted Flange #{c_idx + 1} ({pattern['count']}x {pattern['thread']})",
@@ -1025,9 +1631,68 @@ class BRepKernel:
                     origin_mm=(round(float(center[0]), 4), round(float(center[1]), 4), round(float(center[2]), 4)),
                     x_axis=(float(x_ax[0]), float(x_ax[1]), float(x_ax[2])),
                     z_axis=(float(z_ax[0]), float(z_ax[1]), float(z_ax[2])),
+                    size=bolt_size,
                     pattern=pattern,
                     anchor_face_id=plane_face_id,
                     fingerprint=_fingerprint_from_face_meta(pln),
+                    semantic_source="deterministic",
+                )
+            )
+
+        # 1b. Auto-extract `fastener-axis` Ports on external screws/studs (ISO metric shank + stepped head/bearing plane)
+        seen_fastener_keys: set[tuple[int, int, int, int]] = set()
+        for cyl in cylinders:
+            if cyl.get("is_internal"):
+                continue
+            diam = float(cyl["diameter_mm"])
+            span = float(cyl.get("axial_span_mm") or 0.0)
+            if float(cyl.get("u_span_rad") or 0.0) < 3.0 or span < max(3.0, 1.2 * diam):
+                continue
+            matched_iso_d = next((d for d in COARSE if abs(diam - d) <= 0.12), None)
+            if matched_iso_d is None or matched_iso_d > 24.0:
+                continue
+            c_dir = unit_vec3(cyl["normal_or_axis"])
+            c_orig = np.asarray(cyl.get("axis_origin_mm") or cyl["centroid_mm"], dtype=np.float64)
+            # Confirm coaxial larger-diameter screw head cylinder (1.25x..2.3x shank diameter)
+            has_head = False
+            for other in cylinders:
+                if other["face_id"] == cyl["face_id"] or other.get("is_internal"):
+                    continue
+                od = float(other["diameter_mm"])
+                if not (1.25 * matched_iso_d <= od <= 2.3 * matched_iso_d):
+                    continue
+                o_dir = unit_vec3(other["normal_or_axis"])
+                if abs(float(np.dot(c_dir, o_dir))) < 0.995:
+                    continue
+                o_orig = np.asarray(other.get("axis_origin_mm") or other["centroid_mm"], dtype=np.float64)
+                diff = o_orig - c_orig
+                perp = float(np.linalg.norm(diff - float(np.dot(diff, c_dir)) * c_dir))
+                if perp < 0.25:
+                    has_head = True
+                    break
+            if not has_head:
+                continue
+            c = cyl["centroid_mm"]
+            fk = (round(c[0] * 2), round(c[1] * 2), round(c[2] * 2), round(matched_iso_d * 4))
+            if fk in seen_fastener_keys:
+                continue
+            seen_fastener_keys.add(fk)
+            x_ax, _, z_ax = make_orthonormal_frame(c_dir)
+            thread_tag = f"M{matched_iso_d:g}"
+            candidate_ports.append(
+                PortDatum.create(
+                    name=f"{part_name} Fastener Shank {thread_tag}x{round(span, 1):g}",
+                    interface_type="fastener-axis",
+                    origin_mm=(float(c[0]), float(c[1]), float(c[2])),
+                    x_axis=(float(x_ax[0]), float(x_ax[1]), float(x_ax[2])),
+                    z_axis=(float(z_ax[0]), float(z_ax[1]), float(z_ax[2])),
+                    size={
+                        "diameter": round(matched_iso_d, 3),
+                        "thread": thread_tag,
+                        "length": round(span, 3),
+                    },
+                    anchor_face_id=int(cyl["face_id"]),
+                    fingerprint=_fingerprint_from_face_meta(cyl),
                     semantic_source="deterministic",
                 )
             )
@@ -1068,6 +1733,24 @@ class BRepKernel:
                 itype = "shaft-axis"
                 label = f"{part_name} Shaft Axis Ø{nom_diam:g}"
 
+            cyl_size: dict[str, Any] = {"diameter": nom_diam}
+            if span > 0.0:
+                cyl_size["length"] = round(span, 3)
+            # Detect coaxial guide chamfer / countersink cone adjacent to this bore or shaft!
+            c_orig = np.asarray(cyl.get("axis_origin_mm") or c, dtype=np.float64)
+            for cone in cones:
+                cn_dir = unit_vec3(cone["normal_or_axis"])
+                if abs(float(np.dot(z_ax, cn_dir))) < 0.995:
+                    continue
+                cn_orig = np.asarray(cone.get("axis_origin_mm") or cone["centroid_mm"], dtype=np.float64)
+                diff = cn_orig - c_orig
+                perp = float(np.linalg.norm(diff - float(np.dot(diff, z_ax)) * z_ax))
+                cw = float(cone.get("chamfer_width_mm") or 0.0)
+                if perp < 0.35 and 0.1 <= cw <= 0.5 * diam:
+                    cyl_size["chamfer_mm"] = round(cw, 3)
+                    cyl_size["chamfer_angle_deg"] = round(abs(float(cone.get("semi_angle_deg") or 45.0)), 2)
+                    break
+
             candidate_ports.append(
                 PortDatum.create(
                     name=label,
@@ -1075,7 +1758,7 @@ class BRepKernel:
                     origin_mm=(float(c[0]), float(c[1]), float(c[2])),
                     x_axis=(float(x_ax[0]), float(x_ax[1]), float(x_ax[2])),
                     z_axis=(float(z_ax[0]), float(z_ax[1]), float(z_ax[2])),
-                    size={"diameter": nom_diam},
+                    size=cyl_size,
                     anchor_face_id=int(cyl["face_id"]),
                     fingerprint=_fingerprint_from_face_meta(cyl),
                     semantic_source="deterministic",
@@ -1122,6 +1805,147 @@ class BRepKernel:
             edge_metadata=edge_meta,
             hole_clusters=clusters,
             candidate_ports=candidate_ports,
+        )
+
+    def compute_basic_geometry_stats(self, shape: TopoDS_Shape) -> ExtractedFeatures:
+        """Fast deterministic mass/bbox/topology count without full pairwise hole-cluster analysis."""
+        props = GProp_GProps()
+        BRepGProp.VolumeProperties_s(shape, props)
+        volume = abs(float(props.Mass())) if math.isfinite(float(props.Mass())) else 0.0
+        com = props.CentreOfMass()
+        com_t = (float(com.X()), float(com.Y()), float(com.Z()))
+
+        bbox = Bnd_Box()
+        BRepBndLib.AddOptimal_s(shape, bbox, False, False)
+        if bbox.IsVoid():
+            xmin = ymin = zmin = xmax = ymax = zmax = 0.0
+        else:
+            xmin, ymin, zmin, xmax, ymax, zmax = bbox.Get()
+
+        fmap = _map_faces(shape)
+        emap = _map_edges(shape)
+        return ExtractedFeatures(
+            volume_mm3=volume,
+            center_of_mass_mm=com_t,
+            bbox_min_mm=(float(xmin), float(ymin), float(zmin)),
+            bbox_max_mm=(float(xmax), float(ymax), float(zmax)),
+            face_count=fmap.Extent(),
+            edge_count=emap.Extent(),
+        )
+
+    def promote_topology_to_port(
+        self,
+        shape: TopoDS_Shape,
+        *,
+        part_name: str = "Part",
+        face_id: int | None = None,
+        edge_id: int | None = None,
+        interface_type: str | None = None,
+        name: str | None = None,
+        size_overrides: dict[str, Any] | None = None,
+    ) -> PortDatum:
+        """Deterministically promote ANY picked OCCT B-Rep face or edge into a strongly-typed PortDatum (ADR-004)."""
+        if face_id is None and edge_id is None:
+            raise ValueError("promote_topology_to_port requires either face_id or edge_id")
+
+        size: dict[str, Any] = dict(size_overrides or {})
+        anchor_face_id: int | None = None
+        anchor_edge_ids: list[int] = []
+        fingerprint: GeometricFingerprint | None = None
+
+        if face_id is not None:
+            fmap = _map_faces(shape)
+            if not (1 <= int(face_id) <= fmap.Extent()):
+                raise ValueError(f"Face ID {face_id} out of range [1..{fmap.Extent()}]")
+            face = TopoDS.Face_s(fmap.FindKey(int(face_id)))
+            finfo = _face_normal_and_info(face, int(face_id))
+            anchor_face_id = int(face_id)
+            fingerprint = _fingerprint_from_face_meta(finfo)
+
+            sk = finfo["surface_kind"]
+            z_ax = unit_vec3(finfo["normal_or_axis"])
+            x_ax, _, z_ax = make_orthonormal_frame(z_ax)
+            origin = tuple(float(v) for v in finfo["centroid_mm"])
+
+            if sk == "plane":
+                chosen_type = interface_type or "clamp-plane"
+                default_name = f"{part_name} Promoted Plane F#{face_id}"
+            elif sk == "cylinder":
+                diam = round(float(finfo["diameter_mm"]), 3)
+                size.setdefault("diameter", diam)
+                if finfo.get("axial_span_mm"):
+                    size.setdefault("length", round(float(finfo["axial_span_mm"]), 3))
+                if interface_type:
+                    chosen_type = interface_type
+                elif finfo.get("is_internal"):
+                    chosen_type = "bearing-bore"
+                else:
+                    chosen_type = "shaft-axis"
+                if chosen_type == "fastener-axis" and "thread" not in size:
+                    size["thread"] = f"M{diam:g}"
+                default_name = f"{part_name} Promoted {chosen_type} Ø{diam:g} F#{face_id}"
+            else:
+                chosen_type = interface_type or "mounting-frame"
+                default_name = f"{part_name} Promoted Surface F#{face_id}"
+
+            return PortDatum.create(
+                name=name or default_name,
+                interface_type=chosen_type,
+                origin_mm=(origin[0], origin[1], origin[2]),
+                x_axis=(float(x_ax[0]), float(x_ax[1]), float(x_ax[2])),
+                z_axis=(float(z_ax[0]), float(z_ax[1]), float(z_ax[2])),
+                size=size,
+                anchor_face_id=anchor_face_id,
+                anchor_edge_ids=anchor_edge_ids,
+                fingerprint=fingerprint,
+                semantic_source="user_promoted",
+                confidence=1.0,
+            )
+
+        # Edge promotion (circular bore/shaft edge or linear datum edge)
+        assert edge_id is not None
+        emap = _map_edges(shape)
+        if not (1 <= int(edge_id) <= emap.Extent()):
+            raise ValueError(f"Edge ID {edge_id} out of range [1..{emap.Extent()}]")
+        edge = TopoDS.Edge_s(emap.FindKey(int(edge_id)))
+        einfo = _edge_info(edge, int(edge_id))
+        anchor_edge_ids = [int(edge_id)]
+
+        if einfo["curve_kind"] == "circle" and einfo.get("axis") and einfo.get("center_mm"):
+            z_ax = unit_vec3(einfo["axis"])
+            x_ax, _, z_ax = make_orthonormal_frame(z_ax)
+            origin = tuple(float(v) for v in einfo["center_mm"])
+            diam = round(float(einfo["diameter_mm"]), 3)
+            size.setdefault("diameter", diam)
+            chosen_type = interface_type or "pilot-register"
+            if chosen_type == "fastener-axis" and "thread" not in size:
+                size["thread"] = f"M{diam:g}"
+            default_name = f"{part_name} Promoted Circle Ø{diam:g} E#{edge_id}"
+        elif einfo["curve_kind"] == "line":
+            p0 = np.asarray(einfo["start_mm"], dtype=np.float64)
+            p1 = np.asarray(einfo["end_mm"], dtype=np.float64)
+            z_ax = unit_vec3(p1 - p0)
+            x_ax, _, z_ax = make_orthonormal_frame(z_ax)
+            origin = tuple(float(v) for v in einfo["midpoint_mm"])
+            chosen_type = interface_type or "mounting-frame"
+            default_name = f"{part_name} Promoted Axis E#{edge_id}"
+        else:
+            raise ValueError(
+                f"Edge E#{edge_id} has curve_kind={einfo['curve_kind']!r}; pick a circular/linear edge or planar/cylindrical face"
+            )
+
+        return PortDatum.create(
+            name=name or default_name,
+            interface_type=chosen_type,
+            origin_mm=(origin[0], origin[1], origin[2]),
+            x_axis=(float(x_ax[0]), float(x_ax[1]), float(x_ax[2])),
+            z_axis=(float(z_ax[0]), float(z_ax[1]), float(z_ax[2])),
+            size=size,
+            anchor_face_id=None,
+            anchor_edge_ids=anchor_edge_ids,
+            fingerprint=None,
+            semantic_source="user_promoted",
+            confidence=1.0,
         )
 
     @staticmethod
@@ -1197,16 +2021,23 @@ class BRepKernel:
                 center = origin + float(hx) * x_ax + float(hy) * y_ax - 1.0 * drill_dir
                 ax = gp_Ax2(gp_Pnt(*center.tolist()), gp_Dir(*drill_dir.tolist()))
                 cyl = BRepPrimAPI_MakeCylinder(ax, radius, depth + 1.5).Shape()
-                builder.Add(tools, cyl)
                 if (
                     op.hole_kind == "counterbore"
                     and op.counterbore_diameter_mm
                     and op.counterbore_depth_mm
                 ):
+                    # Fuse shank + counterbore cylinders into one manifold stepped solid before cutting
+                    # (passing overlapping solids in a compound to BRepAlgoAPI_Cut corrupts face orientations!)
                     cb_cyl = BRepPrimAPI_MakeCylinder(
                         ax, 0.5 * float(op.counterbore_diameter_mm), float(op.counterbore_depth_mm) + 1.0
                     ).Shape()
-                    builder.Add(tools, cb_cyl)
+                    fused_tool = BRepAlgoAPI_Fuse(cyl, cb_cyl)
+                    fused_tool.Build()
+                    if not fused_tool.IsDone():
+                        raise RuntimeError("OCCT BRepAlgoAPI_Fuse failed building counterbore tool")
+                    builder.Add(tools, fused_tool.Shape())
+                else:
+                    builder.Add(tools, cyl)
 
             cut = BRepAlgoAPI_Cut(shape, tools)
             cut.Build()
