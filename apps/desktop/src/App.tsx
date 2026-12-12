@@ -487,7 +487,7 @@ export const App: React.FC = () => {
           runAction(async () => {
             const res = await client.exportVerificationReport();
             showNotice(
-              `Exported L0–L4 Verification Bill (${res.overall_passed ? "PASS" : "CHECK"}) → ${res.output_path}`
+              `Exported L0–L4 Verification Bill (${(res.overall_status ?? (res.overall_passed ? "passed" : "incomplete")).toUpperCase()}) → ${res.output_path}`
             );
           })
         }

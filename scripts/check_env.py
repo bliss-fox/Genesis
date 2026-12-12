@@ -98,10 +98,15 @@ def main() -> int:
         for k in ("occt_ocp", "numpy", "scipy", "python_fcl", "warp_lang", "openusd_pxr")
     ) and report["toolchains"]["node"]["installed"]
 
-    native_cpp_ready = vs_buildtools_found or (
-        report["toolchains"]["cmake"]["installed"]
-        and report["toolchains"]["msvc_cl"]["installed"]
-    )
+    missing_native_cpp: list[str] = []
+    if not report["toolchains"]["cmake"]["installed"]:
+        missing_native_cpp.append("cmake")
+    if not report["toolchains"]["ninja"]["installed"]:
+        missing_native_cpp.append("ninja")
+    if not (report["toolchains"]["msvc_cl"]["installed"] or vs_buildtools_found):
+        missing_native_cpp.append("msvc_buildtools")
+
+    native_cpp_ready = len(missing_native_cpp) == 0
     tauri_release_ready = (
         report["toolchains"]["cargo"]["installed"]
         or (Path.home() / ".cargo" / "bin" / "cargo.exe").exists()
@@ -110,6 +115,7 @@ def main() -> int:
     report["summary"] = {
         "local_dev_workbench_ready": dev_ready,
         "native_cpp_asm_kernel_build_ready": native_cpp_ready,
+        "missing_for_native_cpp_build": missing_native_cpp,
         "tauri_v2_installer_build_ready": tauri_release_ready,
     }
     print(json.dumps(report, indent=2, ensure_ascii=False))

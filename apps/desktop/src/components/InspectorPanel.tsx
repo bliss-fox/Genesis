@@ -79,6 +79,8 @@ interface InspectorPanelProps {
   }) => void;
   onRunL4BMonteCarlo: (params: {
     config: Record<string, unknown>;
+    definition_id?: string | null;
+    port_uuid?: string | null;
     num_trials: number;
     sigma_offset_mm: number;
     sigma_tilt_mrad: number;

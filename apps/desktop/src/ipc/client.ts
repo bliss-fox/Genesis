@@ -322,6 +322,8 @@ export class EngineClient {
 
   runL4BMonteCarlo(params: {
     config: Record<string, unknown>;
+    definition_id?: string | null;
+    port_uuid?: string | null;
     num_trials: number;
     sigma_offset_mm?: number;
     sigma_tilt_mrad?: number;
@@ -340,9 +342,21 @@ export class EngineClient {
     return this.rpc("export_openusd", { output_path: outputPath ?? null });
   }
 
+  exportGltf(outputPath?: string): Promise<{
+    output_path: string;
+    format: string;
+    exported_prototypes: number;
+    exported_instances: number;
+    total_triangles: number;
+    file_size_bytes: number;
+  }> {
+    return this.rpc("export_gltf", { output_path: outputPath ?? null });
+  }
+
   exportVerificationReport(outputPath?: string): Promise<{
     output_path: string;
     format: string;
+    overall_status: "passed" | "incomplete" | "failed";
     overall_passed: boolean;
     file_size_bytes: number;
   }> {

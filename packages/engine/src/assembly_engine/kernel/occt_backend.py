@@ -968,8 +968,9 @@ class BRepKernel:
         clusters = cluster_sites(sites, tolerance_mm=0.05) if sites else []
         candidate_ports: list[PortDatum] = []
         used_plane_ids: set[int] = set()
+        seen_bolt_keys: set[tuple[int, str, int, int, int, int]] = set()
 
-        # 1. Generate bolted-plane Ports from deterministic multi-hole clusters
+        # 1. Generate bolted-plane Ports from deterministic multi-hole clusters (supports multiple distinct groups per face!)
         for c_idx, grp in enumerate(clusters):
             if grp["measured_count"] < 2:
                 continue
@@ -977,12 +978,21 @@ class BRepKernel:
             if thread_info is None:
                 continue
             plane_face_id = int(grp["sites"][0]["plane"]["face_id"])
-            if plane_face_id in used_plane_ids:
-                continue
             pln = face_meta[plane_face_id]
             z_ax = unit_vec3(pln["normal_or_axis"])
             pts = np.asarray([s["point"] for s in grp["sites"]], dtype=np.float64)
             center = pts.mean(axis=0)
+            bolt_key = (
+                plane_face_id,
+                str(thread_info["thread_size"]),
+                round(float(center[0]) * 2),
+                round(float(center[1]) * 2),
+                round(float(center[2]) * 2),
+                len(pts),
+            )
+            if bolt_key in seen_bolt_keys:
+                continue
+            seen_bolt_keys.add(bolt_key)
             # Deterministic X hint aligned with first two hole centers if possible
             x_hint = None
             if len(pts) >= 2:

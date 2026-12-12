@@ -732,6 +732,7 @@ def run_monte_carlo_yield(
     sigma_tilt_mrad: float = 1.5,
     sigma_mu: float = 0.03,
     seed: int = 42,
+    roi_sdf: LocalPortRoiSdf | None = None,
 ) -> dict[str, Any]:
     """Launch `num_trials` parallel tight-fit tolerance simulations simultaneously on NVIDIA Warp GPU (or CPU)."""
     t0 = time.perf_counter()
@@ -757,7 +758,17 @@ def run_monte_carlo_yield(
     out_lat = wp.zeros(n, dtype=float, device=device)
     out_jam = wp.zeros(n, dtype=float, device=device)
     dummy_trace = wp.zeros(1, dtype=float, device=device)
-    dummy_roi_grid = wp.zeros((2, 2, 2), dtype=float, device=device)
+
+    if roi_sdf is not None:
+        use_roi = 1
+        roi_grid_wp = wp.array(np.ascontiguousarray(roi_sdf.sdf_grid, dtype=np.float32), device=device)
+        gmin_x, gmin_y, gmin_z = (float(v) for v in roi_sdf.grid_min_mm)
+        step_x, step_y, step_z = (float(v) for v in roi_sdf.grid_step_mm)
+    else:
+        use_roi = 0
+        roi_grid_wp = wp.zeros((2, 2, 2), dtype=float, device=device)
+        gmin_x = gmin_y = gmin_z = 0.0
+        step_x = step_y = step_z = 1.0
 
     wp.launch(
         _peg_in_hole_insertion_kernel,
@@ -780,14 +791,14 @@ def run_monte_carlo_yield(
             float(config.contact_modulus_n_mm2),
             float(config.force_limit_n),
             float(config.rcc_height_mm),
-            0,
-            dummy_roi_grid,
-            0.0,
-            0.0,
-            0.0,
-            1.0,
-            1.0,
-            1.0,
+            use_roi,
+            roi_grid_wp,
+            gmin_x,
+            gmin_y,
+            gmin_z,
+            step_x,
+            step_y,
+            step_z,
             int(min(config.n_steps, 120)),
             10,
             7,
@@ -834,6 +845,7 @@ def run_monte_carlo_yield(
         "backend": backend_label,
         "device": device,
         "executed_on": f"local_{device}",
+        "roi_sdf_grid_bound": roi_sdf is not None,
         "num_trials": n,
         "yield_pct": round(yield_pct, 2),
         "counts": counts,

@@ -54,6 +54,14 @@ def test_complete_l0_to_l4b_engineering_closed_loop_and_deliverables(tmp_path: P
         l3_swept = ws.verify_l3_swept(drive_joint_id="jnt-rail-L1", steps=11)["swept_report"]
         assert l3_swept["passed"] is True
 
+        l3_corridor = ws.verify_l3_corridor(
+            instance_id="inst-motor-pulley",
+            axis_world=(-1.0, 0.0, 0.0),
+            retreat_distance_mm=60.0,
+            steps=16,
+        )["corridor_report"]
+        assert l3_corridor["insertable"] is True
+
         # L4-A: Whole-machine OCCT inertia + ChLinkBushing indeterminate reactions + 400W Servo τ-ω check
         l4a = ws.run_l4a_simulation(
             {
@@ -104,20 +112,25 @@ def test_complete_l0_to_l4b_engineering_closed_loop_and_deliverables(tmp_path: P
         assert mc["num_trials"] == 256
         assert mc["yield_pct"] >= 90.0
 
-        # Standard Bidirectional Deliverables: STEP AP242 + OpenUSD (.usda) + Engineering Verification Bill (JSON)
+        # Standard Bidirectional Deliverables: STEP AP242 + OpenUSD (.usda) + glTF (.glb) + Engineering Verification Bill (JSON)
         out_step = tmp_path / "deliverables" / "gantry_final_ap242.step"
         out_usd = tmp_path / "deliverables" / "gantry_final.usda"
+        out_glb = tmp_path / "deliverables" / "gantry_final.glb"
         out_bill = tmp_path / "deliverables" / "gantry_verification_bill.json"
 
         step_res = ws.export_step_ap242(out_step)
         usd_res = ws.export_openusd(out_usd)
+        glb_res = ws.export_gltf(out_glb)
         bill_res = ws.export_verification_report(out_bill)
 
         assert out_step.exists() and step_res["file_size_bytes"] > 10000
         assert out_usd.exists() and Usd.Stage.Open(str(out_usd)).GetDefaultPrim().IsValid()
+        assert out_glb.exists() and glb_res["file_size_bytes"] > 1000
         assert out_bill.exists() and bill_res["overall_passed"] is True
+        assert bill_res["overall_status"] == "passed"
 
         parsed_bill = json.loads(out_bill.read_text(encoding="utf-8"))
+        assert parsed_bill["summary"]["overall_status"] == "passed"
         assert all(v is True for v in parsed_bill["summary"]["checks"].values())
 
         elapsed_s = time.perf_counter() - t_start

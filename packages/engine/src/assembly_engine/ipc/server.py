@@ -210,6 +210,8 @@ class EngineRPCDispatcher:
             if method == "run_l4b_monte_carlo":
                 return ws.run_l4b_monte_carlo(
                     config_dict=p.get("config"),
+                    definition_id=p.get("definition_id"),
+                    port_uuid=p.get("port_uuid"),
                     num_trials=int(p.get("num_trials", 512)),
                     sigma_hole_um=float(p.get("sigma_hole_um", 6.0)),
                     sigma_peg_um=float(p.get("sigma_peg_um", 4.0)),
@@ -228,6 +230,15 @@ class EngineRPCDispatcher:
                     out_path, (".usda", ".usdc", ".usd"), self.allowed_export_root
                 )
                 return ws.export_openusd(validated)
+            if method == "export_gltf":
+                out_path = p.get("output_path")
+                if not out_path:
+                    base_dir = self.demo_export_dir or Path.cwd() / ".cache" / "exports"
+                    out_path = Path(base_dir) / f"assembly_rev{ws.document.revision}.glb"
+                validated = _validate_export_path(
+                    out_path, (".glb",), self.allowed_export_root
+                )
+                return ws.export_gltf(validated)
             if method == "export_verification_report":
                 out_path = p.get("output_path")
                 if not out_path:

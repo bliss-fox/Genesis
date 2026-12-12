@@ -9,9 +9,11 @@ Extracts a bounded local region-of-interest (e.g., 30x30x45 mm) around a mating 
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
 import math
 from typing import Any
+import zlib
 
 import numpy as np
 from OCP.BRep import BRep_Tool
@@ -75,6 +77,66 @@ class LocalPortRoiSdf:
             "min_sdf_mm": round(float(self.sdf_grid.min()), 4),
             "max_sdf_mm": round(float(self.sdf_grid.max()), 4),
         }
+
+    def to_transport_dict(self) -> dict[str, Any]:
+        """Serialize compact zlib+base64 float32 ROI SDF payload for LAN offload workers."""
+        arr = np.ascontiguousarray(self.sdf_grid, dtype="<f4")
+        raw_b64 = base64.b64encode(zlib.compress(arr.tobytes(), level=3)).decode("ascii")
+        return {
+            "roi_id": self.roi_id,
+            "port_uuid": self.port_uuid,
+            "definition_id": self.definition_id,
+            "roi_half_extent_xy_mm": float(self.roi_half_extent_xy_mm),
+            "roi_depth_mm": float(self.roi_depth_mm),
+            "grid_shape": list(self.grid_shape),
+            "grid_min_mm": list(self.grid_min_mm),
+            "grid_step_mm": list(self.grid_step_mm),
+            "voxel_size_mm": float(self.voxel_size_mm),
+            "hole_diameter_mm": float(self.hole_diameter_mm),
+            "hole_chamfer_mm": float(self.hole_chamfer_mm),
+            "hole_chamfer_angle_deg": float(self.hole_chamfer_angle_deg),
+            "hole_depth_mm": float(self.hole_depth_mm),
+            "origin_local_mm": list(self.origin_local_mm),
+            "axis_local": list(self.axis_local),
+            "brep_roi_triangles": int(self.brep_roi_triangles),
+            "brep_feature_fused": bool(self.brep_feature_fused),
+            "sdf_grid_f32_zlib_b64": raw_b64,
+        }
+
+    @classmethod
+    def from_transport_dict(cls, data: dict[str, Any]) -> LocalPortRoiSdf:
+        shape = tuple(int(v) for v in data["grid_shape"])
+        if len(shape) != 3 or any(d < 2 or d > 256 for d in shape):
+            raise ValueError(f"Invalid ROI SDF grid_shape: {shape!r}")
+        raw = zlib.decompress(base64.b64decode(data["sdf_grid_f32_zlib_b64"]))
+        expected_bytes = shape[0] * shape[1] * shape[2] * 4
+        if len(raw) != expected_bytes:
+            raise ValueError(f"ROI SDF byte length mismatch: {len(raw)} != {expected_bytes}")
+        grid = np.frombuffer(raw, dtype="<f4").reshape(shape).copy()
+        gmin = data["grid_min_mm"]
+        gstep = data["grid_step_mm"]
+        orig = data.get("origin_local_mm") or [0.0, 0.0, 0.0]
+        ax = data.get("axis_local") or [0.0, 0.0, 1.0]
+        return cls(
+            roi_id=str(data.get("roi_id") or "remote-roi"),
+            port_uuid=str(data.get("port_uuid") or "custom-bore"),
+            definition_id=str(data.get("definition_id") or "custom"),
+            roi_half_extent_xy_mm=float(data["roi_half_extent_xy_mm"]),
+            roi_depth_mm=float(data["roi_depth_mm"]),
+            grid_shape=(shape[0], shape[1], shape[2]),
+            grid_min_mm=(float(gmin[0]), float(gmin[1]), float(gmin[2])),
+            grid_step_mm=(float(gstep[0]), float(gstep[1]), float(gstep[2])),
+            voxel_size_mm=float(data["voxel_size_mm"]),
+            hole_diameter_mm=float(data["hole_diameter_mm"]),
+            hole_chamfer_mm=float(data["hole_chamfer_mm"]),
+            hole_chamfer_angle_deg=float(data["hole_chamfer_angle_deg"]),
+            hole_depth_mm=float(data["hole_depth_mm"]),
+            origin_local_mm=(float(orig[0]), float(orig[1]), float(orig[2])),
+            axis_local=(float(ax[0]), float(ax[1]), float(ax[2])),
+            sdf_grid=grid,
+            brep_roi_triangles=int(data.get("brep_roi_triangles", 0)),
+            brep_feature_fused=bool(data.get("brep_feature_fused", False)),
+        )
 
 
 def eval_chamfered_bore_sdf_numpy(

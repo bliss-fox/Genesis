@@ -58,6 +58,7 @@ from ..domain.scene_graph import (
     PartInstance,
     SourceAssetRef,
 )
+from ..export.gltf_exporter import export_assembly_to_gltf
 from ..export.usd_exporter import export_assembly_to_usd
 from ..export.verification_bill import build_verification_bill, export_verification_bill
 from ..ipc.shm_stream import SharedMemoryChannel
@@ -129,6 +130,7 @@ class AssemblyWorkspace:
         self._last_l2_solve: dict[str, Any] | None = None
         self._last_l3_static: dict[str, Any] | None = None
         self._last_l3_swept: dict[str, Any] | None = None
+        self._last_l3_corridor: dict[str, Any] | None = None
         self._last_l4b_insertion: dict[str, Any] | None = None
         self._last_l4b_monte_carlo: dict[str, Any] | None = None
         self._remote_compute_url: str | None = None
@@ -150,6 +152,7 @@ class AssemblyWorkspace:
         self._last_l2_solve = None
         self._last_l3_static = None
         self._last_l3_swept = None
+        self._last_l3_corridor = None
         self._last_l4b_insertion = None
         self._last_l4b_monte_carlo = None
 
@@ -1203,14 +1206,20 @@ class AssemblyWorkspace:
                                         inst_b.transform,
                                         Transform3D.from_frame(port_b.origin_mm, port_b.x_axis, port_b.z_axis),
                                     )
-                                    # Compute axial gap along Port A normal
+                                    # Compute signed axial gap along Port A normal (AGENTS.md §2.3: honor -Z side!)
                                     pa = np.asarray(ta.translation_mm, dtype=np.float64)
                                     pb = np.asarray(tb.translation_mm, dtype=np.float64)
                                     za = ta.rotation_matrix()[:, 2]
-                                    gap = abs(float(np.dot(pb - pa, za)))
-                                    if gap > 0.5:
-                                        thickness = round(gap, 3)
+                                    signed_gap = float(np.dot(pb - pa, za))
+                                    if abs(signed_gap) > 0.5:
+                                        thickness = round(abs(signed_gap), 3)
                                         op.thickness_mm = thickness
+                                        if signed_gap < 0.0:
+                                            shifted = pa + signed_gap * za
+                                            world_tf = Transform3D(
+                                                (float(shifted[0]), float(shifted[1]), float(shifted[2])),
+                                                ta.quaternion_xyzw,
+                                            )
 
             if op.stock_kind == "bushing":
                 shape = self.kernel.make_bushing_stock(
@@ -1504,7 +1513,10 @@ class AssemblyWorkspace:
             retreat_distance_mm=retreat_distance_mm,
             steps=steps,
         )
-        return {"corridor_report": report.to_dict()}
+        rep_dict = report.to_dict()
+        rep_dict["verified_at_revision"] = self.document.revision
+        self._last_l3_corridor = rep_dict
+        return {"corridor_report": self._last_l3_corridor}
 
     # ------------------------------------------------------------------
     # L4-A Whole-Machine Multibody Dynamics & Motor τ(t)-ω(t) Envelope
@@ -1581,6 +1593,45 @@ class AssemblyWorkspace:
         self._remote_offload_enabled = bool(enabled and self._remote_compute_url)
         return self.get_compute_capabilities()
 
+    def _project_l4a_deflection_to_port_frame(
+        self,
+        definition_id: str | None,
+        port_uuid: str | None,
+    ) -> tuple[float, float, float, float]:
+        """Project 3D world L4-A elastic deflection (mm) & tilt (mrad) onto target Port's lateral entry plane."""
+        assert self._last_dynamics is not None
+        d_world = np.asarray(self._last_dynamics.l4b_handoff_deflection_mm, dtype=np.float64)
+        t_world = np.asarray(self._last_dynamics.l4b_handoff_tilt_mrad, dtype=np.float64)
+
+        px_w = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        py_w = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+
+        if definition_id and port_uuid:
+            defn = self.document.definitions.get(definition_id)
+            port = defn.get_port(port_uuid) if defn is not None else None
+            if port is not None:
+                px_loc, py_loc, _ = make_orthonormal_frame(port.z_axis, port.x_axis)
+                # Resolve world orientation of the placed instance owning this target Port
+                rot_inst = np.eye(3, dtype=np.float64)
+                moving_inst = self.document.instances.get(self._last_dynamics.moving_body_id)
+                if moving_inst is not None and moving_inst.definition_id == definition_id:
+                    rot_inst = moving_inst.transform.rotation_matrix()
+                else:
+                    match_inst = next(
+                        (i for i in self.document.instances.values() if i.visible and i.definition_id == definition_id),
+                        None,
+                    )
+                    if match_inst is not None:
+                        rot_inst = match_inst.transform.rotation_matrix()
+                px_w = rot_inst @ px_loc
+                py_w = rot_inst @ py_loc
+
+        local_dx = float(np.dot(d_world, px_w))
+        local_dy = float(np.dot(d_world, py_w))
+        local_tx = float(np.dot(t_world, px_w))
+        local_ty = float(np.dot(t_world, py_w))
+        return local_dx, local_dy, local_tx, local_ty
+
     def run_l4b_insertion(
         self,
         *,
@@ -1592,16 +1643,14 @@ class AssemblyWorkspace:
         """Extract local Port ROI SDF lazily and execute L4-B tight-fit contact insertion (GPU / CPU / LAN)."""
         cfg = TightFitInsertionConfig.from_dict(config_dict)
 
-        # Optional automatic boundary handoff from L4-A cantilevered elastic sag (Δx, Δθ)!
+        # Optional automatic boundary handoff from L4-A cantilevered elastic sag (Δx, Δθ) projected into target Port frame!
         injected_l4a = False
         if inject_l4a_deflection and self._last_dynamics is not None:
-            dx, dy, dz = self._last_dynamics.l4b_handoff_deflection_mm
-            rx, ry, _ = self._last_dynamics.l4b_handoff_tilt_mrad
-            # Radial lateral error combines Y/Z transverse sag (converted onto bore entry plane)
-            cfg.init_offset_x_mm = round(cfg.init_offset_x_mm + dy, 5)
-            cfg.init_offset_y_mm = round(cfg.init_offset_y_mm + abs(dz), 5)
-            cfg.init_tilt_x_mrad = round(cfg.init_tilt_x_mrad + abs(rx), 4)
-            cfg.init_tilt_y_mrad = round(cfg.init_tilt_y_mrad + abs(ry), 4)
+            ldx, ldy, ltx, lty = self._project_l4a_deflection_to_port_frame(definition_id, port_uuid)
+            cfg.init_offset_x_mm = round(cfg.init_offset_x_mm + ldx, 5)
+            cfg.init_offset_y_mm = round(cfg.init_offset_y_mm + ldy, 5)
+            cfg.init_tilt_x_mrad = round(cfg.init_tilt_x_mrad + ltx, 4)
+            cfg.init_tilt_y_mrad = round(cfg.init_tilt_y_mrad + lty, 4)
             injected_l4a = True
 
         # Strictly lazy local Port ROI SDF extraction (records ROI in GeometryFidelityCache)
@@ -1616,14 +1665,17 @@ class AssemblyWorkspace:
             hole_depth_mm=cfg.target_depth_mm + 4.0,
         )
 
-        # Transparent LAN heavy-compute offload with automatic local fallback
+        # Transparent LAN heavy-compute offload (including compressed ROI SDF!) with automatic local fallback
         fallback_note = ""
         if self._remote_offload_enabled and self._remote_compute_url:
             try:
                 res = dispatch_remote_l4b(
                     self._remote_compute_url,
                     "/compute/l4b/insert",
-                    {"config": cfg.to_dict()},
+                    {
+                        "config": cfg.to_dict(),
+                        "roi_sdf": roi.to_transport_dict(),
+                    },
                     auth_token=self._remote_compute_auth_token,
                 )
             except Exception as exc:
@@ -1644,6 +1696,8 @@ class AssemblyWorkspace:
         self,
         *,
         config_dict: dict[str, Any] | None = None,
+        definition_id: str | None = None,
+        port_uuid: str | None = None,
         num_trials: int = 512,
         sigma_hole_um: float = 6.0,
         sigma_peg_um: float = 4.0,
@@ -1655,13 +1709,26 @@ class AssemblyWorkspace:
     ) -> dict[str, Any]:
         """Run batched parallel tolerance Monte Carlo insertion yield press-test (Local Warp GPU / CPU / LAN)."""
         cfg = TightFitInsertionConfig.from_dict(config_dict)
+        injected_l4a = False
         if inject_l4a_deflection and self._last_dynamics is not None:
-            _, dy, dz = self._last_dynamics.l4b_handoff_deflection_mm
-            rx, ry, _ = self._last_dynamics.l4b_handoff_tilt_mrad
-            cfg.init_offset_x_mm = round(cfg.init_offset_x_mm + dy, 5)
-            cfg.init_offset_y_mm = round(cfg.init_offset_y_mm + abs(dz), 5)
-            cfg.init_tilt_x_mrad = round(cfg.init_tilt_x_mrad + abs(rx), 4)
-            cfg.init_tilt_y_mrad = round(cfg.init_tilt_y_mrad + abs(ry), 4)
+            ldx, ldy, ltx, lty = self._project_l4a_deflection_to_port_frame(definition_id, port_uuid)
+            cfg.init_offset_x_mm = round(cfg.init_offset_x_mm + ldx, 5)
+            cfg.init_offset_y_mm = round(cfg.init_offset_y_mm + ldy, 5)
+            cfg.init_tilt_x_mrad = round(cfg.init_tilt_x_mrad + ltx, 4)
+            cfg.init_tilt_y_mrad = round(cfg.init_tilt_y_mrad + lty, 4)
+            injected_l4a = True
+
+        # Extract local Port ROI SDF so Monte Carlo & LAN offload both evaluate against the true Port ROI!
+        roi = extract_port_roi_sdf(
+            self.document,
+            self._evaluated_shapes,
+            definition_id=definition_id,
+            port_uuid=port_uuid,
+            hole_diameter_mm=cfg.hole_diameter_mm,
+            hole_chamfer_mm=cfg.hole_chamfer_mm,
+            hole_chamfer_angle_deg=cfg.chamfer_angle_deg,
+            hole_depth_mm=cfg.target_depth_mm + 4.0,
+        )
 
         fallback_note = ""
         if self._remote_offload_enabled and self._remote_compute_url:
@@ -1671,6 +1738,7 @@ class AssemblyWorkspace:
                     "/compute/l4b/monte_carlo",
                     {
                         "config": cfg.to_dict(),
+                        "roi_sdf": roi.to_transport_dict(),
                         "num_trials": num_trials,
                         "sigma_hole_um": sigma_hole_um,
                         "sigma_peg_um": sigma_peg_um,
@@ -1692,6 +1760,7 @@ class AssemblyWorkspace:
                     sigma_tilt_mrad=sigma_tilt_mrad,
                     sigma_mu=sigma_mu,
                     seed=seed,
+                    roi_sdf=roi,
                 )
         else:
             res = run_monte_carlo_yield(
@@ -1703,8 +1772,11 @@ class AssemblyWorkspace:
                 sigma_tilt_mrad=sigma_tilt_mrad,
                 sigma_mu=sigma_mu,
                 seed=seed,
+                roi_sdf=roi,
             )
 
+        res["roi"] = roi.to_summary_dict()
+        res["l4a_deflection_injected"] = injected_l4a
         if fallback_note:
             res["fallback_note"] = fallback_note
         res["verified_at_revision"] = self.document.revision
@@ -1712,10 +1784,13 @@ class AssemblyWorkspace:
         return {"monte_carlo": res}
 
     # ------------------------------------------------------------------
-    # Bidirectional Standard Deliverables: OpenUSD & Verification Bill
+    # Bidirectional Standard Deliverables: OpenUSD, glTF (.glb) & Verification Bill
     # ------------------------------------------------------------------
     def export_openusd(self, output_path: str | Path) -> dict[str, Any]:
         return export_assembly_to_usd(self.document, self._visual_meshes, output_path)
+
+    def export_gltf(self, output_path: str | Path) -> dict[str, Any]:
+        return export_assembly_to_gltf(self.document, self._visual_meshes, output_path)
 
     def export_verification_report(self, output_path: str | Path) -> dict[str, Any]:
         l4a_dict = None
@@ -1727,6 +1802,7 @@ class AssemblyWorkspace:
             l2_solve=self._last_l2_solve,
             l3_static=self._last_l3_static,
             l3_swept=self._last_l3_swept,
+            l3_corridor=self._last_l3_corridor,
             l4a_dynamics=l4a_dict,
             l4b_insertion=self._last_l4b_insertion,
             l4b_monte_carlo=self._last_l4b_monte_carlo,

@@ -13,15 +13,15 @@
 
 | 架构层级 | 当前真实实现 | 状态 | 关键缺口 / 演进依据 |
 | :--- | :--- | :--- | :--- |
-| **桌面外壳 & IPC** | Tauri v2 + WebGL2 + 32-bit ID-Buffer + Windows SHM (Seqlock) + 本地鉴权 HTTP 控制通道 | `[部分落地]` | 缺原生文件框、缺 3D 自由拖拽磁吸、缺 `InstancedMesh` 拾取、缺内嵌 Python 绿色运行时（见 ADR-004/005） |
-| **C++20 `asm_kernel.pyd`** | 已编出 `.pyd`，`ShmWriter` 仅单测调用；OCCT/Eigen/Ondsel/Coal/Chrono 均未编入 | `[Slice 1 接线]` | 按 ADR-001 收敛职责：Slice 1 先将 `ShmWriter` 接入生产路径，后续按需编入头文件 `Eigen` 与 `Ondsel` 扩展 |
+| **桌面外壳 & IPC** | Tauri v2 + WebGL2 + 32-bit ID-Buffer + Windows SHM (Seqlock) + 本地鉴权 HTTP 控制通道 | `[部分落地]` | 缺原生文件框、缺 3D 自由拖拽磁吸、缺 `InstancedMesh` 拾取、缺内嵌 Python 绿色运行时（Slice 3，见 ADR-004/005） |
+| **C++20 `asm_kernel.pyd`** | 已编出 `.pyd`，**生产 `SharedMemoryChannel` 已真实委托 C++ `ShmWriter`**；OCCT/Eigen/Ondsel/Coal/Chrono 均未编入 | `[部分落地 / SHM 已接通]` | 按 ADR-001 收敛职责：`ShmWriter` 已上线生产路径；后续按 Slice 2 压测按需编入头文件 `Eigen` 与 `Ondsel` 扩展 |
 | **L0 事务与修饰栈** | STM 原子回滚 + 非破坏性修饰栈 + STEP 热重载 + 无 TNP 演化 | `[已落地 / 缺子装配]` | 缺嵌套子装配树（Slice 2）、重启丢 Undo 栈（Slice 3） |
-| **L1 B-Rep / Port / 算子** | Python `OCP`（原生 OCCT 7.9）5 算子 + `Decimal` Port + $\mathbf{K}_{6\times 6}$ + 规则分类 | `[部分落地]` | Slice 1 修 `StockBridgeOp` 负向偏移与单面多孔组；Slice 2 接 `XCAF` 装配树与更多特征；ML 模型延后（ADR-004） |
+| **L1 B-Rep / Port / 算子** | Python `OCP`（原生 OCCT 7.9）5 算子（含 `StockBridgeOp` 双向修补）+ `Decimal` Port + $\mathbf{K}_{6\times 6}$ + 单面多孔组提取 + 规则分类 | `[部分落地]` | Slice 2 接 `XCAF` 装配树与沉头/倒角/螺纹特征提取 + 视口手动提 Port；ML 模型延后（ADR-004） |
 | **L2 机构运动学** | `scipy` QR/SVD 秩揭示降阶 + SE(3) 求解器（丝杠/同步带耦合、居中、硬限位） | `[原型落地]` | 待用真实多零件 STEP 压测（Slice 2）；按压测决定编入 `Eigen` / `OndselSolver`（ADR-001） |
-| **L3 干涉与可装性** | `python-fcl` BVH 3 子步扫掠 + OCCT 窄相精确 `mm³` + 轴向走廊 + 螺纹/压配白名单 | `[Slice 1 修真值]` | Slice 1 解除外部 STEP 螺钉白名单硬编码、自动推导公差过盈；后续评估凸分解 CCD |
-| **L4-A 整机动力学** | 单平移体粘弹性 `ChLinkBushing` 平衡 + 电机 $\tau-\omega$ 包络校核 | `[Slice 1 止血 → Slice 4 升级]` | Slice 1 禁止旋转副静默误算并恢复 `Fraction` 精度；Slice 4 接入 `pychrono` 多体与非光滑接触（ADR-003） |
-| **L4-B 紧配合接触** | 自定义圆柱轴孔 `Warp` GPU/CPU 核函数 + 蒙特卡洛 + 鉴权 LAN 卸载 | `[Slice 1 止血 → Slice 4 升级]` | Slice 1 修 Port 坐标系偏差投影、MC/LAN 透传 ROI SDF、提升 ROI 精度；Windows 统一走 `Warp/Newton`，Drake 延后至 Linux/LAN（ADR-002） |
-| **标准交付 & 验真账单** | STEP AP242 + 实例化 OpenUSD + JSON 验真账单 | `[Slice 1 修真值]` | Slice 1 封堵未检误报 `PASS` 漏洞、纳入 `l3_corridor`、补 `glTF/.glb` 导出；Slice 2 补 `XCAF` 树导出 |
+| **L3 干涉与可装性** | `python-fcl` BVH 3 子步扫掠 + OCCT 窄相精确 `mm³` + 轴向走廊 + **外部 STEP 螺钉螺纹白名单 + Port 公差压配自动推导** | `[已落地 / 真值已收紧]` | 后续按真实 STEP 压测评估凸分解 CCD |
+| **L4-A 整机动力学** | 单平移体粘弹性 `ChLinkBushing` 平衡（**拒绝旋转副静默误算**）+ **精确 `Fraction`** 电机 $\tau-\omega$ 包络校核 | `[真值已止血 → Slice 4 升级]` | Slice 4 接入 `pychrono` 实现多刚体惯性耦合、旋转驱动与 `ChSystemNSC` 非光滑接触（ADR-003） |
+| **L4-B 紧配合接触** | 自定义圆柱轴孔 `Warp` GPU/CPU 核函数 + **Port 世界坐标系偏差投影** + **MC/LAN 全链路 ROI SDF 透传** | `[真值已止血 → Slice 4 升级]` | Slice 4 提升 ROI SDF 分辨率与精确三角面距离并评估 `NVIDIA Newton`；Drake 延后至 Linux/LAN（ADR-002） |
+| **标准交付 & 验真账单** | STEP AP242 + 实例化 OpenUSD + **实例化 Binary glTF 2.0 (`.glb`)** + **严格 `passed/incomplete/failed` 验真账单（含 `l3_corridor`）** | `[已落地 / 缺 XCAF 树]` | Slice 2 补 `XCAF` 多零件装配树 STEP 读写 |
 
 ---
 
@@ -194,14 +194,14 @@ flowchart TD
 
 > 每个切片必须遵循：**先写门禁红灯 → 代码实现打绿 → 同步更新 §0 状态矩阵 → 独立小步 Commit**（严禁跨切片大爆炸提交）。
 
-0. **Slice 0 — 防跑偏契约底座（当前已完成）**
+0. **Slice 0 — 防跑偏契约底座（已完成）**
    - 落地 `AGENTS.md`（跨会话红线）、`docs/DECISIONS.md`（ADR-001~005）、修订 `docs/ARCHITECTURE.md` 真实状态矩阵，并建立 `tests/test_architecture_gates.py` 自动化真值与诚实度门禁。
-1. **Slice 1 — 工程真值止血与热路径诚实接线**
+1. **Slice 1 — 工程真值止血与热路径诚实接线（已完成）**
    - 封堵 `verification_bill.py` 未检误报 `PASS` 漏洞并纳入 `l3_corridor`；
    - 修复 `dynamics_engine.py` 旋转副静默误算，恢复 `motor_envelope.py` 精确 `Fraction` 换算；
    - 修复 `workspace.py` L4-A→L4-B 按目标 Port 世界旋转矩阵投影偏差，打通 MC 与 LAN 远程卸载 ROI SDF 透传；
-   - 解除 `narrowphase_occt.py` 外部 STEP 螺钉白名单硬编码，修复 `StockBridgeOp` 负向偏移与 `occt_backend.py` 单面多孔组提取；
-   - 生产 `SharedMemoryChannel` 真正接入已编出的 C++ `asm_kernel.ShmWriter`，修正 `scripts/check_env.py` 误报，补齐 `glTF/.glb` 导出；将 Slice 1 全部红线门禁打绿。
+   - 解除 `narrowphase_occt.py` 外部 STEP 螺钉白名单硬编码并自动推导 Port 公差压配，修复 `StockBridgeOp` 负向偏移与 `occt_backend.py` 单面多孔组提取；
+   - 生产 `SharedMemoryChannel` 真正接入已编出的 C++ `asm_kernel.ShmWriter`，修正 `scripts/check_env.py` 误报，补齐实例化 `glTF 2.0 (.glb)` 导出；全部 16 条架构门禁与全仓测试打绿。
 2. **Slice 2 — 真实多零件工业 STEP（`XCAF`）与特征完备性**
    - 接入 OCCT `STEPCAFControl_Reader/Writer` 与 `SceneGraph` 嵌套子装配树（保留名称/颜色/实例复用）；
    - 补齐沉头/倒角/螺纹等更多 Port 自动提取 + 视口手动选面提 Port；

@@ -28,8 +28,9 @@ from .contact_insertion import (
     run_monte_carlo_yield,
     run_tight_fit_insertion,
 )
+from .roi_sdf import LocalPortRoiSdf
 
-MAX_OFFLOAD_BODY_BYTES = 1 * 1024 * 1024  # 1 MB
+MAX_OFFLOAD_BODY_BYTES = 4 * 1024 * 1024  # 4 MB (supports compressed 3D ROI SDF grids)
 
 
 def validate_remote_url(base_url: str) -> str:
@@ -174,9 +175,15 @@ def create_offload_worker_server(
                     )
                     return
                 try:
+                    roi_payload = req.get("roi_sdf")
+                    roi_sdf = (
+                        LocalPortRoiSdf.from_transport_dict(roi_payload)
+                        if isinstance(roi_payload, dict)
+                        else None
+                    )
                     if self.path == "/compute/l4b/insert":
                         cfg = TightFitInsertionConfig.from_dict(req.get("config"))
-                        res = run_tight_fit_insertion(cfg)
+                        res = run_tight_fit_insertion(cfg, roi_sdf=roi_sdf)
                         res["worker_hostname"] = hostname
                         self._send_json(HTTPStatus.OK, {"ok": True, "result": res})
                         return
@@ -191,6 +198,7 @@ def create_offload_worker_server(
                             sigma_tilt_mrad=float(req.get("sigma_tilt_mrad", 1.5)),
                             sigma_mu=float(req.get("sigma_mu", 0.03)),
                             seed=int(req.get("seed", 42)),
+                            roi_sdf=roi_sdf,
                         )
                         res["worker_hostname"] = hostname
                         self._send_json(HTTPStatus.OK, {"ok": True, "result": res})

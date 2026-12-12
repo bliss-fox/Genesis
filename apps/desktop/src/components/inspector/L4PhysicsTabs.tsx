@@ -30,6 +30,8 @@ interface L4PhysicsTabsProps {
   }) => void;
   onRunL4BMonteCarlo: (params: {
     config: Record<string, unknown>;
+    definition_id?: string | null;
+    port_uuid?: string | null;
     num_trials: number;
     sigma_offset_mm: number;
     sigma_tilt_mrad: number;
@@ -308,6 +310,8 @@ export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
             disabled={busy}
             onClick={() =>
               onRunL4BMonteCarlo({
+                definition_id: selectedDef?.definition_id ?? null,
+                port_uuid: selectedPort?.port_uuid ?? null,
                 num_trials: mcTrials,
                 sigma_offset_mm: 0.22,
                 sigma_tilt_mrad: 1.4,

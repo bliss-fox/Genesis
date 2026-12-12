@@ -145,6 +145,7 @@ class DynamicsFrame:
 class L4ADynamicsResult:
     backend: str
     drive_joint_id: str
+    drive_joint_type: str
     moving_body_id: str
     total_duration_s: float
     moving_structure_mass_kg: float
@@ -167,6 +168,7 @@ class L4ADynamicsResult:
         return {
             "backend": self.backend,
             "drive_joint_id": self.drive_joint_id,
+            "drive_joint_type": self.drive_joint_type,
             "moving_body_id": self.moving_body_id,
             "total_duration_s": round(self.total_duration_s, 4),
             "moving_structure_mass_kg": round(self.moving_structure_mass_kg, 4),
@@ -258,12 +260,20 @@ def run_l4a_dynamics(
     drive_joint = None
     if cfg.drive_joint_id:
         drive_joint = doc.kinematic_joints.get(cfg.drive_joint_id)
+        if drive_joint is None:
+            raise ValueError(f"Requested L4-A drive_joint_id {cfg.drive_joint_id!r} not found")
     if drive_joint is None:
         drive_joint = next((j for j in joints if j.is_driven and j.enabled), None)
     if drive_joint is None:
         drive_joint = next((j for j in joints if j.enabled and j.joint_type == "prismatic"), None)
     if drive_joint is None:
         raise ValueError("L4-A dynamics requires an active prismatic drive joint (load M2 Gantry Demo first)")
+    if drive_joint.joint_type != "prismatic":
+        raise ValueError(
+            f"L4-A linear bushing dynamics refuses to run prismatic screw-lead equations on "
+            f"{drive_joint.joint_type!r} drive joint {drive_joint.joint_id!r}; "
+            f"select an enabled prismatic drive joint (revolute multibody drive lands in Slice 4 pychrono)."
+        )
 
     moving_body_id = drive_joint.child_instance_id
     moving_inst = doc.instances[moving_body_id]
@@ -602,6 +612,7 @@ def run_l4a_dynamics(
     return L4ADynamicsResult(
         backend="l4a_bushing_multibody_occt79",
         drive_joint_id=drive_joint.joint_id,
+        drive_joint_type=drive_joint.joint_type,
         moving_body_id=moving_body_id,
         total_duration_s=total_duration_s,
         moving_structure_mass_kg=struct_mass_kg,

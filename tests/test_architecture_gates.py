@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import threading
@@ -20,10 +21,12 @@ import pytest
 from assembly_engine.domain.kinematics import InterferenceWhitelistEntry
 from assembly_engine.domain.math3d import Transform3D, transform_point
 from assembly_engine.domain.modifiers import HolePatternOp, StockBridgeOp
+from assembly_engine.domain.scene_graph import AssemblyMate
 from assembly_engine.export.verification_bill import build_verification_bill
 from assembly_engine.ipc.shm_stream import SharedMemoryChannel
 from assembly_engine.kernel.occt_backend import BRepKernel
 from assembly_engine.l0.workspace import AssemblyWorkspace
+from assembly_engine.l4a.motor_envelope import evaluate_motor_envelope, get_motor_preset
 from assembly_engine.l4b.remote_offload import create_offload_worker_server
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -375,3 +378,133 @@ def test_gate_check_env_native_build_ready_requires_runnable_cmake() -> None:
         assert report["summary"]["native_cpp_asm_kernel_build_ready"] is False, (
             "check_env.py falsely reported native_cpp_asm_kernel_build_ready=True while cmake is not installed/in PATH"
         )
+
+
+def test_gate_external_step_screw_head_crash_still_rejected(tmp_path: Path) -> None:
+    """Negative safety gate: External STEP screw sunk too deep (head collision) MUST STILL FAIL L3!"""
+    ws = AssemblyWorkspace()
+    try:
+        ws.load_m2_gantry_demo(include_obstacle=False)
+        screw_inst = next(
+            inst for inst in ws.document.instances.values() if inst.owner_modifier_id is not None
+        )
+        screw_def = ws.document.definitions[screw_inst.definition_id]
+        step_out = tmp_path / "external_m6_screw_crash.step"
+        ws.kernel.export_step_ap242(
+            [(ws._evaluated_shapes[screw_def.definition_id], Transform3D())],
+            step_out,
+        )
+        screw_def.source.kind = "step_file"
+        screw_def.source.path = str(step_out)
+        screw_def.source.generator_params = {}
+
+        # Sink the external STEP screw 5mm into the saddle so its socket head crashes into the host
+        tx, ty, tz = screw_inst.transform.translation_mm
+        screw_inst.transform = Transform3D((tx, ty, tz - 5.0), screw_inst.transform.quaternion_xyzw)
+        ws.add_interference_whitelist(
+            InterferenceWhitelistEntry.create(
+                instance_a_id=screw_inst.instance_id,
+                instance_b_id="inst-gantry-bridge",
+                kind="nominal_thread",
+                thread_spec="M6",
+            )
+        )
+        rep = ws.verify_l3_static()["static_report"]
+        assert rep["passed"] is False
+        assert rep["interference_count"] == 1
+        bad = next(p for p in rep["pairs"] if p["status"] == "interference")
+        assert screw_inst.instance_id in (bad["instance_a_id"], bad["instance_b_id"])
+        assert bad["outside_whitelist_volume_mm3"] > 50.0
+    finally:
+        ws.close()
+
+
+def test_gate_press_fit_auto_derived_from_port_tolerance() -> None:
+    """L3 Engineering Completeness: Mated Ports declaring H7/p6 fit grade auto-derive press-fit budget."""
+    ws = AssemblyWorkspace()
+    try:
+        ws.load_m2_gantry_demo(include_obstacle=False)
+        ws.toggle_instance_visibility("inst-obstacle", True)
+        # Create small intentional 98 mm^3 overlap between base and obstacle
+        ws.move_instance("inst-obstacle", Transform3D((148.0, 32.0, 13.75), (0.0, 0.0, 0.0, 1.0)))
+
+        before = ws.verify_l3_static()["static_report"]
+        assert before["passed"] is False
+
+        # Tag mated ports with ISO H7/p6 press-fit tolerance (NO manual InterferenceWhitelistEntry!)
+        base_port = ws.document.definitions["def-gantry-base"].ports[0]
+        obs_port = ws.document.definitions["def-obstacle"].ports[0]
+        base_port.size["fit_grade"] = "H7/p6"
+        base_port.size["diameter"] = 30.0
+        base_port.size["length"] = 40.0
+        ws.document.mates["mate-press-test"] = AssemblyMate(
+            mate_id="mate-press-test",
+            parent_instance_id="inst-gantry-base",
+            parent_port_uuid=base_port.port_uuid,
+            child_instance_id="inst-obstacle",
+            child_port_uuid=obs_port.port_uuid,
+            mate_kind="coaxial",
+        )
+        after = ws.verify_l3_static()["static_report"]
+        assert after["passed"] is True
+        assert any(
+            p["status"] == "whitelisted_press_fit" and "Auto-certified" in p["whitelist_reason"]
+            for p in after["pairs"]
+        )
+    finally:
+        ws.close()
+
+
+def test_gate_gltf_glb_export_standard_compliant_and_instanced(tmp_path: Path) -> None:
+    """Standard Deliverable Gate: Binary glTF 2.0 (.glb) export preserves instancing & valid GLB framing."""
+    ws = AssemblyWorkspace()
+    try:
+        ws.load_m2_gantry_demo(include_obstacle=False)
+        out_glb = tmp_path / "gantry.glb"
+        res = ws.export_gltf(out_glb)
+        assert out_glb.exists()
+        assert res["format"] == "glTF-2.0-GLB"
+        assert res["exported_instances"] >= 8
+        assert res["exported_prototypes"] < res["exported_instances"]  # Repeated M6 screws reuse 1 mesh prototype!
+
+        raw = out_glb.read_bytes()
+        magic, version, total_len = struct.unpack_from("<4sII", raw, 0)
+        assert magic == b"glTF"
+        assert version == 2
+        assert total_len == len(raw)
+
+        json_len, json_type = struct.unpack_from("<II", raw, 12)
+        assert json_type == 0x4E4F534A
+        gltf_json = json.loads(raw[20 : 20 + json_len].decode("utf-8"))
+        assert gltf_json["asset"]["version"] == "2.0"
+        assert len(gltf_json["meshes"]) == res["exported_prototypes"]
+        assert len(gltf_json["nodes"]) == 1 + res["exported_instances"]
+        # Root node converts Z-up mm -> glTF Y-up meters
+        assert gltf_json["nodes"][0]["scale"] == [0.001, 0.001, 0.001]
+
+        bin_hdr_off = 20 + json_len
+        bin_len, bin_type = struct.unpack_from("<II", raw, bin_hdr_off)
+        assert bin_type == 0x004E4942
+        assert bin_len == gltf_json["buffers"][0]["byteLength"]
+        assert bin_hdr_off + 8 + bin_len == len(raw)
+    finally:
+        ws.close()
+
+
+def test_gate_motor_envelope_exact_fraction_boundary_precision() -> None:
+    """P2 Precision Gate: Motor τ-ω envelope uses exact Fraction boundary arithmetic (zero float drift)."""
+    motor = get_motor_preset("servo_100w_compact")  # cont = 0.32 Nm, peak = 0.96 Nm, allowed_overload = 1.0 s
+    # Exact contiguous overload of 1.0 s (t in [0.1, 1.1]) must PASS boundary equality, NOT fail due to 1.0000000000000002!
+    times_exact = [0.0, 0.1, 0.1, 1.1, 1.1, 5.0]
+    speeds_exact = [1000.0] * len(times_exact)
+    torques_exact = [0.10, 0.10, 0.50, 0.50, 0.10, 0.10]
+    rep_ok = evaluate_motor_envelope(motor, times_exact, speeds_exact, torques_exact)
+    assert rep_ok.longest_overload_s == 1.0
+    assert rep_ok.passed is True
+
+    # Exceeding allowed 1.0 s by even 1 ms (1.001 s) MUST deterministically FAIL!
+    times_over = [0.0, 0.1, 0.1, 1.101, 1.101, 5.0]
+    rep_fail = evaluate_motor_envelope(motor, times_over, speeds_exact, torques_exact)
+    assert rep_fail.longest_overload_s > 1.0
+    assert rep_fail.passed is False
+    assert rep_fail.status == "fail"

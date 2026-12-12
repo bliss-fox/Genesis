@@ -24,6 +24,11 @@ import numpy as np
 from ..domain.scene_graph import PartInstance
 from ..kernel.occt_backend import VisualPickingMesh
 
+try:
+    import asm_kernel as _native_cpp_kernel  # type: ignore[import-not-found]
+except Exception:
+    _native_cpp_kernel = None
+
 ASMK_MAGIC = b"ASMK"
 ASMK_VERSION = 1
 PACKET_KIND_MESH = 1
@@ -244,7 +249,11 @@ def decode_pose_stream(buf: bytes | memoryview) -> tuple[int, dict[str, dict[str
 
 
 class SharedMemoryChannel:
-    """Named Windows Shared Memory (mmap) publisher with Seqlock framing & generation-safe growth."""
+    """Named Windows Shared Memory publisher with Seqlock framing & generation-safe growth.
+
+    Automatically delegates to compiled C++20 `asm_kernel.ShmWriter` when available (ADR-001),
+    falling back transparently to Python `mmap` when the native module is absent.
+    """
 
     def __init__(
         self,
@@ -253,6 +262,7 @@ class SharedMemoryChannel:
         pose_tag: str = "Local\\AsmEnginePoseSHM_v1",
         mesh_capacity_bytes: int = 32 * 1024 * 1024,
         pose_capacity_bytes: int = 256 * 1024,
+        prefer_native_cpp: bool = True,
     ) -> None:
         self._mesh_tag_base = mesh_tag
         self._pose_tag_base = pose_tag
@@ -264,17 +274,44 @@ class SharedMemoryChannel:
         self.pose_capacity = pose_capacity_bytes
         self._mesh_mmap: mmap.mmap | None = None
         self._pose_mmap: mmap.mmap | None = None
+        self._cpp_mesh_writer: Any | None = None
+        self._cpp_pose_writer: Any | None = None
+        self.writer_backend = "python_mmap"
         self._last_mesh_bytes: bytes = b""
         self._last_pose_bytes: bytes = b""
         self.mesh_revision = 0
         self.pose_revision = 0
         self._mesh_seq = 0
         self._pose_seq = 0
+        self._prefer_native_cpp = prefer_native_cpp
         self._open()
 
     def _open(self) -> None:
+        if (
+            self._prefer_native_cpp
+            and _native_cpp_kernel is not None
+            and hasattr(_native_cpp_kernel, "ShmWriter")
+        ):
+            self._cpp_mesh_writer = _native_cpp_kernel.ShmWriter(self.mesh_tag, int(self.mesh_capacity))
+            self._cpp_pose_writer = _native_cpp_kernel.ShmWriter(self.pose_tag, int(self.pose_capacity))
+            self.mesh_tag = str(self._cpp_mesh_writer.tag_name)
+            self.pose_tag = str(self._cpp_pose_writer.tag_name)
+            self.mesh_capacity = int(self._cpp_mesh_writer.capacity_bytes)
+            self.pose_capacity = int(self._cpp_pose_writer.capacity_bytes)
+            self.writer_backend = "asm_kernel_cpp"
+            return
         self._mesh_mmap = mmap.mmap(-1, self.mesh_capacity, tagname=self.mesh_tag)
         self._pose_mmap = mmap.mmap(-1, self.pose_capacity, tagname=self.pose_tag)
+        self.writer_backend = "python_mmap"
+
+    @staticmethod
+    def _parse_generation(tag: str, base_tag: str, fallback_gen: int) -> int:
+        prefix = f"{base_tag}_g"
+        if tag.startswith(prefix):
+            suffix = tag[len(prefix) :]
+            if suffix.isdigit():
+                return int(suffix)
+        return fallback_gen
 
     @staticmethod
     def _write_seqlock(mm: mmap.mmap, payload: bytes, commit_seq_even: int) -> None:
@@ -294,6 +331,40 @@ class SharedMemoryChannel:
         mm.write(SEQ_STRUCT.pack(commit_seq_even & 0xFFFFFFFF))
 
     def publish_meshes(self, meshes: dict[str, VisualPickingMesh], *, revision: int) -> bytes:
+        if self._cpp_mesh_writer is not None and _native_cpp_kernel is not None:
+            # Estimate size upfront against hard safety ceiling
+            est_bytes = HEADER_STRUCT.size + sum(
+                MESH_ENTRY_STRUCT.size
+                + len(k.encode("utf-8"))
+                + 4
+                + (int(m.positions.shape[0]) * 28)
+                + (int(m.indices.shape[0]) * 4)
+                + (int(m.edge_positions.shape[0]) * 16)
+                for k, m in meshes.items()
+            )
+            if est_bytes > MAX_ASMK_PACKET_BYTES:
+                raise ValueError(f"Mesh bundle size {est_bytes} exceeds safety ceiling {MAX_ASMK_PACKET_BYTES}")
+            cpp_meshes: dict[str, Any] = {}
+            for def_id, mesh in meshes.items():
+                pm = _native_cpp_kernel.PickingMeshData()
+                pm.positions = np.ascontiguousarray(mesh.positions, dtype=np.float32).reshape(-1).tolist()
+                pm.normals = np.ascontiguousarray(mesh.normals, dtype=np.float32).reshape(-1).tolist()
+                pm.face_ids = np.ascontiguousarray(mesh.face_ids, dtype=np.uint32).reshape(-1).tolist()
+                pm.indices = np.ascontiguousarray(mesh.indices, dtype=np.uint32).reshape(-1).tolist()
+                pm.edge_positions = np.ascontiguousarray(mesh.edge_positions, dtype=np.float32).reshape(-1).tolist()
+                pm.edge_ids = np.ascontiguousarray(mesh.edge_ids, dtype=np.uint32).reshape(-1).tolist()
+                cpp_meshes[def_id] = pm
+            payload = bytes(self._cpp_mesh_writer.publish_meshes(cpp_meshes, int(revision)))
+            self.mesh_tag = str(self._cpp_mesh_writer.tag_name)
+            self.mesh_capacity = int(self._cpp_mesh_writer.capacity_bytes)
+            self._mesh_generation = self._parse_generation(
+                self.mesh_tag, self._mesh_tag_base, self._mesh_generation
+            )
+            self._mesh_seq += 2
+            self._last_mesh_bytes = payload
+            self.mesh_revision = revision
+            return payload
+
         payload = encode_mesh_bundle(meshes, revision=revision)
         if len(payload) > MAX_ASMK_PACKET_BYTES:
             raise ValueError(f"Mesh bundle size {len(payload)} exceeds safety ceiling {MAX_ASMK_PACKET_BYTES}")
@@ -328,6 +399,36 @@ class SharedMemoryChannel:
         revision: int,
         pose_overrides: dict[str, Any] | None = None,
     ) -> bytes:
+        if self._cpp_pose_writer is not None and _native_cpp_kernel is not None:
+            overrides = pose_overrides or {}
+            cpp_poses: list[Any] = []
+            for inst_id, inst in instances.items():
+                rec = _native_cpp_kernel.InstancePoseRecord()
+                rec.instance_id = inst_id
+                rec.flags = (
+                    (1 if inst.visible else 0)
+                    | (2 if inst.fixed else 0)
+                    | (4 if inst.instancing_group_id else 0)
+                )
+                tf = overrides.get(inst_id, inst.transform)
+                tx, ty, tz = tf.translation_mm
+                qx, qy, qz, qw = tf.quaternion_xyzw
+                rec.translation_mm = [float(tx), float(ty), float(tz)]
+                rec.quaternion_xyzw = [float(qx), float(qy), float(qz), float(qw)]
+                cpp_poses.append(rec)
+            payload = bytes(self._cpp_pose_writer.publish_poses(cpp_poses, int(revision)))
+            if len(payload) > MAX_ASMK_PACKET_BYTES:
+                raise ValueError(f"Pose packet size {len(payload)} exceeds safety ceiling {MAX_ASMK_PACKET_BYTES}")
+            self.pose_tag = str(self._cpp_pose_writer.tag_name)
+            self.pose_capacity = int(self._cpp_pose_writer.capacity_bytes)
+            self._pose_generation = self._parse_generation(
+                self.pose_tag, self._pose_tag_base, self._pose_generation
+            )
+            self._pose_seq += 2
+            self._last_pose_bytes = payload
+            self.pose_revision = revision
+            return payload
+
         payload = encode_pose_stream(instances, revision=revision, pose_overrides=pose_overrides)
         if len(payload) > MAX_ASMK_PACKET_BYTES:
             raise ValueError(f"Pose packet size {len(payload)} exceeds safety ceiling {MAX_ASMK_PACKET_BYTES}")
@@ -361,6 +462,7 @@ class SharedMemoryChannel:
 
     def metadata(self) -> dict[str, Any]:
         return {
+            "writer_backend": self.writer_backend,
             "mesh_tag": self.mesh_tag,
             "pose_tag": self.pose_tag,
             "mesh_generation": self._mesh_generation,
@@ -374,6 +476,10 @@ class SharedMemoryChannel:
         }
 
     def close(self) -> None:
+        if self._cpp_mesh_writer is not None:
+            self._cpp_mesh_writer = None
+        if self._cpp_pose_writer is not None:
+            self._cpp_pose_writer = None
         if self._mesh_mmap is not None:
             self._mesh_mmap.close()
             self._mesh_mmap = None

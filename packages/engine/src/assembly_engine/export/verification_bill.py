@@ -27,6 +27,7 @@ def build_verification_bill(
     l2_solve: dict[str, Any] | None = None,
     l3_static: dict[str, Any] | None = None,
     l3_swept: dict[str, Any] | None = None,
+    l3_corridor: dict[str, Any] | None = None,
     l4a_dynamics: dict[str, Any] | None = None,
     l4b_insertion: dict[str, Any] | None = None,
     l4b_monte_carlo: dict[str, Any] | None = None,
@@ -42,6 +43,9 @@ def build_verification_bill(
     l3_swept, stale = _fresh_only(l3_swept, doc.revision)
     if stale:
         stale_checks.append("l3_swept")
+    l3_corridor, stale = _fresh_only(l3_corridor, doc.revision)
+    if stale:
+        stale_checks.append("l3_corridor")
     l4a_dynamics, stale = _fresh_only(l4a_dynamics, doc.revision)
     if stale:
         stale_checks.append("l4a_dynamics")
@@ -64,7 +68,7 @@ def build_verification_bill(
         if m.status.value == "failed"
     ]
 
-    checks = {
+    checks: dict[str, bool | None] = {
         "l1_zero_tnp_ports_healthy": len(broken_ports) == 0 and len(failed_modifiers) == 0,
         "l2_kinematics_consistent": (
             bool(l2_solve.get("converged")) if l2_solve is not None else None
@@ -74,6 +78,9 @@ def build_verification_bill(
         ),
         "l3_swept_envelope_clear": (
             bool(l3_swept.get("passed")) if l3_swept is not None else None
+        ),
+        "l3_corridor_insertable": (
+            bool(l3_corridor.get("insertable")) if l3_corridor is not None else None
         ),
         "l4a_motor_envelope_pass": (
             bool(l4a_dynamics.get("motor_envelope", {}).get("passed"))
@@ -85,11 +92,36 @@ def build_verification_bill(
         ),
     }
 
-    evaluated_bools = [v for v in checks.values() if v is not None]
-    overall_passed = (all(evaluated_bools) if evaluated_bools else True) and len(stale_checks) == 0
+    # Truth boundary (AGENTS.md §2.1): unexecuted required checks NEVER count as PASS!
+    has_mechanism = len(doc.kinematic_joints) > 0
+    required_check_keys: list[str] = [
+        "l1_zero_tnp_ports_healthy",
+        "l3_static_interference_clear",
+        "l4b_tight_fit_no_jamming",
+    ]
+    if has_mechanism:
+        required_check_keys.extend(
+            [
+                "l2_kinematics_consistent",
+                "l3_swept_envelope_clear",
+                "l4a_motor_envelope_pass",
+            ]
+        )
+
+    unverified_checks = [k for k, v in checks.items() if v is None]
+    missing_required_checks = [k for k in required_check_keys if checks[k] is None]
+    failed_checks = [k for k, v in checks.items() if v is False]
+
+    if failed_checks or stale_checks:
+        overall_status = "failed"
+    elif missing_required_checks:
+        overall_status = "incomplete"
+    else:
+        overall_status = "passed"
+    overall_passed = overall_status == "passed"
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at_unix": round(time.time(), 3),
         "document": {
             "document_id": doc.document_id,
@@ -102,8 +134,13 @@ def build_verification_bill(
             "coupling_count": len(doc.couplings),
         },
         "summary": {
+            "overall_status": overall_status,
             "overall_passed": overall_passed,
             "checks": checks,
+            "required_checks": required_check_keys,
+            "unverified_checks": unverified_checks,
+            "missing_required_checks": missing_required_checks,
+            "failed_checks": failed_checks,
             "stale_checks": stale_checks,
             "broken_ports": broken_ports,
             "failed_modifiers": failed_modifiers,
@@ -124,6 +161,7 @@ def build_verification_bill(
         "l2_kinematics": l2_solve,
         "l3_static": l3_static,
         "l3_swept": l3_swept,
+        "l3_corridor": l3_corridor,
         "l4a_dynamics": (
             {k: v for k, v in l4a_dynamics.items() if k != "frames"}
             if l4a_dynamics is not None
@@ -146,6 +184,7 @@ def export_verification_bill(
     return {
         "output_path": str(out),
         "format": "VerificationBillJSON",
+        "overall_status": bill["summary"]["overall_status"],
         "overall_passed": bill["summary"]["overall_passed"],
         "file_size_bytes": out.stat().st_size,
     }

@@ -10,8 +10,21 @@ Upgraded from `equipment_motor_curve.py` & `equipment_motor_duty.py`:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
+from fractions import Fraction
 import math
 from typing import Any
+
+
+def _to_fraction(value: float | int | Decimal | Fraction) -> Fraction:
+    """Convert decimal/float engineering values to exact `Fraction` via decimal string representation."""
+    if isinstance(value, Fraction):
+        return value
+    if isinstance(value, int):
+        return Fraction(value, 1)
+    if isinstance(value, Decimal):
+        return Fraction(value)
+    return Fraction(str(float(value)))
 
 
 @dataclass(frozen=True)
@@ -53,20 +66,32 @@ class MotorCurveSpec:
     def max_speed_rpm(self) -> float:
         return self.nodes[-1].speed_rpm
 
-    def limits_at_speed(self, abs_speed_rpm: float) -> tuple[float, float, bool]:
-        """Return `(continuous_nm, peak_nm, within_speed_range)` via piecewise-linear interpolation."""
-        s = abs(float(abs_speed_rpm))
-        if s > self.max_speed_rpm + 1e-9:
-            return 0.0, 0.0, False
+    def limits_at_speed_exact(
+        self, abs_speed_rpm: float | Fraction
+    ) -> tuple[Fraction, Fraction, bool]:
+        """Exact rational piecewise-linear interpolation `(continuous_nm, peak_nm, within_speed_range)`."""
+        s = abs(_to_fraction(abs_speed_rpm))
+        max_s = _to_fraction(self.max_speed_rpm)
+        if s > max_s:
+            return Fraction(0), Fraction(0), False
         for left, right in zip(self.nodes, self.nodes[1:]):
-            if left.speed_rpm <= s <= right.speed_rpm + 1e-9:
-                span = max(right.speed_rpm - left.speed_rpm, 1e-12)
-                alpha = max(0.0, min(1.0, (s - left.speed_rpm) / span))
-                c = left.continuous_torque_nm + alpha * (right.continuous_torque_nm - left.continuous_torque_nm)
-                p = left.peak_torque_nm + alpha * (right.peak_torque_nm - left.peak_torque_nm)
-                return c, p, True
+            ls = _to_fraction(left.speed_rpm)
+            rs = _to_fraction(right.speed_rpm)
+            if ls <= s <= rs:
+                span = rs - ls
+                alpha = (s - ls) / span if span > 0 else Fraction(0)
+                lc = _to_fraction(left.continuous_torque_nm)
+                rc = _to_fraction(right.continuous_torque_nm)
+                lp = _to_fraction(left.peak_torque_nm)
+                rp = _to_fraction(right.peak_torque_nm)
+                return lc + alpha * (rc - lc), lp + alpha * (rp - lp), True
         last = self.nodes[-1]
-        return last.continuous_torque_nm, last.peak_torque_nm, True
+        return _to_fraction(last.continuous_torque_nm), _to_fraction(last.peak_torque_nm), True
+
+    def limits_at_speed(self, abs_speed_rpm: float) -> tuple[float, float, bool]:
+        """Return `(continuous_nm, peak_nm, within_speed_range)` via exact piecewise-linear interpolation."""
+        c_f, p_f, ok = self.limits_at_speed_exact(abs_speed_rpm)
+        return float(c_f), float(p_f), ok
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -193,22 +218,25 @@ class MotorEnvelopeReport:
         }
 
 
-def _above_interval(t0: float, t1: float, m0: float, m1: float) -> tuple[float, float] | None:
-    """Exact linear-crossing interval where margin > 0 (purified from equipment_motor_curve.py)."""
-    if m0 <= 0.0 and m1 <= 0.0:
+def _above_interval(
+    t0: Fraction, t1: Fraction, m0: Fraction, m1: Fraction
+) -> tuple[Fraction, Fraction] | None:
+    """Exact rational linear-crossing interval where margin > 0 (purified from equipment_motor_curve.py)."""
+    zero = Fraction(0)
+    if m0 <= zero and m1 <= zero:
         return None
-    if m0 > 0.0 and m1 > 0.0:
+    if m0 > zero and m1 > zero:
         return (t0, t1)
     crossing = t0 + (t1 - t0) * (-m0) / (m1 - m0)
-    return (t0, crossing) if m0 > 0.0 else (crossing, t1)
+    return (t0, crossing) if m0 > zero else (crossing, t1)
 
 
-def _merge_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    merged: list[tuple[float, float]] = []
+def _merge_intervals(intervals: list[tuple[Fraction, Fraction]]) -> list[tuple[Fraction, Fraction]]:
+    merged: list[tuple[Fraction, Fraction]] = []
     for a, b in sorted(intervals):
-        if b - a <= 1e-12:
+        if b <= a:
             continue
-        if merged and a <= merged[-1][1] + 1e-9:
+        if merged and a <= merged[-1][1]:
             merged[-1] = (merged[-1][0], max(b, merged[-1][1]))
         else:
             merged.append((a, b))
@@ -221,41 +249,49 @@ def evaluate_motor_envelope(
     speeds_rpm: list[float],
     torques_nm: list[float],
 ) -> MotorEnvelopeReport:
-    """Evaluate real L4-A dynamic time series `(t, ω(t), τ(t))` against motor τ-ω continuous & peak envelope."""
+    """Evaluate real L4-A dynamic time series `(t, ω(t), τ(t))` using exact `Fraction` boundary arithmetic."""
     n = len(times_s)
     if n < 2 or len(speeds_rpm) != n or len(torques_nm) != n:
         raise ValueError("Motor envelope evaluation requires matching time/speed/torque series of length >= 2")
 
+    t_fracs = [_to_fraction(t) for t in times_s]
+    w_fracs = [_to_fraction(w) for w in speeds_rpm]
+    tau_fracs = [_to_fraction(tau) for tau in torques_nm]
+    zero = Fraction(0)
+
     points: list[OperatingPointStatus] = []
-    margins_cont: list[float] = []
+    margins_cont: list[Fraction] = []
     peak_violations = 0
     speed_violations = 0
-    max_abs_torque = 0.0
-    max_abs_speed = 0.0
+    max_abs_torque_f = zero
+    max_abs_speed_f = zero
     max_power = 0.0
     max_regen = 0.0
 
-    for t, w_rpm, tau in zip(times_s, speeds_rpm, torques_nm):
-        abs_w = abs(w_rpm)
-        abs_t = abs(tau)
-        c_lim, p_lim, in_speed = motor.limits_at_speed(abs_w)
-        omega_rad_s = w_rpm * (2.0 * math.pi / 60.0)
-        power_w = tau * omega_rad_s
+    for t_f, w_f, tau_f, t, w_rpm, tau in zip(t_fracs, w_fracs, tau_fracs, times_s, speeds_rpm, torques_nm):
+        abs_w = abs(w_f)
+        abs_t = abs(tau_f)
+        c_lim_f, p_lim_f, in_speed = motor.limits_at_speed_exact(abs_w)
+        # Exact rational angular velocity factor: rpm * (1/30) * pi rad/s
+        omega_rad_s = float(w_f * Fraction(1, 30)) * math.pi
+        power_w = float(tau_f) * omega_rad_s
 
         if not in_speed:
             zone = "speed_exceeded"
             speed_violations += 1
-        elif abs_t > p_lim + 1e-9:
+        elif abs_t > p_lim_f:
             zone = "peak_exceeded"
             peak_violations += 1
-        elif abs_t > c_lim + 1e-9:
+        elif abs_t > c_lim_f:
             zone = "intermittent_peak"
         else:
             zone = "continuous"
 
-        margins_cont.append(abs_t - c_lim if in_speed else abs_t)
-        max_abs_torque = max(max_abs_torque, abs_t)
-        max_abs_speed = max(max_abs_speed, abs_w)
+        margins_cont.append(abs_t - c_lim_f if in_speed else abs_t)
+        if abs_t > max_abs_torque_f:
+            max_abs_torque_f = abs_t
+        if abs_w > max_abs_speed_f:
+            max_abs_speed_f = abs_w
         if power_w > max_power:
             max_power = power_w
         if power_w < 0.0 and (-power_w) > max_regen:
@@ -263,38 +299,51 @@ def evaluate_motor_envelope(
 
         points.append(
             OperatingPointStatus(
-                time_s=t,
-                speed_rpm=w_rpm,
-                torque_nm=tau,
-                continuous_limit_nm=c_lim,
-                peak_limit_nm=p_lim,
+                time_s=float(t),
+                speed_rpm=float(w_rpm),
+                torque_nm=float(tau),
+                continuous_limit_nm=float(c_lim_f),
+                peak_limit_nm=float(p_lim_f),
                 zone=zone,
                 power_w=power_w,
             )
         )
 
-    # Exact trapezoidal integration of RMS torque and RMS speed over full period T
-    total_t = max(times_s[-1] - times_s[0], 1e-9)
-    int_tau2 = 0.0
-    int_w2 = 0.0
-    raw_overloads: list[tuple[float, float]] = []
+    # Exact rational trapezoidal integration of RMS torque and RMS speed over full period T
+    total_t_f = t_fracs[-1] - t_fracs[0]
+    if total_t_f <= zero:
+        total_t_f = Fraction(1, 10**9)
+    int_tau2_f = zero
+    int_w2_f = zero
+    raw_overloads: list[tuple[Fraction, Fraction]] = []
+    half = Fraction(1, 2)
     for i in range(n - 1):
-        dt = times_s[i + 1] - times_s[i]
-        if dt <= 0.0:
+        dt_f = t_fracs[i + 1] - t_fracs[i]
+        if dt_f <= zero:
             continue
-        int_tau2 += 0.5 * (torques_nm[i] ** 2 + torques_nm[i + 1] ** 2) * dt
-        int_w2 += 0.5 * (speeds_rpm[i] ** 2 + speeds_rpm[i + 1] ** 2) * dt
-        iv = _above_interval(times_s[i], times_s[i + 1], margins_cont[i], margins_cont[i + 1])
+        int_tau2_f += half * (tau_fracs[i] * tau_fracs[i] + tau_fracs[i + 1] * tau_fracs[i + 1]) * dt_f
+        int_w2_f += half * (w_fracs[i] * w_fracs[i] + w_fracs[i + 1] * w_fracs[i + 1]) * dt_f
+        iv = _above_interval(t_fracs[i], t_fracs[i + 1], margins_cont[i], margins_cont[i + 1])
         if iv is not None:
             raw_overloads.append(iv)
 
-    rms_torque = math.sqrt(max(0.0, int_tau2 / total_t))
-    rms_speed = math.sqrt(max(0.0, int_w2 / total_t))
-    c_lim_rms, _, _ = motor.limits_at_speed(min(rms_speed, motor.max_speed_rpm))
+    rms_torque = math.sqrt(max(0.0, float(int_tau2_f / total_t_f)))
+    rms_speed = math.sqrt(max(0.0, float(int_w2_f / total_t_f)))
+    c_lim_rms_f, _, _ = motor.limits_at_speed_exact(min(_to_fraction(rms_speed), _to_fraction(motor.max_speed_rpm)))
+    c_lim_rms = float(c_lim_rms_f)
     rms_util_pct = (rms_torque / max(c_lim_rms, 1e-9)) * 100.0
 
-    merged_overloads = _merge_intervals(raw_overloads)
-    longest_overload = max((b - a for a, b in merged_overloads), default=0.0)
+    merged_overloads_f = _merge_intervals(raw_overloads)
+    longest_overload_f = max((b - a for a, b in merged_overloads_f), default=zero)
+    allowed_overload_f = _to_fraction(motor.allowed_overload_duration_s)
+    merged_overloads = [(float(a), float(b)) for a, b in merged_overloads_f]
+    longest_overload = float(longest_overload_f)
+    max_abs_torque = float(max_abs_torque_f)
+    max_abs_speed = float(max_abs_speed_f)
+
+    # Exact rational comparison for thermal RMS: int_tau2 / total_t > c_lim_rms^2
+    rms_exceeds_continuous = (int_tau2_f / total_t_f) > (c_lim_rms_f * c_lim_rms_f)
+    overload_exceeds_allowed = longest_overload_f > allowed_overload_f
 
     diagnostics: list[str] = []
     if speed_violations > 0:
@@ -305,11 +354,11 @@ def evaluate_motor_envelope(
         diagnostics.append(
             f"FAIL: Dynamic peak torque {max_abs_torque:.3f} N·m exceeds peak τ-ω envelope ({peak_violations} samples)"
         )
-    if rms_torque > c_lim_rms + 1e-9:
+    if rms_exceeds_continuous:
         diagnostics.append(
             f"FAIL: Thermal RMS torque {rms_torque:.3f} N·m exceeds continuous rating {c_lim_rms:.3f} N·m ({rms_util_pct:.1f}%)"
         )
-    if longest_overload > motor.allowed_overload_duration_s + 1e-9:
+    if overload_exceeds_allowed:
         diagnostics.append(
             f"FAIL: Contiguous overload duration {longest_overload:.3f}s exceeds allowed {motor.allowed_overload_duration_s:.2f}s"
         )
@@ -321,8 +370,8 @@ def evaluate_motor_envelope(
     if (
         speed_violations > 0
         or peak_violations > 0
-        or rms_torque > c_lim_rms + 1e-9
-        or longest_overload > motor.allowed_overload_duration_s + 1e-9
+        or rms_exceeds_continuous
+        or overload_exceeds_allowed
     ):
         status = "fail"
         passed = False

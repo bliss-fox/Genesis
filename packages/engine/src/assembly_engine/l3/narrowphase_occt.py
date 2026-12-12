@@ -15,20 +15,26 @@ from typing import Any
 
 import numpy as np
 from OCP.Bnd import Bnd_Box
+from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
 from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
 from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+from OCP.GeomAbs import GeomAbs_Cylinder
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Quaternion, gp_Trsf, gp_Vec
 from OCP.GProp import GProp_GProps
-from OCP.TopoDS import TopoDS_Shape
+from OCP.TopAbs import TopAbs_FACE
+from OCP.TopExp import TopExp
+from OCP.TopoDS import TopoDS, TopoDS_Shape
+from OCP.TopTools import TopTools_IndexedMapOfShape
 
 from ..domain.fasteners import COARSE, tap_drill_diameter_mm
 from ..domain.kinematics import InterferenceWhitelistEntry
 from ..domain.math3d import Transform3D
 from ..domain.modifiers import HolePatternOp
+from ..domain.ports import parse_thread_spec
 from ..domain.scene_graph import AssemblyDocument
 
 
@@ -97,11 +103,60 @@ def _shape_center(shape: TopoDS_Shape) -> tuple[float, float, float] | None:
     return (0.5 * (xmin + xmax), 0.5 * (ymin + ymax), 0.5 * (zmin + zmax))
 
 
+def _extract_shank_cylinder_from_brep(
+    world_shape: TopoDS_Shape,
+    nominal_diameter_mm: float,
+    *,
+    diam_tol_mm: float = 0.25,
+) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """Locate the threaded cylindrical shank face on ANY B-Rep (including external STEP screws).
+
+    Returns `(start_point_world, unit_axis_world, shank_length_mm)` for the longest cylindrical face
+    whose diameter matches `nominal_diameter_mm`, strictly excluding screw heads of larger diameter.
+    """
+    fmap = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(world_shape, TopAbs_FACE, fmap)
+    best: tuple[float, np.ndarray, np.ndarray] | None = None
+    for idx in range(1, fmap.Extent() + 1):
+        face = TopoDS.Face_s(fmap.FindKey(idx))
+        surf = BRepAdaptor_Surface(face, True)
+        if surf.GetType() != GeomAbs_Cylinder:
+            continue
+        cyl = surf.Cylinder()
+        diam = 2.0 * float(cyl.Radius())
+        if abs(diam - nominal_diameter_mm) > diam_tol_mm:
+            continue
+        v1 = float(surf.FirstVParameter())
+        v2 = float(surf.LastVParameter())
+        if not (math.isfinite(v1) and math.isfinite(v2)):
+            continue
+        span = abs(v2 - v1)
+        if span < 1.0:
+            continue
+        v_lo = min(v1, v2)
+        loc = cyl.Location()
+        d = cyl.Axis().Direction()
+        loc_v = np.array([float(loc.X()), float(loc.Y()), float(loc.Z())], dtype=np.float64)
+        dir_v = np.array([float(d.X()), float(d.Y()), float(d.Z())], dtype=np.float64)
+        nrm = float(np.linalg.norm(dir_v))
+        if nrm < 1e-12:
+            continue
+        dir_u = dir_v / nrm
+        start_pt = loc_v + v_lo * dir_u
+        if best is None or span > best[0]:
+            best = (span, start_pt, dir_u)
+    if best is None:
+        return None
+    return best[1], best[2], best[0]
+
+
 def _certify_nominal_thread_overlap(
     doc: AssemblyDocument,
     inst_a_id: str,
     inst_b_id: str,
     poses: dict[str, Transform3D],
+    wa: TopoDS_Shape,
+    wb: TopoDS_Shape,
     overlap_shape: TopoDS_Shape,
     overlap_volume_mm3: float,
     *,
@@ -109,6 +164,8 @@ def _certify_nominal_thread_overlap(
 ) -> tuple[bool, float, str]:
     """Certify whether B-Rep overlap lies strictly inside a nominal metric thread engagement annulus.
 
+    Supports both built-in parametric standard fasteners AND real external imported STEP screws
+    (AGENTS.md §2.3 — never reject real external STEP fasteners solely on `source.kind`).
     Returns `(is_certified, outside_annulus_volume_mm3, detail_reason)`.
     """
     ia = doc.instances[inst_a_id]
@@ -116,52 +173,84 @@ def _certify_nominal_thread_overlap(
     da = doc.definitions[ia.definition_id]
     db = doc.definitions[ib.definition_id]
 
+    origin_w: np.ndarray | None = None
+    shank_dir_w: np.ndarray | None = None
+    d_nom = 0.0
+    length_mm = 0.0
+    drill_d: float | None = None
+    thread_str = ""
+
+    # Path A: Built-in parametric fastener definition
     screw_inst = screw_def = host_inst = host_def = None
     if da.source.kind == "standard_fastener" and da.source.generator_params.get("kind") in ("socket", "button"):
         screw_inst, screw_def, host_inst, host_def = ia, da, ib, db
     elif db.source.kind == "standard_fastener" and db.source.generator_params.get("kind") in ("socket", "button"):
         screw_inst, screw_def, host_inst, host_def = ib, db, ia, da
 
-    if screw_inst is None or screw_def is None or host_inst is None or host_def is None:
-        return False, overlap_volume_mm3, ""
+    if screw_inst is not None and screw_def is not None and host_inst is not None and host_def is not None:
+        d_nom = float(screw_def.source.generator_params.get("diameter_mm", 0.0))
+        length_mm = float(screw_def.source.generator_params.get("length_mm", 0.0))
+        if d_nom > 0.0 and length_mm > 0.0:
+            thread_str = f"M{d_nom:g}"
+            for mod in host_def.modifiers:
+                if isinstance(mod, HolePatternOp) and mod.enabled and mod.hole_kind == "tapped":
+                    if mod.op_id == screw_inst.owner_modifier_id or (
+                        mod.thread_spec and mod.thread_spec.upper() == thread_str.upper()
+                    ):
+                        drill_d = float(mod.diameter_mm)
+                        break
+            if drill_d is None:
+                for entry in doc.interference_whitelist:
+                    if entry.kind == "nominal_thread" and entry.matches_pair(inst_a_id, inst_b_id):
+                        drill_d = tap_drill_diameter_mm(entry.thread_spec or thread_str)
+                        break
+            if drill_d is not None:
+                screw_tf = poses.get(screw_inst.instance_id, screw_inst.transform)
+                origin_w = np.asarray(screw_tf.translation_mm, dtype=np.float64)
+                shank_dir_w = -screw_tf.rotation_matrix()[:, 2]
 
-    # Verify host actually has a matching tapped hole modifier OR explicit nominal_thread whitelist entry
-    d_nom = float(screw_def.source.generator_params.get("diameter_mm", 0.0))
-    length_mm = float(screw_def.source.generator_params.get("length_mm", 0.0))
-    if d_nom <= 0.0 or length_mm <= 0.0:
-        return False, overlap_volume_mm3, ""
-
-    thread_str = f"M{d_nom:g}"
-    drill_d: float | None = None
-
-    # Check if host has a matching tapped HolePatternOp (either owner_modifier_id or matching thread_spec)
-    for mod in host_def.modifiers:
-        if isinstance(mod, HolePatternOp) and mod.enabled and mod.hole_kind == "tapped":
-            if mod.op_id == screw_inst.owner_modifier_id or (
-                mod.thread_spec and mod.thread_spec.upper() == thread_str.upper()
-            ):
-                drill_d = float(mod.diameter_mm)
-                break
-
-    # Also check explicit InterferenceWhitelistEntry(kind="nominal_thread")
-    if drill_d is None:
+    # Path B: Real external STEP fastener (or any non-parametric B-Rep screw) paired via
+    # explicit nominal_thread whitelist OR matching tapped HolePatternOp on the mating host!
+    if origin_w is None or shank_dir_w is None or drill_d is None:
+        candidates: list[tuple[str, float, TopoDS_Shape]] = []
+        # 1. Explicit nominal_thread whitelist entries for this pair
         for entry in doc.interference_whitelist:
-            if entry.kind == "nominal_thread" and entry.matches_pair(inst_a_id, inst_b_id):
-                drill_d = tap_drill_diameter_mm(entry.thread_spec or thread_str)
+            if entry.kind == "nominal_thread" and entry.matches_pair(inst_a_id, inst_b_id) and entry.thread_spec:
+                try:
+                    _, dia_dec, _ = parse_thread_spec(entry.thread_spec)
+                    dd = tap_drill_diameter_mm(entry.thread_spec)
+                except ValueError:
+                    continue
+                t_label = f"M{float(dia_dec):g}"
+                candidates.append((t_label, dd, wa))
+                candidates.append((t_label, dd, wb))
+        # 2. Tapped HolePatternOp on either host body paired with the opposite B-Rep body
+        for host_d, opp_inst, opp_shape in ((da, ib, wb), (db, ia, wa)):
+            for mod in host_d.modifiers:
+                if isinstance(mod, HolePatternOp) and mod.enabled and mod.hole_kind == "tapped" and mod.thread_spec:
+                    # Prioritize owner_modifier_id match, otherwise allow any opposite STEP part with matching shank
+                    candidates.append((mod.thread_spec, float(mod.diameter_mm), opp_shape))
+
+        for spec_str, cand_drill_d, cand_screw_shape in candidates:
+            try:
+                _, dia_dec, _ = parse_thread_spec(spec_str)
+            except ValueError:
+                continue
+            cand_d_nom = float(dia_dec)
+            shank = _extract_shank_cylinder_from_brep(cand_screw_shape, cand_d_nom)
+            if shank is not None:
+                origin_w, shank_dir_w, length_mm = shank
+                d_nom = cand_d_nom
+                drill_d = cand_drill_d
+                thread_str = f"M{d_nom:g}"
                 break
 
-    if drill_d is None:
+    if origin_w is None or shank_dir_w is None or drill_d is None or d_nom <= 0.0 or length_mm <= 0.0:
         return False, overlap_volume_mm3, ""
-
-    # Construct exact theoretical annular thread engagement envelope around screw shank (-Z in screw local frame)
-    screw_tf = poses.get(screw_inst.instance_id, screw_inst.transform)
-    origin_w = np.asarray(screw_tf.translation_mm, dtype=np.float64)
-    rot_w = screw_tf.rotation_matrix()
-    shank_dir_w = -rot_w[:, 2]  # Convention in make_fastener_shape: bearing face at Z=0, shank extends along -Z
 
     outer_r = 0.5 * d_nom + 0.03
     inner_r = max(0.5 * drill_d - 0.03, 0.1)
-    # Envelope covers the threaded shank zone strictly below the bearing plane Z=0 (head in +Z is NOT exempted!)
+    # Envelope covers strictly the threaded cylindrical shank zone (screw head is NEVER exempted!)
     ax = gp_Ax2(gp_Pnt(*origin_w.tolist()), gp_Dir(*shank_dir_w.tolist()))
     outer_cyl = BRepPrimAPI_MakeCylinder(ax, outer_r, length_mm + 0.05).Shape()
     inner_cyl = BRepPrimAPI_MakeCylinder(ax, inner_r, length_mm + 0.05).Shape()
@@ -190,6 +279,9 @@ def _certify_nominal_thread_overlap(
     )
 
 
+_INTERFERENCE_FIT_KEYWORDS = ("p6", "r6", "s6", "t6", "u6", "n6", "press", "interference")
+
+
 def _check_press_fit_whitelist(
     doc: AssemblyDocument,
     inst_a_id: str,
@@ -207,6 +299,41 @@ def _check_press_fit_whitelist(
             return (
                 False,
                 f"Press-fit allowance EXCEEDED ({overlap_volume_mm3:.2f} mm³ > {entry.max_volume_mm3:.1f} mm³)",
+            )
+
+    # Auto-derive press-fit whitelist from mated Port tolerance specifications (e.g., H7/p6, H7/r6)
+    pair_set = {inst_a_id, inst_b_id}
+    for mate in doc.mates.values():
+        if {mate.parent_instance_id, mate.child_instance_id} != pair_set:
+            continue
+        p_inst = doc.instances.get(mate.parent_instance_id)
+        c_inst = doc.instances.get(mate.child_instance_id)
+        if p_inst is None or c_inst is None:
+            continue
+        p_port = doc.definitions[p_inst.definition_id].get_port(mate.parent_port_uuid)
+        c_port = doc.definitions[c_inst.definition_id].get_port(mate.child_port_uuid)
+        if p_port is None or c_port is None:
+            continue
+        fit_tags = " ".join(
+            str(v).lower()
+            for port in (p_port, c_port)
+            for v in (port.size.get("fit_grade"), port.size.get("tolerance"), port.name)
+            if v
+        )
+        if any(tok in fit_tags for tok in _INTERFERENCE_FIT_KEYWORDS):
+            diam = float(p_port.size.get("diameter") or c_port.size.get("diameter") or 20.0)
+            engagement_mm = float(p_port.size.get("length") or c_port.size.get("length") or max(diam, 15.0))
+            # Conservative ISO interference-fit radial allowance (~0.04 mm radial max for press fits)
+            auto_budget_mm3 = max(5.0, math.pi * diam * 0.04 * engagement_mm)
+            if overlap_volume_mm3 <= auto_budget_mm3:
+                return (
+                    True,
+                    f"Auto-certified Port tolerance press-fit (Ø{diam:g}mm): "
+                    f"{overlap_volume_mm3:.3f} mm³ <= {auto_budget_mm3:.1f} mm³ budget",
+                )
+            return (
+                False,
+                f"Auto-derived press-fit allowance EXCEEDED ({overlap_volume_mm3:.2f} mm³ > {auto_budget_mm3:.1f} mm³)",
             )
     return False, ""
 
@@ -286,7 +413,7 @@ def evaluate_narrowphase_pair(
 
     # Engineering Whitelist #1: Exact nominal metric thread engagement annulus
     th_ok, outside_vol, th_reason = _certify_nominal_thread_overlap(
-        doc, inst_a_id, inst_b_id, poses, common.Shape(), vol
+        doc, inst_a_id, inst_b_id, poses, wa, wb, common.Shape(), vol
     )
     if th_ok:
         return NarrowphasePairResult(

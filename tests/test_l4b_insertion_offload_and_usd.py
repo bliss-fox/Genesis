@@ -217,16 +217,25 @@ def test_openusd_stage_export_and_full_l0_l4_verification_bill(tmp_path: Path) -
         assert bridge_prim.IsValid()
         assert len(bridge_prim.GetAttribute("assemblyEngine:portUuids").Get()) >= 4
 
-        # 2. Export complete structured L0-L4 Engineering Verification Bill JSON
+        # 2. Before running L3 swept envelope on a kinematic mechanism, bill MUST report incomplete!
         bill_file = tmp_path / "verification_bill.json"
+        partial_res = ws.export_verification_report(bill_file)
+        assert partial_res["overall_status"] == "incomplete"
+        assert partial_res["overall_passed"] is False
+
+        # Run L3 swept envelope -> now all required L0-L4 checks are verified & PASS!
+        ws.verify_l3_swept(drive_joint_id="jnt-rail-L1", steps=9)
         bill_res = ws.export_verification_report(bill_file)
         assert bill_file.exists()
         parsed = json.loads(bill_file.read_text(encoding="utf-8"))
+        assert bill_res["overall_status"] == "passed"
+        assert parsed["summary"]["overall_status"] == "passed"
         assert parsed["summary"]["overall_passed"] is True
         checks = parsed["summary"]["checks"]
         assert checks["l1_zero_tnp_ports_healthy"] is True
         assert checks["l2_kinematics_consistent"] is True
         assert checks["l3_static_interference_clear"] is True
+        assert checks["l3_swept_envelope_clear"] is True
         assert checks["l4a_motor_envelope_pass"] is True
         assert checks["l4b_tight_fit_no_jamming"] is True
     finally:
