@@ -1,8 +1,10 @@
-# Assembly Engine Client (装配引擎客户端)
+# Assembly Engine Client · 物理创造平台与装配工作台
 
-独立、无业务耦合、本地优先（Local-First）的**真实机械装配与物理验真桌面客户端**。
+**2026-12-14 技术路线已采纳，见 [ADR-006](docs/DECISIONS.md#adr-006)。** 新平台要让创作者从一个零件开始，自由组合机构、接入控制并扩展到工厂。首版采用自研 C++20 世界内核、OCCT、Project Chrono 和 Wicked Engine。MuJoCo 用于独立对照。
 
-完整打通 **L0 事务场景图与非破坏性修饰栈 → L1 精确 B-Rep 几何与强类型 Port → L2 工业虚约束容错机构运动 → L3 轴向可装性与精确干涉核验 → L4-A 整机多体动力学 → L4-B 紧配合接触力学与 GPU 蒙特卡洛良率** 全链路。
+开始开发前先看[架构与真实状态矩阵](docs/ARCHITECTURE.md)、[世界引擎实施方案与旧代码处置](docs/WORLD_ENGINE.md)和[开发契约](AGENTS.md)。新平台的渲染与物理分别做过独立试验，尚未在仓库内接成可运行的世界。
+
+**下文描述现有装配工作台。** 启动脚本仍运行 Tauri、Three.js 与 Python 计算服务。保留 L0–L4 工程能力、接口和测试作为迁移基线。已有装配流程与面板布局不约束新平台的创作入口。
 
 ---
 
@@ -36,13 +38,13 @@ e:\assembly-engine-client\
 ## 当前运行时后端说明（实际实现口径）
 
 - **3D 视口**：当前使用 Three.js **WebGL2 PBR** 渲染管线 + **WebGL2 GLSL3 `flat` 32-bit RGBA ID-Buffer**（支持最多 4,095 实例 × 262,143 拓扑面/边，零平滑插值漂移）。
-- **B-Rep / 运动学 / 碰撞 / 动力学运行时**：默认由 Python 3.12 编排层调用原生编译的 **OCCT 7.9 (`OCP`)**、**`python-fcl`**、**`scipy` QR/SVD**、**粘弹性 `ChLinkBushing` 静不定平衡** 及 **NVIDIA Warp GPU (`cuda:0` / CPU 回退)**；`native/asm_kernel` 在未配置 `vcpkg` 依赖时编译提供 Seqlock `ShmWriter`，配置 `vcpkg` 并开启对应 `-EnableOcct/-EnableEigen/-EnableCoal/-EnableChrono` 开关后可逐步启用 C++20 加速路径（`/health` 会如实汇报各项 `native_capabilities`）。
+- **计算运行时**由 Python 3.12 编排。几何与干涉使用 OCP / OCCT 和 python-fcl，L2 可使用 Eigen 加速，L4-A 用 MuJoCo 单驱动逆动力学和 NumPy 支承平衡，L4-B 提供 Warp / Newton 局部接触计算。`ASM_KERNEL_WITH_CHRONO` 默认关闭。编译特性和求解器实际调用分别核对。
 - **L1 语义分类**：内置确定性机械拓扑规则基线（`rule_heuristic`），预留 `PortClassifier(semantic_hook=...)` 扩展点接入外部 ML 语义模型，严格遵守零尺寸猜测红线。
 - **本地与局域网安全**：本地 RPC 实施严格 `Origin` 白名单（无 `*` 通配）、每会话随机 `X-Asmk-Token` 鉴权、导出路径后缀与目录校验以及 `--allow-debug-crash` 调试开关；LAN 算力节点默认绑定 `127.0.0.1` 并支持 `--auth-token` 鉴权与并发 GPU 信号量限流。
 
 ---
 
-## 里程碑交付状态（M1 → M4 全部完成）
+## 现有装配工作台里程碑（M1 → M4）
 
 - [x] **M1 — 双进程底座 + L0/L1 磁吸快装与在位编辑**：Tauri v2 原生壳 + Windows `mmap` Seqlock `ASMK v1` 协议 + 32-bit GLSL3 `flat` GPU `ID-Buffer` 面/边/Port 拾取；外部 STEP 导入与热重载、强类型 `Port` 磁吸快装（`F`/`R`）、5 类白名单在位编辑（含一键反推打孔配硬件实例化紧固件）、`STM` 文档+缓存联合原子回滚与 `OCCT Modified/Generated` 无 TNP 继承、标准 `STEP AP242` 导出。
 - [x] **M2 — L2 虚约束容错机构求解 + L3 精确干涉与可装性**：列主元 QR/SVD 雅可比降阶（如双导轨四滑块 15 虚约束→1 DOF 零奇异矩阵，歪轨精准定位冲突零件对）、丝杠/同步带多圈相位耦合、3 标记居中副、硬限位与视口实时拖拽；原生 C++ FCL BVH 多帧代表扫掠包络与 OCCT 复核轴向插装走廊 + OCCT 精确 `mm³` 干涉体积 + 公称螺纹环形/过盈压配白名单。

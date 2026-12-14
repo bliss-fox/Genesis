@@ -1,15 +1,32 @@
-# 真实装配引擎客户端 — 工程架构与技术选型设计书
+# 物理创造平台与装配工作台 · 架构基线
 
 > [!IMPORTANT]
-> **核心架构原则**：以工程真值为第一性原则，彻底剥离 BOM/ERP/选型业务流与重型桌面 CAD 进程外壳；通过 **“现代轻量桌面外壳 + 内存级原生扩展/Python 混合微内核”**，打通 **L1 精确 B-Rep 几何 → L2 虚约束容错机构运动 → L3 可装性与精确干涉 → L4 整机动力学与紧配合接触物理** 全链路。
+> **2026-12-14 采纳 [ADR-006](DECISIONS.md#adr-006)。** 新平台从空白世界出发。用户能创造零件、连接未知机构、施加动力、观察成败，再把作品组合成产线和工厂。新机构若只用已有物理规律，应当能通过组合构建，无需开发者编写专用设备脚本。
 >
-> **防跑偏契约**：本文件是唯一架构基线；所有相对初版理想蓝图的务实演进均登记在 [DECISIONS.md](./DECISIONS.md)（ADR），跨会话开发红线见仓库根目录 [AGENTS.md](../AGENTS.md)，自动化红线门禁见 [tests/test_architecture_gates.py](../tests/test_architecture_gates.py)。
+> 本文件是唯一架构和状态基线。[实施方案](WORLD_ENGINE.md)说明接口边界、证据与验收顺序。[决策录](DECISIONS.md)记录取舍和重审条件。继续遵守 [开发契约](../AGENTS.md) 和 [架构门禁](../tests/test_architecture_gates.py)。
 
 ---
 
 ## 0. 当前真实达成状态矩阵（Reality Status Matrix）
 
-> 本表如实反映当前仓库主干状态，**禁止把未接通的脚手架或延后项标为已完成**。每个垂直切片完成后同步刷新此表。
+> 每个切片按实际调用和验证证据更新。技术选型、仓库外的独立试验、仓库内的生产调用和实物标定分别记录。
+
+### 0.1 新平台首版基线
+
+| 职责 | 已采纳的路线 | 当前证据 | 仍需完成 |
+| --- | --- | --- | --- |
+| 世界内核 | 自研 C++20 库，支持无窗口运行。拥有作品身份、关系、单位、版本、仿真时钟、状态和实验记录 | 方案已定，仓库内未实现 | 从可编辑零件生成运行模型，提交可追溯快照 |
+| 几何 | 动态链接 OCCT。几何、质量特性、碰撞和显示由同版设计派生 | 工作台有 OCP / OCCT。渲染试验读取了真实 STEP，物理试验校核了合成件的质量特性 | 接入世界版本与依赖失效规则 |
+| 动力学 | Project Chrono 10.0，首版走 C++ CPU 正向动力学。MuJoCo 4.1 用于同题独立对照 | 独立 Python 绑定小试已运行，C++ 世界内核未集成 | 验证分发、闭环与接触联立、摩擦和限力驱动 |
+| 画面与交互 | Wicked Engine，Windows 首试 DX12。只读消费已提交状态 | 独立 0.72.156 程序已输出真实 STEP 静态工厂的五组双模式画面 | 运动快照、现场编辑、拾取及动态性能待测 |
+| 控制 | 自研传感器、执行器、时间与 I/O 语义，按需接成熟 PLC 运行时 | 未集成 | 先测虚拟控制器，再分别验证软 PLC 和外部 PLC |
+| 工厂规模 | 相互传力的物体统一求解，独立工位按耦合关系调度 | 设计阶段 | 扩展工位数，验证工件交接、时钟漂移和计算预算 |
+
+**数据流**　编辑事务 → 版本化设计 → 几何与物理模型 → 控制及动力学步进 → 状态快照与运行记录。Wicked 读取快照，评价器读取记录。验收目标、回放数据和渲染插值不能写回自由物体的运动。
+
+### 0.2 现有装配工作台基线
+
+保留 `2fd1712` 的工作台、生产调用及回归测试。下表和第 1–6 节限定在旧工作台范围，部分早期设计设想尚未启用，实际能力以下表和运行证据为准。原有双进程、五类编辑算子和 L0–L4 工作流不限定新平台的创作方式与模块划分。
 
 | 架构层级 | 当前真实实现 | 状态 | 关键缺口 / 演进依据 |
 | :--- | :--- | :--- | :--- |
@@ -20,13 +37,13 @@
 | **L1 B-Rep / Port / 算子** | Python `OCP`（原生 OCCT 7.9，显式 `MM` 单位归一）XCAF 读写 + **分缝半圆柱轴线合并与阶梯传动轴去误判 + 真实孔口-端面配对去重 + Ø2.5mm+ 精密定位套识别 + ISO 公差带配合兼容 + 多基准联合对齐 + 自动止口/轴伸避空与通孔背螺母配齐 + 自适应包络过渡板** | `[已落地 / 工业件实测]` | ML 模型延后（ADR-004） |
 | **L2 机构运动学** | **C++20 `Eigen3` QR/SVD 秩揭示降阶（`asm_kernel_eigen_cpp`）** + SE(3) 求解器 + **完整约束 CRUD 与 `diagnose_constraints` 冲突定位** | `[已落地 / C++ Eigen 加速]` | 按需按大闭环压测决定是否编入 `OndselSolver`（ADR-001） |
 | **L3 干涉与可装性** | 世界 AABB + 嵌套包络预筛 + `python-fcl` BVH（510 件实测 ~166 ms）+ OCCT 窄相精确 `mm³`（显式拦截空场景/缺失 B-Rep/布尔失败）+ **L2 收敛前置强制门禁** + 轴向走廊 + 外部 STEP 螺纹/压配白名单 | `[已落地 / 真值加固]` | 后续按需评估凸分解 CCD |
-| **L4-A 整机动力学** | **原生 C++ `MuJoCo 4.1` 多体动力学（平移+旋转驱动 + 精确 OCCT 3×3 空间惯量 + 偏心负载 + L2 轨迹收敛核验 + 严禁多自由度/零行程静默误算）** + 6×6 `ChLinkBushing` + 精确 `Fraction` 电机包络 | `[已落地 / 真值加固]` | 按 ADR-003 替代 conda-only `pychrono`；多独立驱动在 Slice 8 扩展 |
+| **L4-A 单驱动动力学** | MuJoCo 4.1 在给定运动状态下用 `mj_inverse` 求平移力或转矩，配合 OCCT 惯量、NumPy 六维支承平衡和 `Fraction` 电机包络 | `[已落地 / 单自由度]` | 按 ADR-003 维护。尚不支持任意多驱动机构，不能据此认定 ADR-006 的正向动力学已接通 |
 | **L4-B 紧配合接触** | **真实 `NVIDIA Newton 1.9`（GPU/CPU 任意 B-Rep 稀疏 SDF + XPBD）** + **高精 Warp BVH 精确三角面 ROI SDF（`64×64×80`）+ Lamé 过盈径向箍紧阻力（零静默削轴径）** + 256–2048 组 GPU 蒙特卡洛 + LAN 卸载 | `[已落地 / 真值加固]` | Windows 统一走 `Newton + Warp`，Drake 延后至 Linux/LAN（ADR-002） |
 | **标准交付 & 验真账单** | **XCAF 树状 STEP AP242** + 实例化 OpenUSD + 实例化 Binary glTF 2.0 (`.glb`) + **结构/位姿双指纹失效追踪 + 五态（`not_checked/stale/computation_failed/engineering_failed/passed`）验真账单** | `[已落地 / 真值加固]` | 均已通过真实多零件外部 STEP 实测 |
 
 ---
 
-## 1. 产品定位与核心工作流闭环
+## 1. 现有装配工作台的定位与流程
 
 **装配引擎客户端（Assembly Engine Client）** 是一款面向机械与自动化装备工程的**独立、无业务耦合、本地优先（Local-First）桌面工作台**。它专注于解决传统 CAD（仅有纯代数配合、易报奇异矩阵、无真实物理过程）与游戏/机器人仿真器（仅有三角网格碰撞、丢失微米级公差与精确拓扑特征）之间的工程断层。
 
@@ -63,7 +80,7 @@ flowchart LR
     subgraph Kernel["后台计算进程：装配引擎本地内核 (Python 3.12 + C++20 热点扩展)"]
         STM["L0: STM 原子事务状态机 & 非破坏性 Modifier Stack"]
         CPP["C++20 asm_kernel.pyd (nanobind): ShmWriter + Eigen SVD (+ 按需 Ondsel 扩展)"]
-        PY["Python 3.12 编排层 + 预编译原生库: OCP (OCCT 7.9) + FCL/Coal + PyChrono + OpenUSD + Warp/Newton"]
+        PY["Python 3.12 编排 · OCP (OCCT 7.9) + python-fcl + MuJoCo + OpenUSD + Warp/Newton"]
     end
 
     UI <--> RPC <--> PY
@@ -106,7 +123,7 @@ flowchart TD
     end
 
     subgraph L4["L4 双支路真实物理层 (先 L4-A 后 L4-B)"]
-        L4A["L4-A 整机机电动力学: Project Chrono + ChLinkBushing 静不定载荷分配 + 电机扭矩校核"]
+        L4A["L4-A 单驱动逆动力学 · MuJoCo + 支承平衡 + 电机扭矩校核"]
         L4B["L4-B 紧配合接触插装: 局部 Port ROI 高精度 SDF + NVIDIA Newton (GPU) / Drake (CPU)"]
     end
 
@@ -139,16 +156,16 @@ flowchart TD
 
 ### 3.3 L2：工业虚约束容错与内存级多体运动学
 * **前置约束图降阶器（C++ `Eigen`）**：将零散面/轴配合合并为标准运动副，对闭环与并联支链雅可比矩阵执行 **列主元 QR / SVD 秩揭示分解**——几何公差内自洽的虚约束（如双平行直线导轨四滑块）自动降阶放行；几何矛盾的过约束直接精确定位冲突零件对报错，彻底终结大装配 `Singular Matrix Error`。
-* **内存级 `OndselSolver` 直连**：将独立 C++17 `OndselSolver` 库直接编入 `asm_kernel.pyd`（无需安装或启动 FreeCAD），内置刚体/柔性子装配（`Flexible Subassembly`）、行程硬限位（`[min, max]`）、丝杠导程耦合、齿轮比及同步带相位耦合。
+* **可选 `OndselSolver` 适配**按 ADR-001 延后。当前工作台运行 L2 约束图、QR/SVD 降阶和 SE(3) 求解。若后续启用，只将适配代码编入 `asm_kernel.pyd`，保留求解器动态链接边界。
 
 ### 3.4 L3：两级精确干涉与轴向可装性核验
 1. **宽相与连续扫掠（`Coal` / 原 `HPP-FCL`）**：微秒级校验机构在 `0% → 100%` 全行程运动包络中的扫掠碰撞，以及零件沿安装轴向退刀/插入走廊（Insertion Corridor）是否存在物理阻挡。
 2. **窄相精确 B-Rep 核验与工程白名单（`OCCT`）**：仅对宽相筛出距离 `< ε` 的候选对调用 `BRepExtrema_DistShapeShape` / `BRepAlgoAPI_Common` 计算精确最小间隙与 `mm³` 级干涉体积；自动对照 `Port` 连接表豁免合法的公称螺纹啮合（如 M6 螺钉与 M6 底孔重叠体积）及设计过盈压配对。
 
 ### 3.5 L4：双支路真实物理层（先 L4-A，后 L4-B）
-* **第一优先级落地 — L4-A 整机机电多体动力学（`Project Chrono` / `pychrono`，见 ADR-003）**：
-  - 将 `OCCT` 提取的精确质量与 3×3 惯量张量直传给多体动力学引擎；
-  - **静不定结构真实受力解法**：主驱动副支持平移与旋转驱动（严禁静默误算），并联冗余支承（多滑块、双轴承座、多螺栓法兰）自动依据 `Port` 的 $(\mathbf{K}_{6\times 6}, \mathbf{C}_{6\times 6})$ 编译为 **`ChLinkBushing` 六维柔性力元**，在 Slice 4 升级至 `pychrono` `ChSystemNSC` 非光滑干摩擦与硬限位冲击，算出各滑块/轴承真实倾覆载荷、悬臂末端弹性位姿偏差 $(\Delta \mathbf{x}, \Delta \boldsymbol{\theta})$，以及驱动电机全周期动态扭矩轨迹 $\tau(t) - \omega(t)$（精确 `Fraction` 单位换算）。
+* **L4-A 单驱动逆动力学（ADR-003）**
+  - [dynamics_engine.py](../packages/engine/src/assembly_engine/l4a/dynamics_engine.py) 检查驱动类型、自由度和轨迹，结合 OCCT 质量属性和偏心负载调用 [MuJoCo](../packages/engine/src/assembly_engine/l4a/mujoco_multibody.py) 求所需驱动力或转矩。
+  - [bushing_solver.py](../packages/engine/src/assembly_engine/l4a/bushing_solver.py) 用 NumPy 计算六维柔性支承平衡。历史名称 `ChLinkBushing` 描述模型含义，当前执行路径未调用 Chrono。新平台将在限力输入下求运动，边界见 [ADR-006](DECISIONS.md#adr-006)。
 * **第二阶段无缝接入 — L4-B 局部紧配合接触插装（Windows 本地 `Warp / NVIDIA Newton`，`Drake` 仅作可选 Linux/LAN 节点，见 ADR-002）**：
   - 仅截取目标配合副 `Port ROI`（例如 `30×30×50 mm` 局部轴孔端面区域）按需生成高精度 SDF / 水弹性压力网格（单次插装、蒙特卡洛与 LAN 远程卸载均完整透传 ROI）；
   - 将 L4-A 算出的真实末端下垂偏差 $(\Delta \mathbf{x}, \Delta \boldsymbol{\theta})$ **按目标 `Port` 的真实世界旋转矩阵投影到局部端面坐标系**后注入：本机具备 NVIDIA GPU 时自动走 `Warp / Newton` `cuda:0` 加速，无独显时自动回退至同源 `Warp CPU` 多核求解，输出楔死/卡阻（Jamming）判定、导向倒角自对中轨迹与最大插装阻力 $F_{\max}$。
@@ -166,7 +183,7 @@ flowchart TD
 | **思想复用重写 (C++)** | [rigid_reduction.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/adapters/rigid_reduction.py) | 保留刚体子载体簇合并逻辑，下沉至 C++ 结合 `Eigen` QR/SVD 升级为通用三维雅可比秩揭示虚约束消解器 |
 | **直接提纯复用 (Python)** | [interface_types.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/domain/interface_types.py)、[measured_hole_patterns.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/domain/measured_hole_patterns.py)、[standard_fastener_specs.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/domain/standard_fastener_specs.py)、[nominal_thread_geometry.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/adapters/nominal_thread_geometry.py) | 零业务依赖的 `Decimal` 公差解析、孔组节圆匹配、标准紧固件规格表与公称螺纹几何，直接作为 L1 `Port` 兼容矩阵与 L3 螺纹干涉白名单底座，并扩充 $\mathbf{K}_{6\times 6}$ 刚度字段 |
 | **按需裁剪接入** | [cad_measurements.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/adapters/cad_measurements.py)、[usd_exchange.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/workers/usd_exchange.py) | 几何测量高频热路径下沉至 C++ `OCCT`；保留 `OpenUSD` 舞台导出与校验协议 |
-| **闭环对接 L4-A** | [equipment_motor_curve.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/domain/equipment_motor_curve.py)、[equipment_motor_duty.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/domain/equipment_motor_duty.py)、[equipment_load_calculation.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/domain/equipment_load_calculation.py) | 保留精确物理单位制电机包络校核逻辑，输入源从静态经验估算切换为 `Project Chrono` 输出的真实动态扭矩时间序列 $\tau(t)$ |
+| **闭环对接 L4-A** | [equipment_motor_curve.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/domain/equipment_motor_curve.py)、[equipment_motor_duty.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/domain/equipment_motor_duty.py)、[equipment_load_calculation.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/domain/equipment_load_calculation.py) | 保留精确物理单位制电机包络校核逻辑，以现有工作台的 MuJoCo 逆动力学结果作为输入。 |
 | **彻底舍弃 (不迁入)** | [product_service.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/application/product_service.py)、[canonical_port_reanchor.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/domain/canonical_port_reanchor.py)、[freecad_scheme_envelope.py](file:///E:/project/factory_auto_background/assembly-platform/src/assembly_platform/workers/freecad_scheme_envelope.py) 及全部 `bom_*` / `catalog_*` / `freecad_*` 子进程脚本 | 彻底剥离 BOM/选型业务流、特定非标工站模板、补丁式重锚定逻辑以及因缺少 L4 而手搓的数千行 FreeCAD 模拟脚本 |
 
 ---
@@ -186,12 +203,12 @@ flowchart TD
 *(排雷备忘：严禁引入 `SolveSpace / libslvs`、`Dune3D` 或 `Qt GPL 模块` 等 GPL-3.0 强传染性代码。)*
 
 ### 5.2 Windows 开箱即用打包方案
-* **构建工具链**：C++20 热点扩展层（`ShmWriter` / `Eigen` 等，见 ADR-001）通过 `CMake + Ninja + MSVC 2022` 编译为 `asm_kernel.pyd`；Python 运行时与预编译原生包（`OCP`、`python-fcl`/`coal`、`pychrono`、`warp-lang`、`usd-core`）通过 `Pixi / conda-forge` 锁定二进制版本。
+* **工作台构建与依赖**见 [build_native.ps1](../scripts/build_native.ps1) 和 [pyproject.toml](../pyproject.toml)。现有 Python 包中有 OCP、python-fcl、MuJoCo、Newton、Warp 和 usd-core。独立的 PyChrono 小试不进入该依赖集合。
 * **零环境配置安装包**：安装包内嵌独立裁剪版 `Python 3.12` 与所需动态库，与用户电脑系统环境完全隔离；`Warp / Newton` 自带运行时 JIT，**用户无需安装庞大 CUDA Toolkit**（有 NVIDIA 显卡驱动即启用 GPU 加速，轻薄本无独显时自动无感切换至多核 CPU 模式）。打包后必须通过**屏蔽系统 PATH 的隔离环境 `/health` 启动自检**（ADR-005）。
 
 ---
 
-## 6. 契约驱动垂直切片路线图（Slice 0 → Slice 4）
+## 6. 现有装配工作台交付记录（Slice 0 → Slice 6）
 
 > 每个切片必须遵循：**先写门禁红灯 → 代码实现打绿 → 同步更新 §0 状态矩阵 → 独立小步 Commit**（严禁跨切片大爆炸提交）。
 
