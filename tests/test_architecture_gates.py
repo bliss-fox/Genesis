@@ -508,3 +508,29 @@ def test_gate_motor_envelope_exact_fraction_boundary_precision() -> None:
     assert rep_fail.longest_overload_s > 1.0
     assert rep_fail.passed is False
     assert rep_fail.status == "fail"
+
+
+def test_gate_l2_nonconvergence_never_yields_l3_swept_or_l4a_pass() -> None:
+    """Slice 5 Truth Gate: Unconverged L2 sweep/trajectory MUST force L3 swept and L4-A to fail."""
+    ws = AssemblyWorkspace()
+    try:
+        ws.load_m2_gantry_demo(include_obstacle=False)
+        r2_port = ws.document.definitions["def-gantry-base"].get_port("port-base-rail-R2")
+        assert r2_port is not None
+        ox, oy, oz = r2_port.origin_mm
+        r2_port.origin_mm = (ox, oy + 2.5, oz)
+
+        swept = ws.verify_l3_swept(drive_joint_id="jnt-rail-L1", steps=7)["swept_report"]
+        assert swept["passed"] is False
+        assert swept["verification_status"] == "computation_failed"
+
+        dyn = ws.run_l4a_simulation({"steps": 11})["dynamics"]
+        assert dyn["converged"] is False
+        assert dyn["verification_status"] == "computation_failed"
+
+        bill = ws.get_verification_bill()
+        assert bill["summary"]["overall_passed"] is False
+        assert bill["summary"]["overall_status"] == "failed"
+    finally:
+        ws.close()
+

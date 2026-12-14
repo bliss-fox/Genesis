@@ -42,7 +42,7 @@ from ..domain.scene_graph import AssemblyDocument
 class NarrowphasePairResult:
     instance_a_id: str
     instance_b_id: str
-    status: str  # "clear" | "touching" | "interference" | "whitelisted_thread" | "whitelisted_press_fit"
+    status: str  # "clear" | "touching" | "interference" | "whitelisted_thread" | "whitelisted_press_fit" | "evaluation_error"
     min_distance_mm: float
     interference_volume_mm3: float
     outside_whitelist_volume_mm3: float = 0.0
@@ -54,7 +54,7 @@ class NarrowphasePairResult:
 
     @property
     def is_failure(self) -> bool:
-        return self.status == "interference"
+        return self.status in ("interference", "evaluation_error")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -355,13 +355,19 @@ def evaluate_narrowphase_pair(
     ib = doc.instances[inst_b_id]
     sa = evaluated_shapes.get(ia.definition_id)
     sb = evaluated_shapes.get(ib.definition_id)
-    if sa is None or sb is None:
+    if sa is None or sb is None or sa.IsNull() or sb.IsNull():
+        missing_defs = [
+            did
+            for did, shp in ((ia.definition_id, sa), (ib.definition_id, sb))
+            if shp is None or shp.IsNull()
+        ]
         return NarrowphasePairResult(
             instance_a_id=inst_a_id,
             instance_b_id=inst_b_id,
-            status="clear",
-            min_distance_mm=float("inf"),
+            status="evaluation_error",
+            min_distance_mm=0.0,
             interference_volume_mm3=0.0,
+            whitelist_reason=f"Missing or null evaluated OCCT B-Rep shape for definition(s): {', '.join(missing_defs)}",
             frame_index=frame_index,
             fraction=fraction,
         )
@@ -371,13 +377,23 @@ def evaluate_narrowphase_pair(
 
     ext = BRepExtrema_DistShapeShape(wa, wb)
     ext.Perform()
-    min_dist = float(ext.Value()) if ext.IsDone() and ext.NbSolution() > 0 else 0.0
+    if not ext.IsDone() or ext.NbSolution() <= 0:
+        return NarrowphasePairResult(
+            instance_a_id=inst_a_id,
+            instance_b_id=inst_b_id,
+            status="evaluation_error",
+            min_distance_mm=0.0,
+            interference_volume_mm3=0.0,
+            whitelist_reason="OCCT BRepExtrema_DistShapeShape failed to converge on B-Rep pair",
+            frame_index=frame_index,
+            fraction=fraction,
+        )
+    min_dist = float(ext.Value())
     pt_a = pt_b = None
-    if ext.IsDone() and ext.NbSolution() > 0:
-        p1 = ext.PointOnShape1(1)
-        p2 = ext.PointOnShape2(1)
-        pt_a = (float(p1.X()), float(p1.Y()), float(p1.Z()))
-        pt_b = (float(p2.X()), float(p2.Y()), float(p2.Z()))
+    p1 = ext.PointOnShape1(1)
+    p2 = ext.PointOnShape2(1)
+    pt_a = (float(p1.X()), float(p1.Y()), float(p1.Z()))
+    pt_b = (float(p2.X()), float(p2.Y()), float(p2.Z()))
 
     if min_dist > touch_tol_mm:
         return NarrowphasePairResult(
@@ -395,7 +411,20 @@ def evaluate_narrowphase_pair(
     # Distance <= touch_tol: compute exact volumetric overlap using OCCT BRepAlgoAPI_Common
     common = BRepAlgoAPI_Common(wa, wb)
     common.Build()
-    vol = _shape_volume_mm3(common.Shape()) if common.IsDone() else 0.0
+    if not common.IsDone():
+        return NarrowphasePairResult(
+            instance_a_id=inst_a_id,
+            instance_b_id=inst_b_id,
+            status="evaluation_error",
+            min_distance_mm=min_dist,
+            interference_volume_mm3=0.0,
+            witness_point_a_mm=pt_a,
+            witness_point_b_mm=pt_b,
+            whitelist_reason="OCCT BRepAlgoAPI_Common boolean intersection failed on touching/overlapping solids",
+            frame_index=frame_index,
+            fraction=fraction,
+        )
+    vol = _shape_volume_mm3(common.Shape())
     if vol <= volume_tol_mm3:
         return NarrowphasePairResult(
             instance_a_id=inst_a_id,

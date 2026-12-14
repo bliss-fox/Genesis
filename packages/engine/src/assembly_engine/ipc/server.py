@@ -110,10 +110,15 @@ class EngineRPCDispatcher:
                     "uptime_s": round(time.time() - self.started_at, 2),
                     "backend": ws.kernel.backend_name,
                     "native_capabilities": ws.kernel.native_capabilities(),
+                    "solver_capabilities": ws.get_solver_capabilities(),
                     "debug_crash_enabled": self.allow_debug_crash,
                     "revision": ws.document.revision,
                     "shm": ws.shm.metadata(),
                 }
+            if method == "get_solver_capabilities":
+                return {"solver_capabilities": ws.get_solver_capabilities()}
+            if method == "get_verification_bill":
+                return {"bill": ws.get_verification_bill()}
             if method == "get_state":
                 return ws.get_state_snapshot()
             if method == "load_demo":
@@ -332,6 +337,14 @@ class EngineRPCDispatcher:
                     p["port_uuid"],
                     k_diag=[float(v) for v in p["k_diag"]],
                     c_diag=[float(v) for v in p["c_diag"]] if p.get("c_diag") is not None else None,
+                )
+            if method == "update_part_material":
+                return ws.update_part_material(
+                    p["definition_id"],
+                    material_name=p.get("material_name"),
+                    density_kg_m3=(
+                        float(p["density_kg_m3"]) if p.get("density_kg_m3") is not None else None
+                    ),
                 )
             if method == "add_modifier":
                 return ws.add_modifier(

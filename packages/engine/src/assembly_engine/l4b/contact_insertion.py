@@ -406,6 +406,18 @@ def _peg_in_hole_insertion_kernel(
             tot_mx = mrcc_x + mc_x
             tot_my = mrcc_y + mc_y
 
+            # Lamé radial hoop-compression & conical throat stick-slip resistance for interference fits (peg_r > hole_r)
+            if peg_r > hole_r:
+                delta_r = peg_r - hole_r
+                c_h_bore = c_hole / wp.max(tan_a, 1.0e-4)
+                z_shank_front = z - c_peg
+                if z_shank_front > 0.0 and tot_fz > 0.0:
+                    l_engaged = wp.max(0.0, z_shank_front - c_h_bore) + 0.5 * wp.min(z_shank_front, c_h_bore)
+                    e_hoop = contact_modulus_n_mm2 * 40.0
+                    fn_hoop = 3.14159265 * e_hoop * delta_r * (l_engaged + 0.5)
+                    f_press_threshold = (mu + 0.05) * fn_hoop
+                    tot_fz = wp.max(0.0, tot_fz - f_press_threshold)
+
             # Effective diagonal stiffness for unconditionally stable Jacobi relaxation
             eff_k_lat = k_lat_n_mm + patch_stiff * 8.0
             eff_k_ax = k_axial_n_mm + patch_stiff * 8.0
@@ -509,6 +521,53 @@ class TightFitInsertionConfig:
     n_steps: int = 160
     prefer_gpu: bool = True
 
+    def __post_init__(self) -> None:
+        for fname, fval in (
+            ("hole_diameter_mm", self.hole_diameter_mm),
+            ("peg_diameter_mm", self.peg_diameter_mm),
+            ("hole_chamfer_mm", self.hole_chamfer_mm),
+            ("peg_chamfer_mm", self.peg_chamfer_mm),
+            ("chamfer_angle_deg", self.chamfer_angle_deg),
+            ("target_depth_mm", self.target_depth_mm),
+            ("init_offset_x_mm", self.init_offset_x_mm),
+            ("init_offset_y_mm", self.init_offset_y_mm),
+            ("init_tilt_x_mrad", self.init_tilt_x_mrad),
+            ("init_tilt_y_mrad", self.init_tilt_y_mrad),
+            ("friction_mu", self.friction_mu),
+            ("k_lateral_n_mm", self.k_lateral_n_mm),
+            ("k_tilt_nmm_rad", self.k_tilt_nmm_rad),
+            ("k_axial_n_mm", self.k_axial_n_mm),
+            ("contact_modulus_n_mm2", self.contact_modulus_n_mm2),
+            ("force_limit_n", self.force_limit_n),
+            ("rcc_height_mm", self.rcc_height_mm),
+        ):
+            if not math.isfinite(float(fval)):
+                raise ValueError(f"{fname} must be finite, got {fval!r}")
+        if self.hole_diameter_mm <= 0.0:
+            raise ValueError(f"hole_diameter_mm must be > 0, got {self.hole_diameter_mm}")
+        if self.peg_diameter_mm <= 0.0:
+            raise ValueError(f"peg_diameter_mm must be > 0, got {self.peg_diameter_mm}")
+        if self.hole_chamfer_mm < 0.0:
+            raise ValueError(f"hole_chamfer_mm must be >= 0, got {self.hole_chamfer_mm}")
+        if self.peg_chamfer_mm < 0.0:
+            raise ValueError(f"peg_chamfer_mm must be >= 0, got {self.peg_chamfer_mm}")
+        if not (0.0 < self.chamfer_angle_deg < 90.0):
+            raise ValueError(f"chamfer_angle_deg must lie in (0, 90), got {self.chamfer_angle_deg}")
+        if self.target_depth_mm <= 0.0:
+            raise ValueError(f"target_depth_mm must be > 0, got {self.target_depth_mm}")
+        if self.friction_mu < 0.01:
+            raise ValueError(f"friction_mu must be >= 0.01, got {self.friction_mu}")
+        if self.k_lateral_n_mm <= 0.0 or self.k_tilt_nmm_rad <= 0.0 or self.k_axial_n_mm <= 0.0:
+            raise ValueError("Compliance stiffnesses (k_lateral_n_mm, k_tilt_nmm_rad, k_axial_n_mm) must be > 0")
+        if self.contact_modulus_n_mm2 <= 0.0:
+            raise ValueError(f"contact_modulus_n_mm2 must be > 0, got {self.contact_modulus_n_mm2}")
+        if self.force_limit_n <= 0.0:
+            raise ValueError(f"force_limit_n must be > 0, got {self.force_limit_n}")
+        if self.rcc_height_mm < 0.0:
+            raise ValueError(f"rcc_height_mm must be >= 0, got {self.rcc_height_mm}")
+        if isinstance(self.n_steps, bool) or not (2 <= int(self.n_steps) <= 2000):
+            raise ValueError(f"n_steps must be an integer in [2, 2000], got {self.n_steps!r}")
+
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> TightFitInsertionConfig:
         if not data:
@@ -516,22 +575,22 @@ class TightFitInsertionConfig:
         return cls(
             hole_diameter_mm=float(data.get("hole_diameter_mm", 14.018)),
             peg_diameter_mm=float(data.get("peg_diameter_mm", 13.994)),
-            hole_chamfer_mm=max(0.0, float(data.get("hole_chamfer_mm", 1.0))),
-            peg_chamfer_mm=max(0.0, float(data.get("peg_chamfer_mm", 0.8))),
+            hole_chamfer_mm=float(data.get("hole_chamfer_mm", 1.0)),
+            peg_chamfer_mm=float(data.get("peg_chamfer_mm", 0.8)),
             chamfer_angle_deg=float(data.get("chamfer_angle_deg", 45.0)),
-            target_depth_mm=max(2.0, float(data.get("target_depth_mm", 20.0))),
+            target_depth_mm=float(data.get("target_depth_mm", 20.0)),
             init_offset_x_mm=float(data.get("init_offset_x_mm", 0.35)),
             init_offset_y_mm=float(data.get("init_offset_y_mm", 0.25)),
             init_tilt_x_mrad=float(data.get("init_tilt_x_mrad", 1.2)),
             init_tilt_y_mrad=float(data.get("init_tilt_y_mrad", 0.8)),
-            friction_mu=max(0.01, float(data.get("friction_mu", 0.14))),
-            k_lateral_n_mm=max(0.5, float(data.get("k_lateral_n_mm", 18.0))),
-            k_tilt_nmm_rad=max(100.0, float(data.get("k_tilt_nmm_rad", 1.8e5))),
-            k_axial_n_mm=max(5.0, float(data.get("k_axial_n_mm", 120.0))),
-            contact_modulus_n_mm2=max(50.0, float(data.get("contact_modulus_n_mm2", 850.0))),
-            force_limit_n=max(10.0, float(data.get("force_limit_n", 180.0))),
-            rcc_height_mm=max(0.0, float(data.get("rcc_height_mm", 0.0))),
-            n_steps=max(40, min(400, int(data.get("n_steps", 160)))),
+            friction_mu=float(data.get("friction_mu", 0.14)),
+            k_lateral_n_mm=float(data.get("k_lateral_n_mm", 18.0)),
+            k_tilt_nmm_rad=float(data.get("k_tilt_nmm_rad", 1.8e5)),
+            k_axial_n_mm=float(data.get("k_axial_n_mm", 120.0)),
+            contact_modulus_n_mm2=float(data.get("contact_modulus_n_mm2", 850.0)),
+            force_limit_n=float(data.get("force_limit_n", 180.0)),
+            rcc_height_mm=float(data.get("rcc_height_mm", 0.0)),
+            n_steps=int(data.get("n_steps", 160)),
             prefer_gpu=bool(data.get("prefer_gpu", True)),
         )
 
@@ -709,6 +768,7 @@ def run_tight_fit_insertion(
         "roi_sdf_grid_bound": roi_sdf is not None,
         "outcome": outcome,
         "passed": outcome == "inserted_smooth",
+        "verification_status": "passed" if outcome == "inserted_smooth" else "engineering_failed",
         "peak_insertion_force_n": round(peak_force, 3),
         "final_depth_mm": round(final_depth, 3),
         "final_lateral_error_um": round(final_lat_um, 2),
@@ -740,10 +800,17 @@ def run_monte_carlo_yield(
     device, backend_label = resolve_compute_device(config.prefer_gpu)
     rng = np.random.default_rng(seed)
 
-    hole_d = rng.normal(config.hole_diameter_mm, sigma_hole_um * 1e-3, size=n).astype(np.float32)
-    peg_d = rng.normal(config.peg_diameter_mm, sigma_peg_um * 1e-3, size=n).astype(np.float32)
-    # Keep peg_d physically <= hole_d + 0.01mm
-    peg_d = np.minimum(peg_d, hole_d + 0.005).astype(np.float32)
+    if num_trials <= 0:
+        raise ValueError(f"num_trials must be > 0, got {num_trials}")
+    if any(v < 0.0 or not math.isfinite(float(v)) for v in (sigma_hole_um, sigma_peg_um, sigma_offset_mm, sigma_tilt_mrad, sigma_mu)):
+        raise ValueError("Monte Carlo sigma values must be finite and >= 0")
+
+    hole_d = np.maximum(
+        rng.normal(config.hole_diameter_mm, sigma_hole_um * 1e-3, size=n), 0.1
+    ).astype(np.float32)
+    peg_d = np.maximum(
+        rng.normal(config.peg_diameter_mm, sigma_peg_um * 1e-3, size=n), 0.1
+    ).astype(np.float32)
     c_h = np.full(n, config.hole_chamfer_mm, dtype=np.float32)
     c_p = np.full(n, config.peg_chamfer_mm, dtype=np.float32)
     dx = rng.normal(config.init_offset_x_mm, sigma_offset_mm, size=n).astype(np.float32)

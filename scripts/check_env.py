@@ -45,7 +45,9 @@ def main() -> int:
             "numpy": _probe_module("numpy"),
             "scipy": _probe_module("scipy"),
             "python_fcl": _probe_module("fcl"),
+            "mujoco": _probe_module("mujoco"),
             "warp_lang": _probe_module("warp"),
+            "newton": _probe_module("newton"),
             "openusd_pxr": _probe_module("pxr.Usd"),
             "asm_kernel_cpp": _probe_module("asm_kernel"),
         },
@@ -101,7 +103,7 @@ def main() -> int:
 
     dev_ready = all(
         report["runtime_stack"][k]["installed"]
-        for k in ("occt_ocp", "numpy", "scipy", "python_fcl", "warp_lang", "openusd_pxr")
+        for k in ("occt_ocp", "numpy", "scipy", "python_fcl", "mujoco", "warp_lang", "newton", "openusd_pxr")
     ) and report["toolchains"]["node"]["installed"]
 
     missing_native_cpp: list[str] = []

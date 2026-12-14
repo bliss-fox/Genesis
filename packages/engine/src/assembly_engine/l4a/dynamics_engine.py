@@ -67,6 +67,45 @@ class DynamicsSimulationConfig:
     screw_efficiency: float = 0.90
     preload_torque_nm: float = 0.04
 
+    def __post_init__(self) -> None:
+        if self.profile not in ("trapezoidal", "s_curve", "triangular"):
+            raise ValueError(f"Unsupported motion profile {self.profile!r}")
+        for fname, fval in (
+            ("stroke_start_mm", self.stroke_start_mm),
+            ("stroke_end_mm", self.stroke_end_mm),
+            ("move_time_s", self.move_time_s),
+            ("dwell_time_s", self.dwell_time_s),
+            ("payload_mass_kg", self.payload_mass_kg),
+            ("process_opposing_force_n", self.process_opposing_force_n),
+            ("guide_friction_mu", self.guide_friction_mu),
+            ("screw_efficiency", self.screw_efficiency),
+            ("preload_torque_nm", self.preload_torque_nm),
+        ):
+            if not math.isfinite(float(fval)):
+                raise ValueError(f"{fname} must be finite, got {fval!r}")
+        if any(not math.isfinite(float(v)) for v in self.payload_offset_local_mm):
+            raise ValueError("payload_offset_local_mm must contain finite numbers")
+        if any(not math.isfinite(float(v)) for v in self.gravity_m_s2):
+            raise ValueError("gravity_m_s2 must contain finite numbers")
+        if self.move_time_s <= 0.0:
+            raise ValueError(f"move_time_s must be > 0, got {self.move_time_s}")
+        if self.dwell_time_s < 0.0:
+            raise ValueError(f"dwell_time_s must be >= 0, got {self.dwell_time_s}")
+        if isinstance(self.steps, bool) or not (2 <= int(self.steps) <= 2000):
+            raise ValueError(f"steps must be an integer in [2, 2000], got {self.steps!r}")
+        if self.payload_mass_kg < 0.0:
+            raise ValueError(f"payload_mass_kg must be >= 0, got {self.payload_mass_kg}")
+        if self.guide_friction_mu < 0.0:
+            raise ValueError(f"guide_friction_mu must be >= 0, got {self.guide_friction_mu}")
+        if not (0.0 < self.screw_efficiency <= 1.0):
+            raise ValueError(f"screw_efficiency must lie in (0.0, 1.0], got {self.screw_efficiency}")
+        if self.preload_torque_nm < 0.0:
+            raise ValueError(f"preload_torque_nm must be >= 0, got {self.preload_torque_nm}")
+        if abs(self.stroke_end_mm - self.stroke_start_mm) <= 1e-6:
+            raise ValueError(
+                f"L4-A dynamics requires non-zero stroke/angle travel (stroke_start_mm={self.stroke_start_mm}, stroke_end_mm={self.stroke_end_mm})"
+            )
+
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> DynamicsSimulationConfig:
         if not data:
@@ -79,17 +118,17 @@ class DynamicsSimulationConfig:
             profile=str(data.get("profile") or "trapezoidal"),
             stroke_start_mm=float(data.get("stroke_start_mm", 0.0)),
             stroke_end_mm=float(data.get("stroke_end_mm", 110.0)),
-            move_time_s=max(0.05, float(data.get("move_time_s", 0.45))),
-            dwell_time_s=max(0.0, float(data.get("dwell_time_s", 0.15))),
+            move_time_s=float(data.get("move_time_s", 0.45)),
+            dwell_time_s=float(data.get("dwell_time_s", 0.15)),
             include_return_move=bool(data.get("include_return_move", True)),
-            steps=max(11, min(241, int(data.get("steps", 61)))),
-            payload_mass_kg=max(0.0, float(data.get("payload_mass_kg", 4.5))),
+            steps=int(data.get("steps", 61)),
+            payload_mass_kg=float(data.get("payload_mass_kg", 4.5)),
             payload_offset_local_mm=(float(po[0]), float(po[1]), float(po[2])),
             process_opposing_force_n=float(data.get("process_opposing_force_n", 25.0)),
             gravity_m_s2=(float(gv[0]), float(gv[1]), float(gv[2])),
-            guide_friction_mu=max(0.0, float(data.get("guide_friction_mu", 0.015))),
-            screw_efficiency=max(0.2, min(1.0, float(data.get("screw_efficiency", 0.90)))),
-            preload_torque_nm=max(0.0, float(data.get("preload_torque_nm", 0.04))),
+            guide_friction_mu=float(data.get("guide_friction_mu", 0.015)),
+            screw_efficiency=float(data.get("screw_efficiency", 0.90)),
+            preload_torque_nm=float(data.get("preload_torque_nm", 0.04)),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -126,6 +165,7 @@ class DynamicsFrame:
     axial_thrust_n: float
     bushing: BushingFrameResult
     poses: dict[str, Transform3D] = field(repr=False)
+    l2_converged: bool = True
 
     def summary_dict(self) -> dict[str, Any]:
         return {
@@ -138,6 +178,7 @@ class DynamicsFrame:
             "motor_speed_rpm": round(self.motor_speed_rpm, 2),
             "motor_torque_nm": round(self.motor_torque_nm, 5),
             "axial_thrust_n": round(self.axial_thrust_n, 3),
+            "l2_converged": self.l2_converged,
             "bushing": self.bushing.to_dict(),
         }
 
@@ -164,10 +205,20 @@ class L4ADynamicsResult:
     config: DynamicsSimulationConfig
     elapsed_ms: float
     frames: list[DynamicsFrame]
+    converged: bool = True
+    l2_all_converged: bool = True
+    failed_frame_indices: list[int] = field(default_factory=list)
+    verification_status: str = "passed"  # "passed" | "engineering_failed" | "computation_failed"
+    diagnostics: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "backend": self.backend,
+            "converged": self.converged,
+            "l2_all_converged": self.l2_all_converged,
+            "failed_frame_indices": list(self.failed_frame_indices),
+            "verification_status": self.verification_status,
+            "diagnostics": list(self.diagnostics),
             "drive_joint_id": self.drive_joint_id,
             "drive_joint_type": self.drive_joint_type,
             "moving_body_id": self.moving_body_id,
@@ -258,13 +309,23 @@ def run_l4a_dynamics(
 
     # 1. Locate primary driven kinematic joint & moving load-bearing body
     joints = list(doc.kinematic_joints.values())
+    active_driven = [j for j in joints if j.is_driven and j.enabled]
     drive_joint = None
     if cfg.drive_joint_id:
         drive_joint = doc.kinematic_joints.get(cfg.drive_joint_id)
         if drive_joint is None:
             raise ValueError(f"Requested L4-A drive_joint_id {cfg.drive_joint_id!r} not found")
+        if not drive_joint.enabled:
+            raise ValueError(
+                f"Requested L4-A drive joint {drive_joint.joint_id!r} is disabled (enabled=False)"
+            )
     if drive_joint is None:
-        drive_joint = next((j for j in joints if j.is_driven and j.enabled), None)
+        if len(active_driven) > 1:
+            raise ValueError(
+                f"L4-A single-axis MuJoCo dynamics found multiple active driven joints "
+                f"({[j.joint_id for j in active_driven]}); specify drive_joint_id or couple extra drives."
+            )
+        drive_joint = active_driven[0] if active_driven else None
     if drive_joint is None:
         drive_joint = next((j for j in joints if j.enabled and j.joint_type == "prismatic"), None)
     if drive_joint is None:
@@ -277,13 +338,31 @@ def run_l4a_dynamics(
     is_revolute = drive_joint.joint_type == "revolute"
 
     moving_body_id = drive_joint.child_instance_id
-    moving_inst = doc.instances[moving_body_id]
+    moving_inst = doc.instances.get(moving_body_id)
+    if moving_inst is None or not moving_inst.visible:
+        raise ValueError(
+            f"Driven child instance {moving_body_id!r} on {drive_joint.joint_id!r} is missing or hidden"
+        )
+    if moving_inst.fixed:
+        raise ValueError(
+            f"Driven child instance {moving_body_id!r} is marked fixed=True (grounded) and cannot move in L4-A dynamics"
+        )
 
-    # Clamp requested stroke/angle to physical hard limits
+    # Clamp requested stroke/angle to physical hard limits and verify non-zero effective travel remains
+    req_forward = cfg.stroke_end_mm >= cfg.stroke_start_mm
     if drive_joint.limit_min is not None:
         cfg.stroke_start_mm = max(cfg.stroke_start_mm, drive_joint.limit_min)
+        cfg.stroke_end_mm = max(cfg.stroke_end_mm, drive_joint.limit_min)
     if drive_joint.limit_max is not None:
+        cfg.stroke_start_mm = min(cfg.stroke_start_mm, drive_joint.limit_max)
         cfg.stroke_end_mm = min(cfg.stroke_end_mm, drive_joint.limit_max)
+    if abs(cfg.stroke_end_mm - cfg.stroke_start_mm) <= 1e-6 or (
+        req_forward and cfg.stroke_end_mm < cfg.stroke_start_mm
+    ):
+        raise ValueError(
+            f"Requested stroke range collapses to zero effective travel after clamping to joint limits "
+            f"[{drive_joint.limit_min}, {drive_joint.limit_max}]"
+        )
 
     # 2. Extract exact OCCT 7.9 mass & 3x3 inertia tensors for every visible body!
     body_mass_props: dict[str, dict[str, Any]] = {}
@@ -443,13 +522,20 @@ def run_l4a_dynamics(
         lim_max_si = drive_joint.limit_max * 1e-3 if drive_joint.limit_max is not None else None
         reflected_armature = 0.0
 
-    # Baseline initial pose at q = 0 for MuJoCo body initialization
+    # Baseline initial pose at q = 0 for MuJoCo body initialization & free-DOF verification
     init_l2 = solve_mechanism(
         doc,
         drive_targets={drive_joint.joint_id: 0.0},
         skip_free_reduction=False,
     )
+    if init_l2.reduction.actual_dof > 1:
+        raise ValueError(
+            f"L4-A single-drive MuJoCo dynamics requires a 1-DOF mechanism, but free kinematic reduction "
+            f"detected {init_l2.reduction.actual_dof} independent DOFs; constrain or couple extra DOFs first."
+        )
     init_body_tf = init_l2.poses[moving_body_id]
+    failed_l2_frames: list[int] = []
+    diagnostics: list[dict[str, Any]] = []
 
     mj_dyn = MuJoCoMechanismDynamics(
         joint_type=drive_joint.joint_type,
@@ -500,6 +586,8 @@ def run_l4a_dynamics(
             angle_refs_rad=angle_refs_rad,
             skip_free_reduction=(idx > 0),
         )
+        if not l2_res.converged:
+            failed_l2_frames.append(idx)
         prev_poses = l2_res.poses
         for jid, val_u in l2_res.joint_coordinates.items():
             jj = doc.kinematic_joints.get(jid)
@@ -742,10 +830,40 @@ def run_l4a_dynamics(
                 axial_thrust_n=axial_thrust_n,
                 bushing=bushing_res,
                 poses=defl_poses,
+                l2_converged=l2_res.converged,
             )
         )
 
     envelope_report = evaluate_motor_envelope(motor, times_s, speeds_rpm, torques_nm)
+    l2_all_converged = bool(init_l2.converged) and len(failed_l2_frames) == 0
+    if not l2_all_converged:
+        converged = False
+        v_status = "computation_failed"
+        diagnostics.append(
+            {
+                "code": "L2_TRAJECTORY_NOT_CONVERGED",
+                "drive_joint_id": drive_joint.joint_id,
+                "failed_frame_indices": failed_l2_frames,
+                "overconstraint_conflict_count": len(init_l2.reduction.overconstraint_conflicts),
+                "message": (
+                    f"L2 kinematic trajectory failed to converge ({len(failed_l2_frames)}/{n_steps} frames failed; "
+                    f"status={init_l2.status!r}); L4-A dynamics cannot certify a non-converged mechanism."
+                ),
+            }
+        )
+    elif not envelope_report.passed:
+        converged = True
+        v_status = "engineering_failed"
+        diagnostics.append(
+            {
+                "code": "MOTOR_ENVELOPE_EXCEEDED",
+                "motor_id": motor.motor_id,
+                "message": "; ".join(envelope_report.diagnostics),
+            }
+        )
+    else:
+        converged = True
+        v_status = "passed"
 
     return L4ADynamicsResult(
         backend=f"l4a_mujoco_{mj_dyn.mujoco_version}_bushing_occt79",
@@ -767,4 +885,9 @@ def run_l4a_dynamics(
         config=cfg,
         elapsed_ms=(time.perf_counter() - t0) * 1000.0,
         frames=frames,
+        converged=converged,
+        l2_all_converged=l2_all_converged,
+        failed_frame_indices=failed_l2_frames,
+        verification_status=v_status,
+        diagnostics=diagnostics,
     )

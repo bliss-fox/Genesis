@@ -19,10 +19,10 @@
 | **L0 事务与修饰栈** | STM 原子回滚（崩溃检查点持久化 Undo 栈）+ 嵌套 `SubAssemblyNode` 装配树 + 非破坏性修饰栈 + STEP 热重载 + 无 TNP 演化 | `[已落地]` | 崩溃重启后 Undo 历史完好可退回 |
 | **L1 B-Rep / Port / 算子** | Python `OCP`（原生 OCCT 7.9）XCAF 多零件读写 + 5 算子（含流形沉头孔修复与 `StockBridgeOp` 双向修补）+ `Decimal` Port + $\mathbf{K}_{6\times 6}$ + 单面多孔组 / 倒角 / 沉头 / `fastener-axis` 提取 + 手动面/边提 Port | `[已落地]` | ML 模型延后（ADR-004） |
 | **L2 机构运动学** | **C++20 `Eigen3` QR/SVD 秩揭示降阶（`asm_kernel_eigen_cpp`）** + SE(3) 求解器（丝杠/同步带耦合、居中、硬限位） | `[已落地 / C++ Eigen 加速]` | 按需按大闭环压测决定是否编入 `OndselSolver`（ADR-001） |
-| **L3 干涉与可装性** | 世界 AABB 预筛 + `python-fcl` BVH（510 件实测 ~166 ms）+ OCCT 窄相精确 `mm³` + 轴向走廊 + 外部 STEP 螺钉螺纹白名单 + Port 公差压配自动推导 | `[已落地 / 已实测压测]` | 后续按需评估凸分解 CCD |
-| **L4-A 整机动力学** | **原生 C++ `MuJoCo 4.1` 多体动力学（同时支持平移与旋转驱动 + 精确 OCCT 3×3 空间惯量 + 偏心负载）** + 6×6 `ChLinkBushing` 静不定支承载荷分配 + 精确 `Fraction` 电机 $\tau-\omega$ 包络校核 | `[已落地 / MuJoCo 4.1]` | 按 ADR-003 替代 conda-only `pychrono` |
-| **L4-B 紧配合接触** | **真实 `NVIDIA Newton 1.9`（GPU/CPU 任意 3D OCCT B-Rep 稀疏 SDF + XPBD 接触）** + **高精 Warp BVH 精确三角面 ROI SDF（`64×64×80`）** + 256–2048 组 GPU 蒙特卡洛 + LAN 远程卸载 ROI 透传 | `[已落地 / NVIDIA Newton 1.9]` | Windows 统一走 `Newton + Warp`，Drake 延后至 Linux/LAN（ADR-002） |
-| **标准交付 & 验真账单** | **XCAF 树状 STEP AP242** + 实例化 OpenUSD + 实例化 Binary glTF 2.0 (`.glb`) + 严格 `passed/incomplete/failed` 验真账单（含 `l3_corridor`） | `[已落地]` | 均已通过真实多零件外部 STEP 实测 |
+| **L3 干涉与可装性** | 世界 AABB + 嵌套包络预筛 + `python-fcl` BVH（510 件实测 ~166 ms）+ OCCT 窄相精确 `mm³`（显式拦截空场景/缺失 B-Rep/布尔失败）+ **L2 收敛前置强制门禁** + 轴向走廊 + 外部 STEP 螺纹/压配白名单 | `[已落地 / 真值加固]` | 后续按需评估凸分解 CCD |
+| **L4-A 整机动力学** | **原生 C++ `MuJoCo 4.1` 多体动力学（平移+旋转驱动 + 精确 OCCT 3×3 空间惯量 + 偏心负载 + L2 轨迹收敛核验 + 严禁多自由度/零行程静默误算）** + 6×6 `ChLinkBushing` + 精确 `Fraction` 电机包络 | `[已落地 / 真值加固]` | 按 ADR-003 替代 conda-only `pychrono`；多独立驱动在 Slice 8 扩展 |
+| **L4-B 紧配合接触** | **真实 `NVIDIA Newton 1.9`（GPU/CPU 任意 B-Rep 稀疏 SDF + XPBD）** + **高精 Warp BVH 精确三角面 ROI SDF（`64×64×80`）+ Lamé 过盈径向箍紧阻力（零静默削轴径）** + 256–2048 组 GPU 蒙特卡洛 + LAN 卸载 | `[已落地 / 真值加固]` | Windows 统一走 `Newton + Warp`，Drake 延后至 Linux/LAN（ADR-002） |
+| **标准交付 & 验真账单** | **XCAF 树状 STEP AP242** + 实例化 OpenUSD + 实例化 Binary glTF 2.0 (`.glb`) + **结构/位姿双指纹失效追踪 + 五态（`not_checked/stale/computation_failed/engineering_failed/passed`）验真账单** | `[已落地 / 真值加固]` | 均已通过真实多零件外部 STEP 实测 |
 
 ---
 
@@ -215,3 +215,8 @@ flowchart TD
    - 重新编译安装 `asm_kernel.cp312-win_amd64.pyd`（`ASM_KERNEL_WITH_EIGEN=ON`，FetchContent 头文件 Eigen 3.4.0），`has_eigen_support() == True`，生产 L2 雅可比降阶实跑 `asm_kernel_eigen_cpp`；同步修复 `build_native.ps1` 与 `check_env.py` 自动探测 VS 2022 Build Tools 工具链；
    - L4-A 接入原生 C++ **`MuJoCo 4.1`**（`l4a/mujoco_multibody.py`，见 ADR-003），同时支持 `prismatic` 直线与 `revolute` 旋转驱动、精确 OCCT 3×3 空间惯量张量、偏心载荷与 `ChLinkBushing` 静不定支反力；
    - L4-B 接入真实 **`NVIDIA Newton 1.9`**（`l4b/newton_contact.py`，实测 RTX 5060 Ti `cuda:0` 稀疏窄带 SDF + XPBD 任意 B-Rep 接触），并将 `l4b/roi_sdf.py` 升级为 `64×64×80` 细网格 + Warp BVH 精确三角面点面距离。
+5. **Slice 5 — 工程真值、验真可靠性与求解器诚实度加固（已完成）**
+   - 封堵 L2 未收敛/零帧时 L3 扫掠或 L4-A 动力学仍可能给出通过结论的漏洞，显式输出 `l2_all_converged`、`failed_frame_indices` 与结构化 `diagnostics`；
+   - 建立 `structural_fingerprint` + `pose_fingerprint` 双层确定性状态指纹与已过期历史归档（`_stale_reports`），确保非 STM 实时位姿拖动（`commit_stm=False` / `drag_kinematics` / `apply_sweep_frame`）、材料密度修改（`update_part_material`）及任意参数变更后自动失效并标记为 `stale`；
+   - 验真账单升级至 Schema v3（100% 向后兼容），严格区分 `not_checked`、`stale`、`computation_failed`、`engineering_failed`、`passed` 五态，并核查空场景、断链 `AssemblyMate`、悬空 `KinematicJoint` / `KinematicCoupling`；
+   - 补齐 L3 嵌套同心实体包含检测与缺失 B-Rep / OCCT 布尔失败 `evaluation_error` 拦截；移除 L4-B 蒙特卡洛对过大轴径的静默截断，加入真实 Lamé 厚壁圆筒径向箍紧摩擦阻力与严格输入校验；补齐 `/health` `solver_capabilities` 清单与 `check_env.py` `mujoco`/`newton` 体检。

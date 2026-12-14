@@ -231,15 +231,23 @@ class FCLBroadphaseEngine:
 
                 dist_res = fcl.DistanceResult()
                 dist = float(fcl.distance(obj_a, obj_b, dist_req, dist_res))
-                if dist <= clearance_eps_mm:
+                # Also catch strictly nested concentric solids (small solid completely inside a larger solid
+                # where hollow triangle surface shells do not touch, so FCL surface distance > clearance_eps_mm)
+                a_in_b = bool(
+                    np.all(w_mins[i] >= w_mins[j] - eps) and np.all(w_maxs[i] <= w_maxs[j] + eps)
+                )
+                b_in_a = bool(
+                    np.all(w_mins[j] >= w_mins[i] - eps) and np.all(w_maxs[j] <= w_maxs[i] + eps)
+                )
+                if dist <= clearance_eps_mm or a_in_b or b_in_a:
                     pa = tuple(float(v) for v in dist_res.nearest_points[0])
                     pb = tuple(float(v) for v in dist_res.nearest_points[1])
                     candidates.append(
                         BroadphaseCandidate(
                             instance_a_id=id_a,
                             instance_b_id=id_b,
-                            bvh_colliding=False,
-                            bvh_distance_mm=dist,
+                            bvh_colliding=bool(a_in_b or b_in_a),
+                            bvh_distance_mm=0.0 if (a_in_b or b_in_a) else dist,
                             nearest_point_a_mm=(pa[0], pa[1], pa[2]),
                             nearest_point_b_mm=(pb[0], pb[1], pb[2]),
                         )

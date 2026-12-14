@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
+import json
 from typing import Any
 import uuid
 
@@ -389,6 +391,186 @@ class AssemblyDocument:
     kinematic_joints: dict[str, KinematicJoint] = field(default_factory=dict)
     couplings: dict[str, KinematicCoupling] = field(default_factory=dict)
     interference_whitelist: list[InterferenceWhitelistEntry] = field(default_factory=list)
+
+    @staticmethod
+    def _round_tf(tf: Transform3D) -> dict[str, list[float]]:
+        return {
+            "t": [round(float(v), 6) for v in tf.translation_mm],
+            "q": [round(float(v), 7) for v in tf.quaternion_xyzw],
+        }
+
+    def structural_fingerprint(self) -> str:
+        """Deterministic SHA-256 digest of geometry, materials, ports, modifiers, constraints & grounded poses.
+
+        Intentionally excludes lazy read-only `local_port_sdf_rois` caches and free moving-body scrubbed poses.
+        """
+        defs_payload = {}
+        for did in sorted(self.definitions.keys()):
+            d = self.definitions[did]
+            mods_payload = []
+            for m in d.modifiers:
+                md = m.to_dict()
+                md.pop("diagnostic", None)
+                mods_payload.append(md)
+            ports_payload = [
+                {
+                    "port_uuid": p.port_uuid,
+                    "interface_type": p.interface_type,
+                    "origin_mm": [round(float(v), 6) for v in p.origin_mm],
+                    "x_axis": [round(float(v), 6) for v in p.x_axis],
+                    "z_axis": [round(float(v), 6) for v in p.z_axis],
+                    "size": p.size,
+                    "pattern": p.pattern,
+                    "stiffness": p.stiffness.to_dict() if p.stiffness else None,
+                    "health": p.health,
+                }
+                for p in d.ports
+            ]
+            defs_payload[did] = {
+                "source": d.source.to_dict(),
+                "material_name": d.material_name,
+                "density_kg_m3": round(float(d.density_kg_m3), 4),
+                "modifiers": mods_payload,
+                "ports": ports_payload,
+                "shape_revision": d.geometry_cache.shape_revision,
+                "volume_mm3": round(float(d.geometry_cache.volume_mm3), 4),
+            }
+
+        subs_payload = {
+            sid: {
+                "parent": s.parent_node_id,
+                "tf": self._round_tf(s.transform),
+                "flexible": s.flexible,
+                "visible": s.visible,
+            }
+            for sid, s in sorted(self.subassemblies.items())
+        }
+        insts_payload = {
+            iid: {
+                "def": ins.definition_id,
+                "fixed": ins.fixed,
+                "visible": ins.visible,
+                "owner_mod": ins.owner_modifier_id,
+                "owner_inst": ins.owner_instance_id,
+                "sub": ins.parent_subassembly_id,
+                "flex": ins.flexible_subassembly,
+                "grounded_tf": self._round_tf(ins.transform) if ins.fixed else None,
+            }
+            for iid, ins in sorted(self.instances.items())
+        }
+        payload = {
+            "document_id": self.document_id,
+            "revision": self.revision,
+            "subassemblies": subs_payload,
+            "definitions": defs_payload,
+            "instances": insts_payload,
+            "mates": {mid: m.to_dict() for mid, m in sorted(self.mates.items())},
+            "joints": {jid: j.to_dict() for jid, j in sorted(self.kinematic_joints.items())},
+            "couplings": {cid: c.to_dict() for cid, c in sorted(self.couplings.items())},
+            "whitelist": [w.to_dict() for w in self.interference_whitelist],
+        }
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
+    def pose_fingerprint(self) -> str:
+        """Deterministic SHA-256 digest of structural state PLUS all visible instances' live transforms."""
+        poses_payload = {
+            iid: self._round_tf(ins.transform)
+            for iid, ins in sorted(self.instances.items())
+            if ins.visible
+        }
+        payload = {
+            "structural": self.structural_fingerprint(),
+            "poses": poses_payload,
+        }
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
+    def inspect_reference_integrity(self) -> dict[str, list[dict[str, Any]]]:
+        """Inspect ports, modifiers, mates, kinematic joints, and couplings for broken or dangling references."""
+        broken_ports = [
+            {"definition_id": d.definition_id, "port_uuid": p.port_uuid, "note": p.health_note}
+            for d in self.definitions.values()
+            for p in d.ports
+            if p.health == "broken"
+        ]
+        failed_modifiers = [
+            {"definition_id": d.definition_id, "op_id": m.op_id, "label": m.label, "diagnostic": m.diagnostic}
+            for d in self.definitions.values()
+            for m in d.modifiers
+            if m.enabled and m.status.value == "failed"
+        ]
+
+        def _check_inst_port(inst_id: str | None, port_uuid: str | None, role: str) -> str | None:
+            if not inst_id or inst_id not in self.instances:
+                return f"Missing {role} instance {inst_id!r}"
+            defn = self.definitions.get(self.instances[inst_id].definition_id)
+            if defn is None:
+                return f"Missing definition for {role} instance {inst_id!r}"
+            port = defn.get_port(port_uuid or "")
+            if port is None:
+                return f"Missing {role} Port {port_uuid!r} on {defn.definition_id!r}"
+            if port.health == "broken":
+                return f"Referenced {role} Port {port_uuid!r} is broken"
+            return None
+
+        broken_mates: list[dict[str, Any]] = []
+        for mate in self.mates.values():
+            err = (
+                _check_inst_port(mate.parent_instance_id, mate.parent_port_uuid, "parent")
+                or _check_inst_port(mate.child_instance_id, mate.child_port_uuid, "child")
+            )
+            if mate.health == "broken" or err is not None:
+                broken_mates.append(
+                    {
+                        "mate_id": mate.mate_id,
+                        "parent_instance_id": mate.parent_instance_id,
+                        "child_instance_id": mate.child_instance_id,
+                        "note": err or mate.health_note or "Mate marked broken",
+                    }
+                )
+
+        broken_joints: list[dict[str, Any]] = []
+        for jnt in self.kinematic_joints.values():
+            if not jnt.enabled:
+                continue
+            err = (
+                _check_inst_port(jnt.parent_instance_id, jnt.parent_port_uuid, "parent")
+                or _check_inst_port(jnt.child_instance_id, jnt.child_port_uuid, "child")
+            )
+            if err is None and (jnt.center_instance_id or jnt.center_port_uuid):
+                err = _check_inst_port(jnt.center_instance_id, jnt.center_port_uuid, "center")
+            if err is not None:
+                broken_joints.append(
+                    {
+                        "joint_id": jnt.joint_id,
+                        "joint_type": jnt.joint_type,
+                        "note": err,
+                    }
+                )
+
+        broken_couplings: list[dict[str, Any]] = []
+        for cpl in self.couplings.values():
+            if not cpl.enabled:
+                continue
+            ja = self.kinematic_joints.get(cpl.joint_a_id)
+            jb = self.kinematic_joints.get(cpl.joint_b_id)
+            if ja is None or not ja.enabled or jb is None or not jb.enabled:
+                broken_couplings.append(
+                    {
+                        "coupling_id": cpl.coupling_id,
+                        "coupling_type": cpl.coupling_type,
+                        "note": f"Dangling or disabled coupled joint ({cpl.joint_a_id!r}, {cpl.joint_b_id!r})",
+                    }
+                )
+
+        return {
+            "broken_ports": broken_ports,
+            "failed_modifiers": failed_modifiers,
+            "broken_mates": broken_mates,
+            "broken_joints": broken_joints,
+            "broken_couplings": broken_couplings,
+        }
 
     def to_dict(self) -> dict[str, Any]:
         return {

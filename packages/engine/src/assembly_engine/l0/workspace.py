@@ -129,12 +129,14 @@ class AssemblyWorkspace:
         self._last_sweep: SweepResult | None = None
         self._last_dynamics: L4ADynamicsResult | None = None
         self._last_dynamics_rev: int | None = None
+        self._last_dynamics_struct_fp: str | None = None
         self._last_l2_solve: dict[str, Any] | None = None
         self._last_l3_static: dict[str, Any] | None = None
         self._last_l3_swept: dict[str, Any] | None = None
         self._last_l3_corridor: dict[str, Any] | None = None
         self._last_l4b_insertion: dict[str, Any] | None = None
         self._last_l4b_monte_carlo: dict[str, Any] | None = None
+        self._stale_reports: dict[str, dict[str, Any]] = {}
         self._remote_compute_url: str | None = None
         self._remote_compute_auth_token: str | None = None
         self._remote_offload_enabled: bool = False
@@ -146,11 +148,53 @@ class AssemblyWorkspace:
     def document(self) -> AssemblyDocument:
         return self.stm.document
 
-    def _invalidate_verification_caches(self) -> None:
+    def _stamp_verification_metadata(
+        self,
+        report_dict: dict[str, Any],
+        *,
+        include_pose: bool = False,
+    ) -> dict[str, Any]:
+        report_dict["verified_at_revision"] = self.document.revision
+        report_dict["verified_structural_fingerprint"] = self.document.structural_fingerprint()
+        if include_pose:
+            report_dict["verified_pose_fingerprint"] = self.document.pose_fingerprint()
+        return report_dict
+
+    def _archive_report_as_stale(self, key: str, report: dict[str, Any] | None) -> None:
+        if report is not None:
+            archived = dict(report)
+            archived["_archived_stale"] = True
+            self._stale_reports[key] = archived
+
+    def _invalidate_pose_dependent_caches(self) -> None:
+        """Invalidate pose-sensitive static & corridor checks when live instance poses change outside STM."""
+        self._archive_report_as_stale("l3_static", self._last_l3_static)
+        self._archive_report_as_stale("l3_corridor", self._last_l3_corridor)
+        self._last_l3_static = None
+        self._last_l3_corridor = None
+
+    def _invalidate_verification_caches(self, *, clear_stale_history: bool = False) -> None:
         """Invalidate all cached L2/L3/L4 verification artifacts whenever the document changes."""
+        if clear_stale_history:
+            self._stale_reports.clear()
+        else:
+            self._archive_report_as_stale("l2_kinematics", self._last_l2_solve)
+            self._archive_report_as_stale("l3_static", self._last_l3_static)
+            self._archive_report_as_stale("l3_swept", self._last_l3_swept)
+            self._archive_report_as_stale("l3_corridor", self._last_l3_corridor)
+            if self._last_dynamics is not None:
+                l4a_d = self._last_dynamics.to_dict()
+                l4a_d["verified_at_revision"] = self._last_dynamics_rev
+                if self._last_dynamics_struct_fp is not None:
+                    l4a_d["verified_structural_fingerprint"] = self._last_dynamics_struct_fp
+                self._archive_report_as_stale("l4a_dynamics", l4a_d)
+            self._archive_report_as_stale("l4b_insertion", self._last_l4b_insertion)
+            self._archive_report_as_stale("l4b_monte_carlo", self._last_l4b_monte_carlo)
+
         self._last_sweep = None
         self._last_dynamics = None
         self._last_dynamics_rev = None
+        self._last_dynamics_struct_fp = None
         self._last_l2_solve = None
         self._last_l3_static = None
         self._last_l3_swept = None
@@ -179,7 +223,7 @@ class AssemblyWorkspace:
     def recover_from_checkpoint(self) -> bool:
         recovered = self.stm.restore_from_checkpoint()
         if recovered:
-            self._invalidate_verification_caches()
+            self._invalidate_verification_caches(clear_stale_history=True)
             self._rebuild_all_geometry(self.document)
             self._publish_streams(meshes_dirty=True)
         return recovered
@@ -290,8 +334,7 @@ class AssemblyWorkspace:
             self._rebuild_all_geometry(doc, force_extract_ports=True)
 
         self._execute_atomic("Load Demo Assembly", _tx)
-        self._last_sweep = None
-        self._last_dynamics = None
+        self._invalidate_verification_caches(clear_stale_history=True)
         self._angle_refs_rad.clear()
         self._publish_streams(meshes_dirty=True)
         return self.get_state_snapshot()
@@ -591,8 +634,7 @@ class AssemblyWorkspace:
             )
 
         self._execute_atomic("Load M2 Dual-Rail Ballscrew Gantry Demo", _tx)
-        self._last_sweep = None
-        self._last_dynamics = None
+        self._invalidate_verification_caches(clear_stale_history=True)
         self._angle_refs_rad.clear()
         self._publish_streams(meshes_dirty=True)
         return self.get_state_snapshot()
@@ -912,6 +954,33 @@ class AssemblyWorkspace:
             port.stiffness = StiffnessMatrix6x6.from_diagonal(kd, cd)  # type: ignore[arg-type]
 
         self._execute_atomic(f"Update K_6x6 Stiffness ({port_uuid})", _tx)
+        return self.get_state_snapshot()
+
+    def update_part_material(
+        self,
+        definition_id: str,
+        *,
+        material_name: str | None = None,
+        density_kg_m3: float | None = None,
+    ) -> dict[str, Any]:
+        """Atomically update PartDefinition material name and/or density_kg_m3, invalidating cached L4 dynamics."""
+        if density_kg_m3 is not None:
+            d_val = float(density_kg_m3)
+            if not math.isfinite(d_val) or d_val <= 0.0:
+                raise ValueError(f"density_kg_m3 must be finite and > 0, got {density_kg_m3!r}")
+        if material_name is not None and not str(material_name).strip():
+            raise ValueError("material_name cannot be empty")
+
+        def _tx(doc: AssemblyDocument) -> None:
+            defn = doc.definitions.get(definition_id)
+            if defn is None:
+                raise ValueError(f"Unknown definition_id: {definition_id!r}")
+            if material_name is not None:
+                defn.material_name = str(material_name).strip()
+            if density_kg_m3 is not None:
+                defn.density_kg_m3 = float(density_kg_m3)
+
+        self._execute_atomic(f"Update Material ({definition_id})", _tx)
         return self.get_state_snapshot()
 
     def promote_topology_to_port(
@@ -1497,14 +1566,17 @@ class AssemblyWorkspace:
             self._execute_atomic("Solve L2 Kinematics", _tx)
         else:
             # High-frequency live scrubbing path: update live poses & stream ~5KB ASMK packet without polluting undo stack!
+            old_pose_fp = doc.pose_fingerprint()
             for iid, tf in res.poses.items():
                 if iid in doc.instances:
                     doc.instances[iid].transform = tf
+            if doc.pose_fingerprint() != old_pose_fp:
+                self._invalidate_pose_dependent_caches()
 
         self._publish_streams(meshes_dirty=False)
-        solve_dict = res.to_dict()
-        solve_dict["verified_at_revision"] = self.document.revision
+        solve_dict = self._stamp_verification_metadata(res.to_dict())
         self._last_l2_solve = solve_dict
+        self._stale_reports.pop("l2_kinematics", None)
         return {
             "solve": self._last_l2_solve,
             "shm": self.shm.metadata(),
@@ -1519,6 +1591,7 @@ class AssemblyWorkspace:
     ) -> dict[str, Any]:
         """Real-time interactive viewport drag on the constrained L2 manifold (zero mesh re-upload)."""
         doc = self.document
+        old_pose_fp = doc.pose_fingerprint()
         drag = solve_drag_step(
             doc,
             instance_id=instance_id,
@@ -1532,6 +1605,8 @@ class AssemblyWorkspace:
         for iid, tf in drag.solved.poses.items():
             if iid in doc.instances:
                 doc.instances[iid].transform = tf
+        if doc.pose_fingerprint() != old_pose_fp:
+            self._invalidate_pose_dependent_caches()
         self._publish_streams(meshes_dirty=False)
         return {"drag": drag.to_dict(), "shm": self.shm.metadata()}
 
@@ -1561,6 +1636,7 @@ class AssemblyWorkspace:
         frames = self._last_sweep.frames
         idx = max(0, min(len(frames) - 1, int(step_index)))
         frame = frames[idx]
+        old_pose_fp = self.document.pose_fingerprint()
         for iid, tf in frame.poses.items():
             if iid in self.document.instances:
                 self.document.instances[iid].transform = tf
@@ -1568,6 +1644,8 @@ class AssemblyWorkspace:
             j = self.document.kinematic_joints.get(jid)
             if j and j.joint_type in ("revolute", "cylindrical"):
                 self._angle_refs_rad[jid] = math.radians(val_user)
+        if self.document.pose_fingerprint() != old_pose_fp:
+            self._invalidate_pose_dependent_caches()
         self._publish_streams(meshes_dirty=False)
         return {"frame": frame.summary_dict(), "shm": self.shm.metadata()}
 
@@ -1581,9 +1659,9 @@ class AssemblyWorkspace:
             self._visual_meshes,
             clearance_eps_mm=clearance_eps_mm,
         )
-        rep_dict = report.to_dict()
-        rep_dict["verified_at_revision"] = self.document.revision
+        rep_dict = self._stamp_verification_metadata(report.to_dict(), include_pose=True)
         self._last_l3_static = rep_dict
+        self._stale_reports.pop("l3_static", None)
         return {"static_report": self._last_l3_static}
 
     def verify_l3_swept(
@@ -1606,9 +1684,9 @@ class AssemblyWorkspace:
             sweep,
             clearance_eps_mm=clearance_eps_mm,
         )
-        rep_dict = report.to_dict()
-        rep_dict["verified_at_revision"] = self.document.revision
+        rep_dict = self._stamp_verification_metadata(report.to_dict())
         self._last_l3_swept = rep_dict
+        self._stale_reports.pop("l3_swept", None)
         return {
             "sweep": sweep.to_dict(),
             "swept_report": self._last_l3_swept,
@@ -1631,9 +1709,9 @@ class AssemblyWorkspace:
             retreat_distance_mm=retreat_distance_mm,
             steps=steps,
         )
-        rep_dict = report.to_dict()
-        rep_dict["verified_at_revision"] = self.document.revision
+        rep_dict = self._stamp_verification_metadata(report.to_dict(), include_pose=True)
         self._last_l3_corridor = rep_dict
+        self._stale_reports.pop("l3_corridor", None)
         return {"corridor_report": self._last_l3_corridor}
 
     # ------------------------------------------------------------------
@@ -1653,11 +1731,14 @@ class AssemblyWorkspace:
         )
         self._last_dynamics = result
         self._last_dynamics_rev = self.document.revision
+        self._last_dynamics_struct_fp = self.document.structural_fingerprint()
+        self._stale_reports.pop("l4a_dynamics", None)
         # Stream initial deflected preview frame over SHM without mutating STM document poses!
         if result.frames:
             self._publish_streams(meshes_dirty=False, pose_overrides=result.frames[0].poses)
         dyn_dict = result.to_dict()
         dyn_dict["verified_at_revision"] = self._last_dynamics_rev
+        dyn_dict["verified_structural_fingerprint"] = self._last_dynamics_struct_fp
         return {
             "dynamics": dyn_dict,
             "motor_presets": self.list_motor_presets(),
@@ -1680,6 +1761,61 @@ class AssemblyWorkspace:
     # ------------------------------------------------------------------
     # L4-B Local Port ROI SDF, Tight-Fit Contact Insertion & LAN Offload
     # ------------------------------------------------------------------
+    def get_solver_capabilities(self) -> dict[str, Any]:
+        """Return honest runtime capability manifest matching actual active L1-L4 execution paths."""
+        import mujoco
+        import newton
+
+        native_caps = self.kernel.native_capabilities()
+        dev, warp_label = resolve_compute_device(True)
+        return {
+            "l1_geometry": {
+                "backend": self.kernel.backend_name,
+                "xcaf_step_ap214_ap242": True,
+                "exact_decimal_ports": True,
+            },
+            "l2_jacobian_reduction": {
+                "backend": "asm_kernel_eigen_cpp" if native_caps.get("eigen") else "scipy_python",
+                "virtual_constraint_qr_svd": True,
+            },
+            "l2_kinematics_solver": {
+                "backend": "scipy_se3_lm_python",
+                "supported_joints": [
+                    "fixed",
+                    "relative_fixed",
+                    "coincident",
+                    "coaxial",
+                    "cylindrical",
+                    "revolute",
+                    "prismatic",
+                    "centering",
+                    "normal_angle_limit",
+                ],
+                "supported_couplings": ["screw", "belt", "gear"],
+            },
+            "l3_interference": {
+                "broadphase_backend": "python_fcl_bvh_world_aabb",
+                "narrowphase_backend": "occt_7_9_brep_extrema_common",
+                "nested_solid_containment": True,
+            },
+            "l4a_dynamics": {
+                "multibody_backend": f"mujoco_{mujoco.__version__}_cpp",
+                "compliance_backend": "chlink_bushing_6x6_viscoelastic",
+                "motor_envelope_backend": "exact_fraction_piecewise_linear",
+                "supported_drive_joint_types": ["prismatic", "revolute"],
+                "max_independent_driven_dofs": 1,
+            },
+            "l4b_contact": {
+                "hydroelastic_roi_backend": warp_label,
+                "arbitrary_brep_backend": f"nvidia_newton_{newton.__version__}_sdf_xpbd",
+                "local_device": dev,
+            },
+            "shm_transport": {
+                "writer_backend": self.shm.writer_backend,
+                "protocol": "ASMK_v1_seqlock",
+            },
+        }
+
     def get_compute_capabilities(self) -> dict[str, Any]:
         dev, label = resolve_compute_device(True)
         remote_status = (
@@ -1695,6 +1831,7 @@ class AssemblyWorkspace:
             "remote_compute_url": self._remote_compute_url,
             "remote_offload_enabled": self._remote_offload_enabled,
             "remote_status": remote_status,
+            "solver_capabilities": self.get_solver_capabilities(),
         }
 
     def configure_remote_offload(
@@ -1804,10 +1941,11 @@ class AssemblyWorkspace:
 
         res["roi"] = roi.to_summary_dict()
         res["l4a_deflection_injected"] = injected_l4a
-        res["verified_at_revision"] = self.document.revision
+        self._stamp_verification_metadata(res)
         if fallback_note:
             res["fallback_note"] = fallback_note
         self._last_l4b_insertion = res
+        self._stale_reports.pop("l4b_insertion", None)
         return {"insertion": res}
 
     def run_l4b_monte_carlo(
@@ -1897,8 +2035,9 @@ class AssemblyWorkspace:
         res["l4a_deflection_injected"] = injected_l4a
         if fallback_note:
             res["fallback_note"] = fallback_note
-        res["verified_at_revision"] = self.document.revision
+        self._stamp_verification_metadata(res)
         self._last_l4b_monte_carlo = res
+        self._stale_reports.pop("l4b_monte_carlo", None)
         return {"monte_carlo": res}
 
     def run_l4b_newton_contact(
@@ -1938,21 +2077,30 @@ class AssemblyWorkspace:
     def export_gltf(self, output_path: str | Path) -> dict[str, Any]:
         return export_assembly_to_gltf(self.document, self._visual_meshes, output_path)
 
-    def export_verification_report(self, output_path: str | Path) -> dict[str, Any]:
-        l4a_dict = None
+    def get_verification_bill(self) -> dict[str, Any]:
+        """Build live L0-L4 Engineering Verification Bill reflecting fresh, stale, and missing checks."""
+        l4a_dict: dict[str, Any] | None = None
         if self._last_dynamics is not None:
             l4a_dict = self._last_dynamics.to_dict()
             l4a_dict["verified_at_revision"] = self._last_dynamics_rev
-        bill = build_verification_bill(
+            if self._last_dynamics_struct_fp is not None:
+                l4a_dict["verified_structural_fingerprint"] = self._last_dynamics_struct_fp
+        else:
+            l4a_dict = self._stale_reports.get("l4a_dynamics")
+
+        return build_verification_bill(
             self.document,
-            l2_solve=self._last_l2_solve,
-            l3_static=self._last_l3_static,
-            l3_swept=self._last_l3_swept,
-            l3_corridor=self._last_l3_corridor,
+            l2_solve=self._last_l2_solve or self._stale_reports.get("l2_kinematics"),
+            l3_static=self._last_l3_static or self._stale_reports.get("l3_static"),
+            l3_swept=self._last_l3_swept or self._stale_reports.get("l3_swept"),
+            l3_corridor=self._last_l3_corridor or self._stale_reports.get("l3_corridor"),
             l4a_dynamics=l4a_dict,
-            l4b_insertion=self._last_l4b_insertion,
-            l4b_monte_carlo=self._last_l4b_monte_carlo,
+            l4b_insertion=self._last_l4b_insertion or self._stale_reports.get("l4b_insertion"),
+            l4b_monte_carlo=self._last_l4b_monte_carlo or self._stale_reports.get("l4b_monte_carlo"),
         )
+
+    def export_verification_report(self, output_path: str | Path) -> dict[str, Any]:
+        bill = self.get_verification_bill()
         res = export_verification_bill(bill, output_path)
         res["bill"] = bill
         return res
