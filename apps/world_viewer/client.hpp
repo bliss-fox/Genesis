@@ -3,10 +3,30 @@
 
 namespace genesis {
 
+// Only an accepted history operation changes a View. A drag owns its plane,
+// initial ray hit and offset until release. Numeric entry reuses that draft.
+struct Edit {
+    world::View base;
+    int generation{}, id{}, seq{};
+    XYZ point{}, grab{};
+    POINT last{};
+    bool numeric{}, replace{}, projectable = true;
+    int field{};
+    std::array<std::string, 2> buffer;
+};
+
 class Client final : public wi::Application {
     wi::RenderPath3D path;
     Viewport viewport;
     world::View design;
+    world::History history;
+    XYZ pivot{};
+    std::optional<XYZ> previous_pin;
+    std::optional<double> last_alpha;
+    std::optional<Edit> draft;
+    std::string edit_error;
+    int edit_serial = 0, preview_serial = 0, delay_result_ms = 0;
+    bool grabbed = false;
     world::Frame initial{}, frame{};
     std::unique_ptr<Trial> active;
     std::vector<std::unique_ptr<Trial>> retired;
@@ -22,12 +42,25 @@ class Client final : public wi::Application {
     double end_s = 0;
     int step_us = 0;
     std::string session;
-    void record(const char* kind, json data = json::object());
+    double elapsed_ms(Clock::time_point time) const;
+    void record(const char* kind, json data = json::object(), Clock::time_point time = Clock::now());
     void load(fs::path file);
     void start();
     void release(const char* reason);
     void harvest(bool closing);
     void render_frame();
+    void pointer_down(HWND h, POINT pos);
+    void pointer_move(POINT pos, Clock::time_point input);
+    void end_capture(HWND h);
+    void cancel_edit(HWND h, const char* reason);
+    void reject_edit(const std::string& reason);
+    void number_entry(HWND h, int field);
+    void edit_char(wchar_t c);
+    bool parse_entry(bool confirming = false);
+    void apply_edit(HWND h);
+    void navigate(bool undo);
+    void changed(const char* action);
+    void key_down(HWND h, WPARAM key);
     float ui_scale() const;
     void font_setup();
     void Compose(wi::graphics::CommandList cmd) override;

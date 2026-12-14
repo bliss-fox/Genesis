@@ -227,7 +227,8 @@ std::string geometry_key(const json& data) {
 json run(const json& input, const PreparedView* view, const Publish& publish, std::stop_token stop) {
     json report{{"records", json::array()}};
     auto& records = report["records"];
-    std::size_t revision = 1;
+    const auto start_revision = view ? view->data.at("revision").get<std::size_t>() : 1;
+    auto revision = start_revision;
     try {
         const auto simulation = validate_request(input);
         const auto& config = input.at("simulation");
@@ -236,9 +237,10 @@ json run(const json& input, const PreparedView* view, const Publish& publish, st
         json design = input.at("design");
         MassProperties props{};
         std::size_t geometry_revision = 0;
-        for (; revision <= edits.size() + 1; ++revision) {
-            if (revision > 1) {
-                const auto& edit = edits.at(revision - 2);
+        for (std::size_t index = 0; index <= edits.size(); ++index) {
+            revision = start_revision + index;
+            if (index) {
+                const auto& edit = edits.at(index - 1);
                 fields(edit, {"part", "hinge"});
                 design.merge_patch(edit);
             }
@@ -254,7 +256,7 @@ json run(const json& input, const PreparedView* view, const Publish& publish, st
             }
             if (records.empty() || records.back().at("design").at("part") != part_data) {
                 props = view ? view->props : compile_geometry(part);
-                geometry_revision = revision;
+                geometry_revision = view ? view->data.at("geometry").at("revision").get<std::size_t>() : revision;
             }
             const auto hinge = parse_hinge(hinge_data, part, props.origin_mm);
             auto record = metadata(design, config, props, revision, geometry_revision);
@@ -296,7 +298,7 @@ json run(const json& input, const PreparedView* view, const Publish& publish, st
             if (rate) record["observations"] = observe_at_rate(snapshots, rate);
             record["status"] = "completed";
             records.push_back(std::move(record));
-            if (revision == edits.size() + 1) {
+            if (index == edits.size()) {
                 report["evaluation"] = evaluate(input, records.back());
                 json trajectory{{"status", "not_checked"}};
                 if (input.contains("trajectory_limits"))
@@ -351,10 +353,21 @@ const json& view_data(const View& view) {
     return view->data;
 }
 
+const json& view_input(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    return view->input;
+}
+
 void validate_view(const json& input, const json& data) {
     const auto& mesh = data.at("mesh");
+    const auto& revision = data.at("revision");
+    // Initial views retain the original M2.1a wire format. Edited views bind
+    // the generation to the input, even when undo restores the same content.
+    const bool identity = revision == 1 ? !data.contains("revision_fingerprint") :
+        revision.is_number_unsigned() && revision > 1 &&
+        data.value("revision_fingerprint", "") == fingerprint({revision, data.at("experiment_fingerprint")});
     if (data.at("frame") != "world_xy_midplane_z0" ||
-        data.at("revision") != 1 || data.at("geometry").at("revision") != 1 ||
+        !identity || data.at("geometry").at("revision") != 1 ||
         data.at("design") != input.at("design") || data.at("simulation") != input.at("simulation") ||
         data.at("design_fingerprint") != fingerprint(input.at("design")) ||
         data.at("simulation_fingerprint") != fingerprint(input.at("simulation")) ||
@@ -362,6 +375,113 @@ void validate_view(const json& input, const json& data) {
         mesh.at("part_id") != input.at("design").at("part").at("id") ||
         mesh.at("geometry_key") != geometry_key(data))
         throw std::invalid_argument("mesh, design or experiment identity mismatch");
+}
+
+struct History::State {
+    View current;
+    // The axis point is the entire mutable payload. Keep the exact JSON
+    // number representations so restoring a pivot also restores its digest.
+    std::vector<json> past, future;
+
+    const json& pivot() const {
+        return current->input.at("design").at("hinge").at("pivot_mm");
+    }
+
+    void commit(const json& next, std::vector<json>& reverse) {
+        auto updated = std::make_shared<PreparedView>(*current);
+        auto& input = updated->input;
+        input["design"]["hinge"]["pivot_mm"] = next;
+        auto& data = updated->data;
+        const auto revision = data.at("revision").get<std::size_t>() + 1;
+        data["revision"] = revision;
+        data["design"] = input.at("design");
+        data["design_fingerprint"] = fingerprint(data.at("design"));
+        data["experiment_fingerprint"] = fingerprint(input);
+        data["revision_fingerprint"] = fingerprint({revision, data.at("experiment_fingerprint")});
+        validate_view(input, data);
+        // Finish all validation and allocations before exposing the new view.
+        reverse.push_back(pivot());
+        current = std::move(updated);
+    }
+};
+
+void History::reset(View view) {
+    if (!view) throw std::invalid_argument("missing initial design");
+    state = std::make_shared<State>(std::move(view));
+}
+
+View History::current() const { return state ? state->current : View{}; }
+bool History::can_undo() const { return state && !state->past.empty(); }
+bool History::can_redo() const { return state && !state->future.empty(); }
+
+void validate_pivot(const View& base, Vec3 pivot_mm) {
+    if (!base) throw std::invalid_argument("missing design");
+    const auto& props = base->props;
+    Vec3 local_m;
+    for (int i = 0; i < 3; ++i) {
+        if (!std::isfinite(pivot_mm[i])) throw std::invalid_argument("pivot_mm must be finite");
+        local_m[i] = (pivot_mm[i] - props.origin_mm[i]) * 1e-3;
+    }
+    // The local pose stream must admit a binary32 display. Reject distances
+    // whose squared length overflows or whose spacing loses the body itself.
+    const auto& I = props.inertia_kg_m2;
+    const double rms = std::sqrt((I[0][0] + I[1][1] + I[2][2]) / (2 * props.mass_kg));
+    const double length = std::hypot(local_m[0], local_m[1], local_m[2]);
+    if (!std::isfinite(length) || length > std::sqrt(std::numeric_limits<float>::max()) ||
+        std::nextafter(float(length), std::numeric_limits<float>::infinity()) - float(length) >= rms)
+        throw std::invalid_argument("pivot_mm outside local display precision");
+}
+
+bool History::move(const View& base, Vec3 pivot_mm) {
+    if (!base || base != current()) throw std::invalid_argument("stale hinge edit");
+    validate_pivot(base, pivot_mm);
+    const auto& design = base->input.at("design");
+    const auto axis = coordinates<3>(design.at("hinge").at("axis"), "axis");
+    const auto old = state->pivot().get<Vec3>();
+    Vec3 delta;
+    for (int i = 0; i < 3; ++i) delta[i] = pivot_mm[i] - old[i];
+    // Test parallelism per component without a distance snap threshold.
+    // A pure translation along the axis defines the very same ideal line.
+    const auto major = std::ranges::max_element(axis, {}, [](double x) { return std::abs(x); }) - axis.begin();
+    bool same = true;
+    for (int i = 0; i < 3; ++i) {
+        if (axis[i] == 0) {
+            same &= delta[i] == 0;
+            continue;
+        }
+        const double ratio = axis[i] / axis[major];
+        const double expected = delta[major] * ratio;
+        const double roundoff = localization_error_mm(old[i], pivot_mm[i])
+            + std::abs(ratio) * localization_error_mm(old[major], pivot_mm[major])
+            + 4 * std::numeric_limits<double>::epsilon() * std::abs(expected);
+        same &= std::abs(delta[i] - expected) <= roundoff;
+    }
+    if (same) return false;
+
+    auto next = state->pivot();
+    for (int i = 0; i < 3; ++i) {
+        const double x = pivot_mm[i];
+        if (x == old[i]) continue;
+        if (std::abs(x) <= 0x1p53 && x == std::trunc(x)) next[i] = static_cast<std::int64_t>(x);
+        else next[i] = x;
+    }
+    state->commit(next, state->past);
+    state->future.clear();
+    return true;
+}
+
+bool History::undo() {
+    if (!can_undo()) return false;
+    state->commit(state->past.back(), state->future);
+    state->past.pop_back();
+    return true;
+}
+
+bool History::redo() {
+    if (!can_redo()) return false;
+    state->commit(state->future.back(), state->past);
+    state->future.pop_back();
+    return true;
 }
 
 json run_experiment(const View& view, const Publish& publish, std::stop_token stop) {

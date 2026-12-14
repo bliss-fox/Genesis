@@ -48,7 +48,11 @@
 
 ### M2.1a 同一版世界的原生观察
 
-[Genesis 窗口与验收记录](../apps/world_viewer/README.md)覆盖同版 OCCT 网格、真实 DX12 相机与点选、主步中途观察、复位、取消及双时钟对照。[ADR-007](DECISIONS.md#adr-007)记录发布和失效边界。下一片从设计事务入口接入手动支点移动。此处尚未接入编辑、撤销或 AI。
+[Genesis 窗口与验收记录](../apps/world_viewer/README.md)覆盖同版 OCCT 网格、真实 DX12 相机与点选、主步中途观察、复位、取消及双时钟对照。[ADR-007](DECISIONS.md#adr-007)记录发布和失效边界。M2.1a 在 `4847649` 通过独立复验。
+
+### M2.1b 同窗移动支点和重新试摆
+
+[设计历史](../native/world/README.md#history)接受一次验证后的轴点修改。预览时世界保持初态。确认、撤销或重做后，世界发布新的设计修订，下一轮从零速重算。原始运行按当时版本留存，恢复同一支点不恢复旧判定。详见 [ADR-008](DECISIONS.md#adr-008) 和 [B 组复测](../apps/world_viewer/README.md#pivot)。历史限当前会话，未接入 AI。
 
 ### 后续验收顺序
 

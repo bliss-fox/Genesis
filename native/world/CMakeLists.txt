@@ -28,6 +28,10 @@ add_executable(world_view_contract tests/view_contract.cpp)
 target_compile_options(world_view_contract PRIVATE /utf-8)
 target_link_libraries(world_view_contract PRIVATE world)
 
+add_executable(world_history_contract tests/history_contract.cpp)
+target_compile_options(world_history_contract PRIVATE /utf-8)
+target_link_libraries(world_history_contract PRIVATE world)
+
 set(runtime "$<TARGET_FILE:Chrono::Chrono_core>")
 set(runtime_files "\"world.dll\", \"$<TARGET_FILE_NAME:Chrono::Chrono_core>\",\n")
 foreach(module IN LISTS occt)

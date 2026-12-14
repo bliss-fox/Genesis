@@ -173,3 +173,13 @@ for s in (0, 100000, -100000):
 [实验接口](include/experiment.hpp)保留原有 `run_experiment(input)`。窗口用 `prepare_view` 编译无编辑的单版请求，`view_data` 给出元数据与局部毫米网格，`validate_view` 核对身份和网格内容。带发布回调的重载只发主步，包括初态。帧时间为 ns，质心已经还原为世界 m，姿态为 wxyz。回调返回 false 或请求停止会将该次报告标为 `cancelled`，两项判定均为 `incomplete`。求解失败保留有效前缀与最后有效状态。
 
 无窗口构建新增动态库 TKMesh 和可执行门禁 world_view_contract，仍可在没有 Wicked、显卡和窗口的环境中运行。构建方式见本文开头。[原生窗口](../../apps/world_viewer/README.md)有独立构建、运行和验收命令。
+
+<a id="history"></a>
+
+## M2.1b 单轴设计历史
+
+`History::reset(prepare_view(input))` 建立当前设计。用 `current()` 保存起草基版。`move(base, pivot_mm)` 核查该句柄和新坐标，成功返回 true。共线无变化返回 false，过期或非法输入抛出带诊断的异常。两种情况均保留原状态与重做分支。`validate_pivot` 提供相同的数值预检，供草稿预览使用。`undo()` 与 `redo()` 每次成功都产生一个新修订。
+
+`view_input` 以只读方式提供同题 CLI 输入。`view_data` 保留原有几何修订及内容键，编辑后增加绑定修订与整份输入的 `revision_fingerprint`。带句柄运行时，主记录与两项评价均标明当次修订。独立 CLI 从修订 1 开始。比对时仅对齐这三处设计修订号，全部物理字段与评价都要一致。旧批量 `edits` 和原始视图格式继续可用。
+
+[world_history_contract](tests/history_contract.cpp) 覆盖原点、平移件、正交及斜轴、同轴虚移动、撤销后过期句柄、非有限值、分支与逐帧复算。构建后执行 `.venv\Scripts\python.exe -m pytest tests/test_world_view.py`，无需图形设备。

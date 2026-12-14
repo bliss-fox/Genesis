@@ -6,6 +6,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <thread>
 
 namespace genesis {
@@ -26,15 +27,19 @@ class Trial {
     std::vector<world::Frame> slots;
     std::atomic_size_t count{0};
 public:
-    const int id;
+    const int id, generation;
+    const world::View source;
     std::atomic_bool primary_finished{false}, done{false};
+    std::optional<double> alpha;
     std::string status, evaluation, trajectory, diagnostic; // read only after done
     size_t shown = 0, skipped = 0; // UI only
     bool reported = false;
+    Clock::time_point deliver_after{}; // optional test-only delay on the UI thread
     std::jthread worker; // joined before destroying slots
 
-    Trial(int run, world::View design, fs::path path)
-        : slots(world::view_data(design).at("simulation").at("steps").get<size_t>() + 1), id(run),
+    Trial(int run, int epoch, world::View design, fs::path path)
+        : slots(world::view_data(design).at("simulation").at("steps").get<size_t>() + 1),
+          id(run), generation(epoch), source(design),
           worker([this, design, path](std::stop_token stop) {
         try {
             auto start = Clock::now();
@@ -54,6 +59,8 @@ public:
             primary_finished = true;
             status = report.at("records").empty() ? "computation_failed" :
                 report.at("records").back().at("status").get<std::string>();
+            if (status == "completed")
+                alpha = report.at("records").back().at("initial_alpha_rad_s2").get<double>();
             evaluation = report.at("evaluation").at("status");
             trajectory = report.at("trajectory").at("status");
             diagnostic = report.value("diagnostic", report.at("trajectory").value("diagnostic", std::string{}));

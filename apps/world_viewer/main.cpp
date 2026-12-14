@@ -18,11 +18,26 @@ void wait_until(Clock::time_point deadline) {
 }
 } // namespace
 
-void Client::record(const char* kind, json data) {
+double Client::elapsed_ms(Clock::time_point time) const {
+    return std::chrono::duration<double,std::milli>(time-epoch).count();
+}
+
+void Client::record(const char* kind, json data, Clock::time_point time) {
     data["event"] = kind;
     data["run"] = active ? active->id : 0;
     data["generation"] = generation;
-    data["wall_ms"] = std::chrono::duration<double,std::milli>(Clock::now()-epoch).count();
+    data["wall_ms"] = elapsed_ms(time);
+    data["revision"] = design ? world::view_data(design).at("revision").get<size_t>() : 0;
+    if (design && (data["event"] == "start" || data["event"] == "commit" || data["event"] == "edit_begin")) {
+        const auto& source = world::view_data(design);
+        data["work_id"] = "work-" + session;
+        data["part_id"] = viewport.part_id;
+        data["hinge_id"] = viewport.hinge_id;
+        data["geometry_key"] = source.at("mesh").at("geometry_key");
+        for (const auto key : {"design_fingerprint", "simulation_fingerprint", "experiment_fingerprint"})
+            data[key] = source.at(key);
+        data["pivot_mm"] = pivot;
+    }
     log << data.dump() << '\n' << std::flush;
 }
 
@@ -42,7 +57,9 @@ void Client::load(fs::path file) {
             world::validate_view(input,expected);
             if (data != expected) throw std::invalid_argument("view differs from the compiled solid");
         }
-        initial = {0, data.at("geometry").at("com_m").get<std::array<double,3>>(), {1,0,0,0}};
+        history.reset(design);
+        pivot = data.at("design").at("hinge").at("pivot_mm").get<XYZ>();
+        initial = {0, data.at("geometry").at("com_m").get<XYZ>(), {1,0,0,0}};
         frame = initial;
         step_us = data.at("simulation").at("step_us");
         end_s = step_us * 1e-6 * data.at("simulation").at("steps").get<int>();
@@ -61,14 +78,16 @@ void Client::load(fs::path file) {
 }
 
 void Client::start() {
-    if (active || !design) return;
+    if (active || !design || draft || orbiting) return;
     ++generation;
     ++serial;
     frame = initial;
     diagnostic.clear();
+    edit_error.clear();
+    last_alpha.reset();
     evaluation = trajectory = "incomplete";
     state = "running";
-    active = std::make_unique<Trial>(serial, design, out/std::format("run-{}.json",serial));
+    active = std::make_unique<Trial>(serial, generation, design, out/std::format("run-{}.json",serial));
     record("start", {{"source","Chrono"},{"run_id",session + "-" + std::to_string(serial)}});
 }
 
@@ -77,6 +96,7 @@ void Client::release(const char* reason) {
     record("release", {{"reason",reason},{"done",active->done.load()},
                        {"time_us",frame.time_ns/1000},{"skipped",active->skipped}});
     ++generation;
+    active->deliver_after = Clock::now() + std::chrono::milliseconds(delay_result_ms);
     if (!active->done) {
         active->worker.request_stop();
         state = "stopping";
@@ -89,19 +109,26 @@ void Client::harvest(bool closing) {
     auto finish = [&](Trial& run) {
         if (run.reported) return;
         run.reported = true;
+        // A release may still receive its own final verdict. A new design,
+        // even an undo to identical coordinates, always has a different View.
+        const bool applicable = run.source == design && run.id == serial &&
+            generation == run.generation + (active.get() == &run ? 0 : 1);
         record("result", {{"result_run",run.id},{"status",run.status},{"diagnostic",run.diagnostic},
+                          {"result_revision",world::view_data(run.source).at("revision")},
+                          {"result_generation",run.generation},{"applied",applicable},
                           {"evaluation",run.evaluation},{"trajectory",run.trajectory}});
-        if (run.id == serial) {
+        if (applicable) {
+            last_alpha = run.alpha;
             state = run.status;
             evaluation = run.evaluation;
             trajectory = run.trajectory;
             diagnostic = run.diagnostic;
         }
     };
-    if (active && active->done) finish(*active);
+    if (active && active->done && !delay_result_ms) finish(*active);
     std::erase_if(retired, [&](auto& run) {
         if (closing) run->worker.join();
-        if (!run->done) return false;
+        if (!run->done || (!closing && Clock::now() < run->deliver_after)) return false;
         finish(*run);
         return true;
     });
@@ -112,10 +139,11 @@ void Client::render_frame() {
     if (active) active->read_latest(frame);
     if (design) {
         viewport.pose(frame);
-        viewport.hover = viewport.pick(float(mouse.x),float(mouse.y),canvas.GetDPIScaling()*ui_scale());
+        viewport.hover = draft ? "" : viewport.pick(float(mouse.x),float(mouse.y),canvas.GetDPIScaling()*ui_scale());
         viewport.highlight();
     }
     Run(); // includes DX12 SubmitCommandLists and swap-chain Present
+    const auto presented = Clock::now();
     if (!trace) return;
     bool primary_done = active && active->primary_finished;
     json data{{"time_us",frame.time_ns/1000},{"done",bool(active && active->done)},
@@ -126,14 +154,31 @@ void Client::render_frame() {
               {"hover",viewport.hover},{"selected",viewport.selected},
               {"evaluation",evaluation},{"trajectory",trajectory}};
     if (design) {
+        data["edit_mode"] = !draft ? "idle" : draft->numeric ? "numeric" : "drag";
+        data["edit_error"] = edit_error;
+        data["pivot_mm"] = pivot;
+        data["draft_id"] = draft ? draft->id : 0;
+        data["seq"] = draft ? draft->seq : 0;
+        if (draft) {
+            data["draft_mm"] = draft->point;
+            if (draft->projectable && edit_error.empty()) {
+                const auto pixel = viewport.project_mm(draft->point);
+                data["draft_px"] = {pixel.x,pixel.y};
+            }
+            if (draft->numeric) {
+                data["field"] = draft->field;
+                data["buffer"] = draft->buffer;
+            }
+        }
         data["com_m"] = frame.com_m;
         data["rotation_wxyz"] = frame.rotation_wxyz;
         viewport.projections(data);
     }
-    record("present", std::move(data));
+    record("present", std::move(data), presented);
 }
 
 LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
+    const auto input = Clock::now();
     const POINT pos{GET_X_LPARAM(p),GET_Y_LPARAM(p)};
     switch (m) {
     case WM_CLOSE: case WM_DESTROY: quit = true; return 0;
@@ -148,17 +193,26 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     }
     case WM_SIZE:
         if (ready && w != SIZE_MINIMIZED) SetWindow(h);
-        if (w == SIZE_MINIMIZED) release("minimize");
+        if (w == SIZE_MINIMIZED) { cancel_edit(h,"minimize"); release("minimize"); }
         break;
     case WM_KILLFOCUS:
         orbiting = false;
+        cancel_edit(h,"focus");
         if (GetCapture() == h) ReleaseCapture();
         release("focus");
         break;
-    case WM_CAPTURECHANGED: orbiting = false; break;
-    case WM_MOUSELEAVE: mouse = {-1,-1}; break;
+    case WM_CANCELMODE:
+        orbiting = false;
+        cancel_edit(h,"cancelmode");
+        break;
+    case WM_CAPTURECHANGED:
+        orbiting = false;
+        if (grabbed) cancel_edit(h,"capture");
+        break;
+    case WM_MOUSELEAVE: if (!grabbed && !orbiting) mouse = {-1,-1}; break;
     case WM_MOUSEMOVE:
         if (ready && orbiting) viewport.orbit(float(pos.x-mouse.x), float(pos.y-mouse.y));
+        else if (grabbed) pointer_move(pos,input);
         // Leave tracking concerns the OS pointer. An injected or captured
         // move outside the client must not queue a spurious mouse-leave.
         POINT cursor;
@@ -169,30 +223,35 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         mouse = pos;
         break;
     case WM_RBUTTONDOWN:
+        if (draft && draft->numeric) break;
         mouse = pos;
         orbiting = true;
-        SetCapture(h);
+        // Both buttons share one capture. Reacquiring our own capture
+        // synchronously sends WM_CAPTURECHANGED and discards a live drag.
+        if (GetCapture() != h) SetCapture(h);
         break;
     case WM_RBUTTONUP:
         orbiting = false;
-        ReleaseCapture();
+        if (!grabbed && GetCapture() == h) ReleaseCapture();
         break;
     case WM_MOUSEWHEEL:
-        if (ready) viewport.dolly(float(GET_WHEEL_DELTA_WPARAM(w)));
+        if (ready && (!draft || !draft->numeric)) viewport.dolly(float(GET_WHEEL_DELTA_WPARAM(w)));
         break;
     case WM_LBUTTONDOWN:
-        if (ready) {
-            mouse = pos;
-            click = Clock::now();
-            viewport.selected = viewport.pick(float(pos.x),float(pos.y),canvas.GetDPIScaling()*ui_scale());
-            record("pick",{{"x",pos.x},{"y",pos.y},{"id",viewport.selected}});
+        if (ready) pointer_down(h,pos);
+        break;
+    case WM_LBUTTONUP:
+        if (grabbed) {
+            if (!orbiting) pointer_move(pos,input);
+            apply_edit(h);
         }
         break;
+    case WM_CHAR:
+        if (draft && draft->numeric) edit_char(wchar_t(w));
+        return 0;
     case WM_KEYDOWN:
         if (!ready || (p & (1LL << 30))) break;
-        if (w == VK_ESCAPE) quit = true;
-        if (w == VK_HOME || w == '1') viewport.reset(w == '1');
-        if (w == VK_SPACE) start();
+        key_down(h,w);
         break;
     case WM_KEYUP:
         if (w == VK_SPACE) release("space");
@@ -217,10 +276,13 @@ int Client::run(HINSTANCE instance) {
         else if (arg == L"--verify-view" && i+1 < argc) verify = fs::absolute(argv[++i]);
         else if (arg == L"--hz" && i+1 < argc) hz = std::stoi(argv[++i]);
         else if (arg == L"--slow-ms" && i+1 < argc) slow_ms = std::stoi(argv[++i]);
+        else if (arg == L"--delay-result-ms" && i+1 < argc) delay_result_ms = std::stoi(argv[++i]);
         else if (!arg.starts_with(L"--")) input = fs::absolute(arg);
-        else throw std::runtime_error("Usage: Genesis.exe [input.json] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json]");
+        else throw std::runtime_error("Usage: Genesis.exe [input.json] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json] [--delay-result-ms N]");
     }
     LocalFree(argv);
+    if (delay_result_ms < 0 || delay_result_ms > 60000 || (delay_result_ms && !trace))
+        throw std::runtime_error("--delay-result-ms requires --out and a delay of 0..60000 ms");
     if (hz < 1 || hz > 500 || slow_ms < 0 || slow_ms > 1000)
         throw std::runtime_error("Expected --hz 1..500 and --slow-ms 0..1000");
     fs::current_path(base);
@@ -270,7 +332,10 @@ int Client::run(HINSTANCE instance) {
         MSG msg{};
         while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
             if (msg.message == WM_QUIT) quit = true;
-            TranslateMessage(&msg);
+            // Translate only presses already owned by a text field. The E
+            // shortcut and its release must never enter the replacement text.
+            if (msg.message == WM_KEYDOWN && draft && draft->numeric &&
+                !(msg.wParam == 'E' && (msg.lParam & (1LL << 30)))) TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
         if (quit) break;
@@ -280,13 +345,14 @@ int Client::run(HINSTANCE instance) {
             ready = true;
             record("ready", {{"session",session},{"work_id","work-"+session},{"hwnd",uintptr_t(h)},{"wicked",wi::version::GetVersionString()},
                              {"gpu",graphicsDevice->GetAdapterName()},{"api","DX12"},{"vsync",swapChain.desc.vsync},
-                             {"slow_ms",slow_ms},{"input_error",diagnostic}});
+                             {"slow_ms",slow_ms},{"delay_result_ms",delay_result_ms},{"input_error",diagnostic}});
         }
         if (slow_ms && active) Sleep(slow_ms);
         auto period = std::chrono::nanoseconds(1000000000LL/hz);
         next = std::max(next + period, Clock::now() - period);
         wait_until(next);
     }
+    cancel_edit(h,"close");
     release("close");
     harvest(true);
     record("close");

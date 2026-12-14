@@ -5,7 +5,6 @@ using namespace wi::scene;
 
 namespace genesis {
 namespace {
-using XYZ = std::array<double, 3>;
 // Keep the entire sphere swept about the fixed pin between both toolbars.
 // Angular radius is asin(radius/distance), with a 34 degree vertical FOV.
 constexpr float distance_in_radii = 4.3f;
@@ -54,19 +53,22 @@ void Viewport::initialize(wi::RenderPath3D& path, const world::View& view) {
         const auto& hinge = data.at("design").at("hinge");
         part_id = shape.at("part_id");
         hinge_id = hinge.at("id");
-        auto offset = geo.at("origin_mm").get<XYZ>();
-        auto p = hinge.at("pivot_mm").get<XYZ>();
-        for (int i = 0; i < 3; ++i) {
-            origin[i] = offset[i] * .001;
-            p[i] -= offset[i];
-        }
-        pin = render(p, .001);
+        origin_mm = geo.at("origin_mm").get<XYZ>();
+        for (int i = 0; i < 3; ++i) origin[i] = origin_mm[i] * .001;
+        bench = pin = local(hinge.at("pivot_mm").get<XYZ>());
         auto n = hinge.at("axis").get<XYZ>();
         double length = std::hypot(n[0], n[1], n[2]);
         for (double& value : n) value /= length;
         auto direction = render(n);
         axis = xyz(XMVector3Normalize(XMLoadFloat3(&direction)));
         const auto com = geo.at("local_com_m").get<XYZ>();
+        rest_com = render(com);
+        auto g = data.at("simulation").at("gravity_m_s2").get<XYZ>();
+        const double magnitude = std::hypot(g[0], g[1], g[2]);
+        if (magnitude > 0) {
+            for (double& value : g) value /= magnitude;
+            gravity = render(g);
+        }
         auto& scene = GetScene();
         body = scene.Entity_CreateObject(part_id);
         auto& mesh = scene.meshes.Create(body);
@@ -99,6 +101,7 @@ void Viewport::initialize(wi::RenderPath3D& path, const world::View& view) {
         mesh.SetQuantizedPositionsDisabled(true);
         mesh.CreateRenderData();
         scene.materials.GetComponent(body)->CreateRenderData();
+        sweep = radius;
     }
     path.setAORange(radius * .45f);
     studio();
@@ -171,6 +174,7 @@ void Viewport::reset(bool front) {
     pitch = front ? 0 : .32f;
     zoom = 1;
     focus = pin;
+    camera_radius = sweep;
     look();
 }
 
@@ -189,19 +193,44 @@ void Viewport::look() {
     auto& c = GetCamera();
     c.At = {-sinf(yaw)*cosf(pitch), -sinf(pitch), cosf(yaw)*cosf(pitch)};
     c.Up = {0,1,0};
-    c.Eye = xyz(XMLoadFloat3(&focus) - XMLoadFloat3(&c.At)*(radius*distance_in_radii*zoom));
+    c.Eye = xyz(XMLoadFloat3(&focus) - XMLoadFloat3(&c.At)*(camera_radius*distance_in_radii*zoom));
     c.fov = XMConvertToRadians(34.f);
-    c.zNearP = radius*.025f;
-    c.zFarP = radius*60;
+    c.zNearP = camera_radius*.025f;
+    c.zFarP = camera_radius*60;
     c.UpdateCamera();
     c.SetDirty();
-    for (auto e : table) GetScene().objects.GetComponent(e)->SetRenderable(c.Eye.y > pin.y - 1.2f*radius);
-    for (auto e : wall) GetScene().objects.GetComponent(e)->SetRenderable(c.Eye.z < pin.z + 1.8f*radius);
+    clearance();
+}
+
+void Viewport::clearance() {
+    // Keep the original scenery fixed. Hide any surface that could enter
+    // the new sweep, or sit between the camera and the experiment.
+    const auto& eye = GetCamera().Eye;
+    bool floor_clear = std::min(eye.y, pin.y - sweep) > bench.y - 1.2f*radius;
+    bool wall_clear = std::max(eye.z, pin.z + sweep) < bench.z + 1.8f*radius;
+    for (auto e : table) GetScene().objects.GetComponent(e)->SetRenderable(floor_clear);
+    for (auto e : wall) GetScene().objects.GetComponent(e)->SetRenderable(wall_clear);
+}
+
+XMFLOAT3 Viewport::local(const XYZ& point_mm) const {
+    XYZ p{};
+    for (int i = 0; i < 3; ++i) p[i] = point_mm[i] - origin_mm[i];
+    return render(p, .001);
+}
+
+void Viewport::set_pivot(const XYZ& mm) {
+    pin = local(mm);
+    sweep = 0;
+    const auto offset = XMLoadFloat3(&rest_com) - XMLoadFloat3(&pin);
+    for (const auto& p : GetScene().meshes.GetComponent(body)->vertex_positions)
+        sweep = std::max(sweep, XMVectorGetX(XMVector3Length(XMLoadFloat3(&p) + offset)));
+    // Orbit target, camera pose and zoom only change on explicit camera input.
+    clearance();
 }
 
 void Viewport::pose(const world::Frame& frame) {
     auto& t = *GetScene().transforms.GetComponent(body);
-    t.translation_local = render(frame.com_m, 1, origin);
+    com = t.translation_local = render(frame.com_m, 1, origin);
     const auto& q = frame.rotation_wxyz;
     t.rotation_local = {-float(q[1]), -float(q[2]), float(q[3]), float(q[0])};
     t.SetDirty();
@@ -218,17 +247,66 @@ XMFLOAT2 Viewport::screen(Point p) const {
 
 float Viewport::metre_pixels() const {
     const auto& c = GetCamera();
-    return c.height / (2 * tanf(c.fov/2) * radius * distance_in_radii * zoom);
+    const float depth = XMVectorGetX(XMVector3Dot(XMLoadFloat3(&pin) - c.GetEye(), XMLoadFloat3(&c.At)));
+    return c.height / (2 * tanf(c.fov/2) * std::max(c.zNearP, depth));
 }
 
-std::array<XMFLOAT2,3> Viewport::axis_points() const {
+std::array<XMFLOAT2,3> Viewport::axis_points(const XYZ* proposed_mm) const {
+    const auto pivot = proposed_mm ? local(*proposed_mm) : pin;
     auto v = XMLoadFloat3(&axis) * (radius * .32f);
-    return {screen(pin), screen(xyz(XMLoadFloat3(&pin) - v)), screen(xyz(XMLoadFloat3(&pin) + v))};
+    return {screen(pivot), screen(xyz(XMLoadFloat3(&pivot) - v)), screen(xyz(XMLoadFloat3(&pivot) + v))};
+}
+
+std::array<XMFLOAT2,2> Viewport::gravity_points() const {
+    const auto tip = XMLoadFloat3(&com) + XMLoadFloat3(&gravity) * (radius * .37f);
+    return {screen(com), screen(xyz(tip))};
+}
+
+XMFLOAT2 Viewport::project_mm(const XYZ& point_mm) const {
+    return screen(local(point_mm));
+}
+
+std::optional<XYZ> Viewport::plane_hit(float x, float y, const XYZ& point_mm, const XYZ& normal) const {
+    // Physical pixels -> camera ray. Unproject at unit view depth to avoid
+    // cancellation from subtracting two nearby, single-precision points.
+    const auto& c = GetCamera();
+    const double sx = (2.0*x/c.width - 1) / c.Projection._11;
+    const double sy = (1 - 2.0*y/c.height) / c.Projection._22;
+    const XYZ eye{c.Eye.x*1000., c.Eye.y*1000., -c.Eye.z*1000.};
+    XYZ direction{};
+    double numerator = 0, denominator = 0;
+    for (int i = 0; i < 3; ++i) {
+        // View columns are camera axes in the Z-reflected renderer basis.
+        direction[i] = (i == 2 ? -1 : 1) *
+            (sx*c.View.m[i][0] + sy*c.View.m[i][1] + c.View.m[i][2]);
+        numerator += (point_mm[i] - origin_mm[i] - eye[i]) * normal[i];
+        denominator += direction[i] * normal[i];
+    }
+    const double norm = std::hypot(normal[0], normal[1], normal[2]) * std::hypot(sx, sy, 1.);
+    if (std::abs(denominator) <= .05 * norm) return std::nullopt;
+    const double depth_mm = numerator / denominator;
+    if (!(depth_mm >= c.zNearP * 1000. && depth_mm <= c.zFarP * 1000.)) return std::nullopt;
+    XYZ hit{};
+    for (int i = 0; i < 3; ++i)
+        hit[i] = origin_mm[i] + (eye[i] + depth_mm * direction[i]);
+    return hit;
+}
+
+void Viewport::overlay(Overlay area, float x, float y, float w, float h) {
+    overlays.push_back({area, x, y, w, h});
+}
+
+Overlay Viewport::overlay_at(float x, float y) const {
+    // Front-to-back over the actual, most recently composed HUD in physical pixels.
+    for (auto it = overlays.rbegin(); it != overlays.rend(); ++it)
+        if (x >= it->x && x < it->x + it->w && y >= it->y && y < it->y + it->h)
+            return it->area;
+    return Overlay::none;
 }
 
 std::string Viewport::pick(float x, float y, float scale) const {
     if (part_id.empty() || x < 0 || y < 60*scale || x >= GetCamera().width ||
-        y >= GetCamera().height - 50*scale) return {};
+        y >= GetCamera().height - 50*scale || overlay_at(x,y) != Overlay::none) return {};
     auto [p,a,b] = axis_points();
     const float u = b.x-a.x, v = b.y-a.y;
     const float t = std::clamp(((x-a.x)*u + (y-a.y)*v) / std::max(.0001f,u*u+v*v), 0.f, 1.f);
@@ -265,8 +343,17 @@ void Viewport::projections(json& event) const {
     auto v = s.meshes.GetComponent(body)->vertex_positions[vertex];
     auto projected = screen(xyz(XMVector3TransformCoord(XMLoadFloat3(&v),
                                s.transforms.GetComponent(body)->GetWorldMatrix())));
-    auto p = screen(pin);
+    auto [p,a,b] = axis_points();
+    auto [center,tip] = gravity_points();
+    static constexpr const char* names[] = {"", "", "label", "field_x", "field_y", "apply", "cancel", "undo", "redo"};
+    auto& layout = event["overlays"] = json::object();
+    for (const auto& rect : overlays) {
+        const auto name = names[static_cast<size_t>(rect.area)];
+        if (*name) layout[name] = {rect.x,rect.y,rect.w,rect.h};
+    }
     event.update({{"eye",vector3(c.Eye)},{"at",vector3(c.At)},{"up",vector3(c.Up)},{"fov",c.fov},
+                  {"axis_px",{{p.x,p.y},{a.x,a.y},{b.x,b.y}}},{"com_px",{center.x,center.y}},
+                  {"gravity_px",{tip.x,tip.y}},
                   {"pin_px",{p.x,p.y}},{"vertex_index",vertex},{"vertex_px",{projected.x,projected.y}}});
 }
 } // namespace genesis

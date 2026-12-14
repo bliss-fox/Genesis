@@ -14,6 +14,26 @@ ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / "apps/world_viewer/cases"
 
 
+@pytest.mark.parametrize("case,axis,moved,branch,expected_alpha", [
+    ("start", [0, 0, 1], [120, 15, 0], [111.375, 15, 0], 87.2),
+    ("start", [0, 0, 1], [111.375, 15, 0], [105.123, 17.025, 0], 62.81916450),
+    ("tee", [1, 0, 0], [30, 48.714, 0], [28, 13, 0], None),
+    ("start", [-1, 3, -2], [100.3, 5, 2], [0.125, 7, 9], None),
+    ("shifted", [0, 0, 1], [100120, -99985, 0], [100075, -99981.7, 0], 87.2),
+])
+def test_world_hinge_history(case, axis, moved, branch, expected_alpha):
+    data = json.loads((CASES / f"{case}.json").read_bytes())
+    data["design"]["hinge"]["axis"] = axis
+    request = {"input": data, "moved": moved, "branch": branch}
+    proc = subprocess.run([ROOT / "build/world/world_history_contract.exe"], input=json.dumps(request),
+                          capture_output=True, encoding="utf-8", timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    if expected_alpha is not None:
+        result = json.loads(proc.stdout)
+        assert result["initial"] == pytest.approx(-105.02189781, abs=1e-8)
+        assert result["moved"] == pytest.approx(expected_alpha, abs=1e-8)
+
+
 @pytest.mark.parametrize("step_us,steps,hz", [
     (250, 4000, 999_999), (500, 2001, 999_500), (999, 1001, 1_000_000),
 ])

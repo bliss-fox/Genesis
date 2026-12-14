@@ -22,7 +22,27 @@ struct PreparedView;
 using View = std::shared_ptr<const PreparedView>;
 WORLD_API View prepare_view(const nlohmann::json& input);
 WORLD_API const nlohmann::json& view_data(const View& view);
+WORLD_API const nlohmann::json& view_input(const View& view);
+WORLD_API void validate_pivot(const View& base, std::array<double, 3> pivot_mm);
 WORLD_API void validate_view(const nlohmann::json& input, const nlohmann::json& data);
+
+// One owner commits edits. Each immutable View can outlive its history entry
+// and run on another thread. Undo and redo both issue fresh handles.
+class History {
+    struct State;
+    std::shared_ptr<State> state;
+public:
+    History() = default;
+    History(const History&) = delete;
+    History& operator=(const History&) = delete;
+    WORLD_API void reset(View view);
+    WORLD_API View current() const;
+    WORLD_API bool move(const View& base, std::array<double, 3> pivot_mm);
+    WORLD_API bool undo();
+    WORLD_API bool redo();
+    WORLD_API bool can_undo() const;
+    WORLD_API bool can_redo() const;
+};
 
 // The observer runs on the caller's thread. Copy the pose into a run-owned
 // channel, without waiting for the renderer. Return false to cancel the run.
