@@ -3,6 +3,7 @@
 #include <bcrypt.h>
 
 #include "experiment.hpp"
+#include "trajectory.hpp"
 #include "world.hpp"
 
 #include <Standard_Version.hxx>
@@ -74,7 +75,7 @@ Part parse_part(const json& p) {
     return part;
 }
 
-Hinge parse_hinge(const json& h, const Part& part) {
+Hinge parse_hinge(const json& h, const Part& part, const Vec3& origin_mm) {
     fields(h, {"id", "part_id", "pivot_mm", "axis"});
     if (text(h, "id") == part.id) throw std::invalid_argument("duplicate hinge and part id");
     if (text(h, "part_id") != part.id) throw std::invalid_argument("hinge.part_id is unresolved");
@@ -83,7 +84,8 @@ Hinge parse_hinge(const json& h, const Part& part) {
     if (!std::isfinite(length) || length == 0) throw std::invalid_argument("invalid hinge axis");
     for (auto& x : axis) x /= length;
     auto pivot = coordinates<3>(h.at("pivot_mm"), "pivot_mm");
-    for (auto& x : pivot) x *= 1e-3;
+    // Subtract in sketch units, before the conversion to SI loses low bits.
+    for (int i = 0; i < 3; ++i) pivot[i] = (pivot[i] - origin_mm[i]) * 1e-3;
     return {pivot, axis};
 }
 
@@ -91,7 +93,7 @@ Simulation parse_simulation(const json& s) {
     fields(s, {"solver", "gravity_m_s2", "step_us", "steps"});
     if (text(s, "solver") != "chrono_sparse_qr") throw std::invalid_argument("unavailable solver");
     return {coordinates<3>(s.at("gravity_m_s2"), "gravity_m_s2"),
-            count(s, "step_us", 1'000'000), count(s, "steps", 100'000)};
+            1000LL * count(s, "step_us", 1'000'000), count(s, "steps", 100'000)};
 }
 
 std::string fingerprint(const json& obj) {
@@ -106,9 +108,30 @@ std::string fingerprint(const json& obj) {
     return result;
 }
 
-json serialize(const Snapshot& s) {
-    return {{"time_us", s.time_us}, {"com_m", s.com_m}, {"rotation_wxyz", s.rotation_wxyz},
-            {"velocity_m_s", s.velocity_m_s}, {"omega_rad_s", s.omega_rad_s}};
+Vec3 world_position(Vec3 local_m, const Vec3& origin_mm) {
+    for (int i = 0; i < 3; ++i) local_m[i] += origin_mm[i] * 1e-3;
+    return local_m;
+}
+
+json serialize(const Snapshot& s, const Vec3& origin_mm) {
+    return {{"time_us", s.time_ns / 1000}, {"com_m", world_position(s.com_m, origin_mm)},
+            {"rotation_wxyz", s.rotation_wxyz}, {"velocity_m_s", s.velocity_m_s},
+            {"omega_rad_s", s.omega_rad_s}, {"omega_body_rad_s", s.omega_body_rad_s}};
+}
+
+// A display deadline reads the last committed tick, never a future step.
+json observe_at_rate(const std::vector<Snapshot>& frames, int hz) {
+    const auto step = frames.at(1).time_ns;
+    json indices = json::array();
+    if (frames.back().time_ns > (1'000'000LL * 1'000'000'000 - 1) / hz)
+        throw std::invalid_argument("more than 1000000 observations");
+    const auto last = frames.back().time_ns * hz / 1'000'000'000;
+    for (std::int64_t i = 0; i <= last; ++i) {
+        // Use the rational deadline directly even when 1 s / hz isn't integral.
+        const auto tick = i * 1'000'000'000 / (step * hz);
+        indices.push_back(tick);
+    }
+    return {{"rate_hz", hz}, {"snapshot_indices", std::move(indices)}};
 }
 
 // Independent of the integrator. Project gravity torque and the parallel-axis
@@ -149,9 +172,18 @@ json run_experiment(const json& input) {
     auto& records = report["records"];
     std::size_t revision = 1;
     try {
-        fields(input, {"design", "simulation", "edits", "target_alpha_rad_s2"});
+        fields(input, {"design", "simulation", "edits", "target_alpha_rad_s2",
+                       "observation_hz", "trajectory_limits"});
         const auto& config = input.at("simulation");
         const auto simulation = parse_simulation(config);
+        const int rate = input.contains("observation_hz") ? count(input, "observation_hz", 1'000'000) : 0;
+        if (input.contains("trajectory_limits")) {
+            const auto& limits = input.at("trajectory_limits");
+            fields(limits, {"radius_mm", "pin_mm", "angle_deg", "energy_fraction"});
+            for (const auto* key : {"radius_mm", "pin_mm", "angle_deg", "energy_fraction"})
+                if (number(limits.at(key), key) <= 0)
+                    throw std::invalid_argument(std::string(key) + " limit must be positive");
+        }
         const auto edits = input.value("edits", json::array());
         if (!edits.is_array()) throw std::invalid_argument("edits must be an array");
         json design = input.at("design");
@@ -167,7 +199,6 @@ json run_experiment(const json& input) {
             const auto& part_data = design.at("part");
             const auto& hinge_data = design.at("hinge");
             auto part = parse_part(part_data);
-            auto hinge = parse_hinge(hinge_data, part);
             if (!records.empty()) {
                 const auto& previous = records.back().at("design");
                 if (previous.at("part").at("id") != part.id ||
@@ -178,20 +209,24 @@ json run_experiment(const json& input) {
                 props = compile_geometry(part);
                 geometry_revision = revision;
             }
+            const auto hinge = parse_hinge(hinge_data, part, props.origin_mm);
             json geometry{{"revision", geometry_revision}, {"backend", "OCCT " OCC_VERSION_COMPLETE},
-                          {"mass_kg", props.mass_kg}, {"com_m", props.com_m},
+                          {"origin_mm", props.origin_mm}, {"local_com_m", props.com_m},
+                          {"mass_kg", props.mass_kg}, {"com_m", world_position(props.com_m, props.origin_mm)},
                           {"inertia_kg_m2", props.inertia_kg_m2}};
             json record{{"revision", revision}, {"design", design}, {"geometry", geometry},
                         {"design_fingerprint", fingerprint(design)}, {"simulation", config},
                         {"simulation_fingerprint", fingerprint(config)},
-                        {"frame", "sketch_xy_midplane_at_world_origin"},
+                        {"frame", "world_xy_midplane_z0"},
+                        {"clock", {{"requested_step_us", config.at("step_us")},
+                                   {"actual_step_us", simulation.step_ns / 1000}}},
                         {"backend", {{"name", "Project Chrono"}, {"version", CHRONO_VERSION},
                                      {"solver", "SparseQR"}, {"integrator", "EULER_IMPLICIT_LINEARIZED"}}},
                         {"snapshots", json::array()}};
             std::vector<Snapshot> snapshots;
             try {
                 release(props, hinge, simulation, snapshots);
-                const double alpha = snapshots.at(1).omega_rad_s * 1e6 / simulation.step_us;
+                const double alpha = snapshots.at(1).omega_rad_s * 1e9 / simulation.step_ns;
                 const double reference = reference_alpha(props, hinge, simulation.gravity_m_s2);
                 const double error = std::abs(alpha - reference);
                 const double tolerance = simulation.gravity_m_s2 == Vec3{} ? 1e-8 : 0.01;
@@ -203,19 +238,28 @@ json run_experiment(const json& input) {
                 }
             } catch (const std::exception&) {
                 record["status"] = "computation_failed";
-                if (!snapshots.empty()) record["last_valid_snapshot"] = serialize(snapshots.back());
+                if (!snapshots.empty()) record["last_valid_snapshot"] = serialize(snapshots.back(), props.origin_mm);
                 records.push_back(std::move(record));
                 throw;
             }
-            for (const auto& s : snapshots) record["snapshots"].push_back(serialize(s));
+            for (const auto& s : snapshots) record["snapshots"].push_back(serialize(s, props.origin_mm));
+            record["clock"]["end_us"] = snapshots.back().time_ns / 1000;
+            if (rate) record["observations"] = observe_at_rate(snapshots, rate);
             record["status"] = "completed";
             records.push_back(std::move(record));
+            if (revision == edits.size() + 1) {
+                report["evaluation"] = evaluate(input, records.back());
+                json trajectory{{"status", "not_checked"}};
+                if (input.contains("trajectory_limits"))
+                    trajectory = check_trajectory(props, hinge, simulation, snapshots, input.at("trajectory_limits"));
+                trajectory["revision"] = revision;
+                report["trajectory"] = std::move(trajectory);
+            }
         }
-        revision = records.size();
-        report["evaluation"] = evaluate(input, records.back());
     } catch (const std::exception& error) {
         report["diagnostic"] = error.what();
         report["evaluation"] = {{"revision", revision}, {"status", "incomplete"}};
+        report["trajectory"] = {{"revision", revision}, {"status", "incomplete"}};
     }
     return report;
 }

@@ -21,6 +21,12 @@
     "step_us": 250,
     "steps": 80
   },
+  "trajectory_limits": {
+    "radius_mm": 0.01,
+    "pin_mm": 0.01,
+    "angle_deg": 0.25,
+    "energy_fraction": 0.005
+  },
   "edits": [
     {"hinge": {"pivot_mm": [120, 15, 0]}}
   ]

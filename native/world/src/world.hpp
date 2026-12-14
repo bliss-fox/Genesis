@@ -10,8 +10,8 @@ namespace world {
 using Vec3 = std::array<double, 3>;
 using Outline = std::vector<std::array<double, 2>>;
 
-// The sketch's XY midplane is world XY at release. The COM frame has the
-// same orientation, so the entire centroidal tensor is in body coordinates.
+// Sketch coordinates are world mm. Geometry, hinge and dynamics share
+// a translated frame (same axes), with COM-frame inertia in SI.
 struct Part {
     std::string id;
     Outline outline_mm;
@@ -25,6 +25,7 @@ struct MassProperties {
     double mass_kg;
     Vec3 com_m;
     std::array<Vec3, 3> inertia_kg_m2;
+    Vec3 origin_mm;
 };
 
 struct Hinge {
@@ -34,16 +35,17 @@ struct Hinge {
 
 struct Simulation {
     Vec3 gravity_m_s2;
-    std::int64_t step_us;
+    std::int64_t step_ns;
     int steps;
 };
 
 struct Snapshot {
-    std::int64_t time_us;
+    std::int64_t time_ns;
     Vec3 com_m;
     std::array<double, 4> rotation_wxyz;
     Vec3 velocity_m_s;
     double omega_rad_s;
+    Vec3 omega_body_rad_s;
 };
 
 MassProperties compile_geometry(const Part& part);

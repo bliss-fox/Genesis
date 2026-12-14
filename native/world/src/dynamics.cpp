@@ -40,16 +40,18 @@ ChVector3d vector3(const Vec3& v) {
     return {v[0], v[1], v[2]};
 }
 
-Snapshot observe(const ChBody& body, const ChVector3d& axis, std::int64_t time_us) {
+Snapshot observe(const ChBody& body, const ChVector3d& axis, std::int64_t time_ns) {
     const auto& p = body.GetPos();
     const auto& q = body.GetRot();
     const auto& v = body.GetPosDt();
     const auto w = body.GetAngVelParent();
-    Snapshot frame{time_us, {p.x(), p.y(), p.z()}, {q.e0(), q.e1(), q.e2(), q.e3()},
-                   {v.x(), v.y(), v.z()}, w.Dot(axis)};
+    const auto local = body.GetAngVelLocal();
+    Snapshot frame{time_ns, {p.x(), p.y(), p.z()}, {q.e0(), q.e1(), q.e2(), q.e3()},
+                   {v.x(), v.y(), v.z()}, w.Dot(axis), {local.x(), local.y(), local.z()}};
     auto finite = [](double x) { return std::isfinite(x); };
     if (!std::ranges::all_of(frame.com_m, finite) || !std::ranges::all_of(frame.rotation_wxyz, finite)
-        || !std::ranges::all_of(frame.velocity_m_s, finite) || !finite(frame.omega_rad_s))
+        || !std::ranges::all_of(frame.velocity_m_s, finite) || !finite(frame.omega_rad_s)
+        || !std::ranges::all_of(frame.omega_body_rad_s, finite))
         throw std::runtime_error("Chrono returned a non-finite state");
     return frame;
 }
@@ -83,16 +85,21 @@ void release(const MassProperties& props, const Hinge& hinge, const Simulation& 
     pin->Initialize(body, ground, ChFramed(vector3(hinge.pivot_m), basis.GetQuaternion()));
     system.AddLink(pin);
 
-    const double dt = simulation.step_us * 1e-6;
+    // Half-step verification can require a fractional microsecond.
+    const double dt = simulation.step_ns * 1e-9;
     snapshots.push_back(observe(*body, axis, 0));
     for (int i = 1; i <= simulation.steps; ++i) {
         const auto before = solver->GetNumSolveCalls();
+        const double start = system.GetChTime();
         if (!system.DoStepDynamics(dt) || solver->GetNumSolveCalls() == before)
             throw std::runtime_error("Chrono step failed or skipped SparseQR");
-        const auto time_us = i * simulation.step_us;
-        if (!std::isfinite(system.GetChTime()) || std::llround(system.GetChTime() * 1e6) != time_us)
+        // Check each increment to half a nanosecond. Chrono sums floating
+        // seconds, so its cumulative value is not the source of tick times.
+        const auto time_ns = i * simulation.step_ns;
+        const double end = system.GetChTime();
+        if (!std::isfinite(end) || std::abs((end - start) * 1e9 - simulation.step_ns) >= 0.5)
             throw std::runtime_error("Chrono simulation clock mismatch");
-        snapshots.push_back(observe(*body, axis, time_us));
+        snapshots.push_back(observe(*body, axis, time_ns));
     }
 }
 

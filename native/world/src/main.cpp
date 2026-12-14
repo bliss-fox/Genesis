@@ -25,6 +25,7 @@ int main(int argc, char** argv) {
         result = world::run_experiment(json::parse(file.is_open() ? file : std::cin));
     } catch (const std::exception& error) {
         result = {{"records", json::array()}, {"evaluation", {{"status", "incomplete"}}},
+                  {"trajectory", {{"status", "incomplete"}}},
                   {"diagnostic", error.what()}};
     }
     std::cout << result.dump(-1, ' ', true, json::error_handler_t::replace) << '\n';

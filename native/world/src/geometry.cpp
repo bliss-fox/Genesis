@@ -12,15 +12,30 @@
 #include <TopoDS_Face.hxx>
 #include <gp_Vec.hxx>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
 
 namespace world {
 namespace {
 
-TopoDS_Shape extrude(const std::vector<std::array<double, 2>>& points,
+// Build and integrate near the part to avoid subtracting large moments about
+// the world origin when recovering the centroidal tensor.
+Vec3 sketch_origin_mm(const Outline& outline) {
+    if (outline.empty()) throw std::runtime_error("outline_mm requires at least three vertices");
+    Vec3 origin{};
+    for (int axis = 0; axis < 2; ++axis) {
+        const auto [lo, hi] = std::ranges::minmax_element(
+            outline, {}, [axis](const auto& point) { return point[axis]; });
+        origin[axis] = std::midpoint((*lo)[axis], (*hi)[axis]);
+    }
+    return origin;
+}
+
+TopoDS_Shape extrude(const Outline& points, const Vec3& origin_mm,
                      double thickness, const std::string& field) {
     auto count = points.size();
     if (count && points.front() == points.back()) --count;
@@ -29,7 +44,7 @@ TopoDS_Shape extrude(const std::vector<std::array<double, 2>>& points,
     BRepBuilderAPI_MakePolygon polygon;
     for (std::size_t i = 0; i < count; ++i) {
         const auto& [x, y] = points[i];
-        polygon.Add(gp_Pnt(x, y, -thickness / 2));
+        polygon.Add(gp_Pnt(x - origin_mm[0], y - origin_mm[1], -thickness / 2));
         if (i && !polygon.Added()) throw std::runtime_error(field + " has a degenerate edge");
     }
     polygon.Close();
@@ -87,11 +102,12 @@ MassProperties to_si(const GProp_GProps& props, double density) {
 MassProperties compile_geometry(const Part& part) {
     std::string field = "outline_mm";
     try {
-        auto shape = extrude(part.outline_mm, part.thickness_mm, field);
+        const auto origin_mm = sketch_origin_mm(part.outline_mm);
+        auto shape = extrude(part.outline_mm, origin_mm, part.thickness_mm, field);
         auto props = measure(shape, field);
         for (std::size_t i = 0; i < part.cuts_mm.size(); ++i) {
             field = "cuts_mm[" + std::to_string(i) + "]";
-            auto tool = extrude(part.cuts_mm[i], part.thickness_mm, field);
+            auto tool = extrude(part.cuts_mm[i], origin_mm, part.thickness_mm, field);
             BRepAlgoAPI_Cut cut(shape, tool);
             if (!cut.IsDone() || cut.Shape().IsNull() || !BRepCheck_Analyzer(cut.Shape()).IsValid())
                 throw std::runtime_error(field + " boolean subtraction failed");
@@ -102,7 +118,9 @@ MassProperties compile_geometry(const Part& part) {
             if (previous - props.Mass() <= 64 * std::numeric_limits<double>::epsilon() * previous)
                 throw std::runtime_error(field + " removes no measurable volume");
         }
-        return to_si(props, part.density_kg_m3);
+        auto result = to_si(props, part.density_kg_m3);
+        result.origin_mm = origin_mm;
+        return result;
     } catch (const Standard_Failure& error) {
         std::ostringstream message;
         message << field << " OCCT failure: ";
