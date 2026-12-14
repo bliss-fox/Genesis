@@ -144,10 +144,23 @@ class EngineRPCDispatcher:
                 return ws.toggle_instance_visibility(p["instance_id"], bool(p["visible"]))
             if method == "add_kinematic_joint":
                 return ws.add_kinematic_joint(p["joint"])
+            if method == "update_kinematic_joint":
+                return ws.update_kinematic_joint(p["joint_id"], dict(p.get("updates") or {}))
+            if method == "remove_kinematic_joint":
+                return ws.remove_kinematic_joint(
+                    p["joint_id"],
+                    cascade_couplings=bool(p.get("cascade_couplings", True)),
+                )
             if method == "add_coupling":
                 return ws.add_coupling(p["coupling"])
+            if method == "remove_coupling":
+                return ws.remove_coupling(p["coupling_id"])
             if method == "add_interference_whitelist":
                 return ws.add_interference_whitelist(p["entry"])
+            if method == "remove_interference_whitelist":
+                return ws.remove_interference_whitelist(p["entry_id"])
+            if method == "diagnose_constraints":
+                return ws.diagnose_constraints()
             if method == "solve_kinematics":
                 drives = (
                     {str(k): float(v) for k, v in p["drive_targets"].items()}
@@ -287,6 +300,11 @@ class EngineRPCDispatcher:
                     p["instance_id"],
                     Transform3D.from_dict(p["transform"]),
                 )
+            if method == "move_subassembly":
+                return ws.move_subassembly(
+                    p["subassembly_id"],
+                    Transform3D.from_dict(p["transform"]),
+                )
             if method == "preview_snap":
                 return {
                     "candidates": ws.preview_snap_targets(
@@ -315,6 +333,8 @@ class EngineRPCDispatcher:
                         float(p["axial_offset_mm"]) if p.get("axial_offset_mm") is not None else None
                     ),
                 )
+            if method == "remove_mate":
+                return ws.remove_mate(p["mate_id"])
             if method == "promote_topology_to_port":
                 return ws.promote_topology_to_port(
                     definition_id=p["definition_id"],
@@ -362,6 +382,9 @@ class EngineRPCDispatcher:
                     depth_mm=float(p["depth_mm"]) if p.get("depth_mm") is not None else None,
                     auto_fasteners=bool(p.get("auto_fasteners", True)),
                     include_washers=bool(p.get("include_washers", True)),
+                    include_nuts=bool(p.get("include_nuts", False)),
+                    auto_clearance_cutout=bool(p.get("auto_clearance_cutout", False)),
+                    radial_clearance_mm=float(p.get("radial_clearance_mm", 1.0)),
                     flange_thickness_mm=float(p.get("flange_thickness_mm", 10.0)),
                 )
             if method == "create_stock_bridge":
@@ -376,8 +399,12 @@ class EngineRPCDispatcher:
                     thickness_mm=float(p.get("thickness_mm", 12.0)),
                     outer_diameter_mm=float(p.get("outer_diameter_mm", 40.0)),
                     inner_diameter_mm=float(p.get("inner_diameter_mm", 16.0)),
+                    margin_mm=float(p.get("margin_mm", 12.0)),
                 )
-                return ws.create_stock_bridge(op)
+                return ws.create_stock_bridge(
+                    op,
+                    auto_envelope=bool(p.get("auto_envelope", False)),
+                )
             if method == "toggle_modifier":
                 return ws.toggle_modifier(p["definition_id"], p["op_id"], bool(p["enabled"]))
             if method == "remove_modifier":

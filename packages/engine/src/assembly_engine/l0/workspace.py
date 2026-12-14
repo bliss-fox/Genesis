@@ -12,6 +12,7 @@ import numpy as np
 from OCP.TopoDS import TopoDS_Shape
 
 from ..domain.fasteners import (
+    NUT,
     WASHER,
     FastenerSpec,
     clearance_hole_diameter_mm,
@@ -30,6 +31,7 @@ from ..domain.math3d import (
     invert_transform,
     make_orthonormal_frame,
     mat3_to_quat_xyzw,
+    rotation_about_axis,
     transform_point,
     unit_vec3,
 )
@@ -1045,9 +1047,51 @@ class AssemblyWorkspace:
             inst = doc.instances.get(instance_id)
             if inst is None:
                 raise ValueError(f"Unknown instance_id: {instance_id!r}")
+            delta_tf = compose_transform(transform, invert_transform(inst.transform))
             inst.transform = transform
+            for other in doc.instances.values():
+                if other.owner_instance_id == instance_id:
+                    other.transform = compose_transform(delta_tf, other.transform)
 
         self._execute_atomic(f"Move {instance_id}", _tx)
+        self._publish_streams(meshes_dirty=False)
+        return self.get_state_snapshot()
+
+    def move_subassembly(self, subassembly_id: str, transform: Transform3D) -> dict[str, Any]:
+        """Rigidly move a SubAssemblyNode along with all nested child subassemblies and part instances."""
+        def _tx(doc: AssemblyDocument) -> None:
+            sub = doc.subassemblies.get(subassembly_id)
+            if sub is None:
+                raise ValueError(f"Unknown subassembly_id: {subassembly_id!r}")
+            delta_tf = compose_transform(transform, invert_transform(sub.transform))
+
+            desc_subs: set[str] = {subassembly_id}
+            added = True
+            while added:
+                added = False
+                for sid, snode in doc.subassemblies.items():
+                    if sid not in desc_subs and snode.parent_node_id in desc_subs:
+                        desc_subs.add(sid)
+                        added = True
+
+            for sid in desc_subs:
+                if sid == subassembly_id:
+                    doc.subassemblies[sid].transform = transform
+                else:
+                    doc.subassemblies[sid].transform = compose_transform(
+                        delta_tf, doc.subassemblies[sid].transform
+                    )
+
+            moved_inst_ids: set[str] = set()
+            for iid, inst in doc.instances.items():
+                if inst.parent_subassembly_id in desc_subs:
+                    inst.transform = compose_transform(delta_tf, inst.transform)
+                    moved_inst_ids.add(iid)
+            for iid, inst in doc.instances.items():
+                if iid not in moved_inst_ids and inst.owner_instance_id in moved_inst_ids:
+                    inst.transform = compose_transform(delta_tf, inst.transform)
+
+        self._execute_atomic(f"Move Subassembly {subassembly_id}", _tx)
         self._publish_streams(meshes_dirty=False)
         return self.get_state_snapshot()
 
@@ -1068,6 +1112,95 @@ class AssemblyWorkspace:
         )
         return [c.to_dict() for c in cands]
 
+    @staticmethod
+    def _solve_compound_mates_for_child(doc: AssemblyDocument, child_instance_id: str) -> None:
+        """Jointly solve all active AssemblyMates touching `child_instance_id` while holding parent bodies stationary."""
+        child_mates = [
+            m
+            for m in doc.mates.values()
+            if m.health != "broken"
+            and (m.child_instance_id == child_instance_id or m.parent_instance_id == child_instance_id)
+        ]
+        if len(child_mates) <= 1:
+            return
+
+        c_inst = doc.instances[child_instance_id]
+        old_tf = c_inst.transform
+        saved_fixed = {iid: ins.fixed for iid, ins in doc.instances.items()}
+        try:
+            for iid, ins in doc.instances.items():
+                ins.fixed = iid != child_instance_id
+
+            best_res = solve_mechanism(doc, collapse_rigid_clusters=False)
+            if not best_res.converged:
+                # Escape 180-deg antipodal planar SE(2) yaw saddle point by probing 90/180/270 deg seeds
+                ref_mate = child_mates[0]
+                p_inst = doc.instances[ref_mate.parent_instance_id]
+                p_port = doc.definitions[p_inst.definition_id].get_port(ref_mate.parent_port_uuid)
+                pivot_w = np.asarray(c_inst.transform.translation_mm, dtype=np.float64)
+                axis_w = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+                if p_port is not None:
+                    axis_w = p_inst.transform.rotation_matrix() @ unit_vec3(p_port.z_axis)
+                    pivot_w = np.asarray(
+                        transform_point(p_inst.transform, p_port.origin_mm), dtype=np.float64
+                    )
+                # Prefer a coaxial mate's axis center as the rotation pivot if present!
+                for cm in child_mates:
+                    if cm.mate_kind == "coaxial":
+                        cp_inst = doc.instances[cm.parent_instance_id]
+                        cp_port = doc.definitions[cp_inst.definition_id].get_port(cm.parent_port_uuid)
+                        if cp_port is not None:
+                            pivot_w = np.asarray(
+                                transform_point(cp_inst.transform, cp_port.origin_mm), dtype=np.float64
+                            )
+                            break
+
+                base_rot = old_tf.rotation_matrix()
+                base_pos = np.asarray(old_tf.translation_mm, dtype=np.float64)
+                for deg in (90.0, 180.0, 270.0):
+                    r_step = rotation_about_axis(axis_w, math.radians(deg))
+                    seed_pos = pivot_w + r_step @ (base_pos - pivot_w)
+                    seed_rot = r_step @ base_rot
+                    seed_tf = Transform3D(
+                        (float(seed_pos[0]), float(seed_pos[1]), float(seed_pos[2])),
+                        mat3_to_quat_xyzw(seed_rot),
+                    )
+                    cand_res = solve_mechanism(
+                        doc,
+                        initial_poses={child_instance_id: seed_tf},
+                        collapse_rigid_clusters=False,
+                    )
+                    if cand_res.converged or cand_res.max_residual_mm < best_res.max_residual_mm:
+                        best_res = cand_res
+                    if best_res.converged:
+                        break
+        finally:
+            for iid, fval in saved_fixed.items():
+                doc.instances[iid].fixed = fval
+
+        if best_res.converged and child_instance_id in best_res.poses:
+            solved_tf = best_res.poses[child_instance_id]
+            delta_tf = compose_transform(solved_tf, invert_transform(old_tf))
+            c_inst.transform = solved_tf
+            for other in doc.instances.values():
+                if other.owner_instance_id == child_instance_id:
+                    other.transform = compose_transform(delta_tf, other.transform)
+            for cm in child_mates:
+                cm.health = "valid"
+                cm.health_note = ""
+        elif not best_res.reduction.is_consistent:
+            conflict_msg = best_res.reduction.overconstraint_conflicts[0].message
+            involved = {
+                cid.split("mate-jnt:", 1)[1]
+                for c in best_res.reduction.overconstraint_conflicts
+                for cid in c.involved_constraint_ids
+                if cid.startswith("mate-jnt:")
+            }
+            for cm in child_mates:
+                if not involved or cm.mate_id in involved:
+                    cm.health = "warning"
+                    cm.health_note = conflict_msg
+
     def snap_mate(
         self,
         *,
@@ -1079,7 +1212,7 @@ class AssemblyWorkspace:
         step_rotation_deg: float = 0.0,
         axial_offset_mm: float = 0.0,
     ) -> dict[str, Any]:
-        """Magnetically snap child_instance onto parent_instance via strongly-typed Ports."""
+        """Magnetically snap child_instance onto parent_instance via strongly-typed Ports (supports multi-datum!)."""
         created_mate_id = ""
 
         def _tx(doc: AssemblyDocument) -> None:
@@ -1109,7 +1242,6 @@ class AssemblyWorkspace:
                 step_rotation_deg=step_rotation_deg,
                 axial_offset_mm=axial_offset_mm,
             )
-            c_inst.transform = aligned
 
             # Replace any prior mate on the same child port pair or create new mate
             existing = next(
@@ -1120,6 +1252,14 @@ class AssemblyWorkspace:
                 ),
                 None,
             )
+            prior_other_mates = [
+                m
+                for m in doc.mates.values()
+                if m.health != "broken"
+                and m.child_instance_id == child_instance_id
+                and (existing is None or m.mate_id != existing.mate_id)
+            ]
+
             mate_kind = p_port.allowed_mates[0] if p_port.allowed_mates else "coincident"
             if existing is not None:
                 existing.parent_instance_id = parent_instance_id
@@ -1144,6 +1284,15 @@ class AssemblyWorkspace:
                 )
                 doc.mates[mate.mate_id] = mate
                 created_mate_id = mate.mate_id
+
+            if not prior_other_mates:
+                delta_tf = compose_transform(aligned, invert_transform(c_inst.transform))
+                c_inst.transform = aligned
+                for other in doc.instances.values():
+                    if other.owner_instance_id == child_instance_id:
+                        other.transform = compose_transform(delta_tf, other.transform)
+            else:
+                self._solve_compound_mates_for_child(doc, child_instance_id)
 
         self._execute_atomic(f"Snap Mate {child_instance_id} -> {parent_instance_id}", _tx)
         self._publish_streams(meshes_dirty=False)
@@ -1174,18 +1323,77 @@ class AssemblyWorkspace:
             c_port = doc.definitions[c_inst.definition_id].get_port(mate.child_port_uuid)
             if p_port is None or c_port is None:
                 raise ValueError("Mate references missing Port UUID")
-            c_inst.transform = compute_snap_transform(
-                parent_instance_transform=p_inst.transform,
-                parent_port=p_port,
-                child_port=c_port,
-                flipped=mate.flipped,
-                step_rotation_deg=mate.step_rotation_deg,
-                axial_offset_mm=mate.axial_offset_mm,
-            )
+            other_mates = [
+                m
+                for m in doc.mates.values()
+                if m.mate_id != mate_id and m.health != "broken" and m.child_instance_id == mate.child_instance_id
+            ]
+            if not other_mates:
+                new_tf = compute_snap_transform(
+                    parent_instance_transform=p_inst.transform,
+                    parent_port=p_port,
+                    child_port=c_port,
+                    flipped=mate.flipped,
+                    step_rotation_deg=mate.step_rotation_deg,
+                    axial_offset_mm=mate.axial_offset_mm,
+                )
+                delta_tf = compose_transform(new_tf, invert_transform(c_inst.transform))
+                c_inst.transform = new_tf
+                for other in doc.instances.values():
+                    if other.owner_instance_id == c_inst.instance_id:
+                        other.transform = compose_transform(delta_tf, other.transform)
+            else:
+                self._solve_compound_mates_for_child(doc, mate.child_instance_id)
 
         self._execute_atomic(f"Adjust Mate {mate_id}", _tx)
         self._publish_streams(meshes_dirty=False)
         return self.get_state_snapshot()
+
+    def remove_mate(self, mate_id: str) -> dict[str, Any]:
+        """Remove an AssemblyMate constraint non-destructively (retaining current part poses)."""
+        def _tx(doc: AssemblyDocument) -> None:
+            if mate_id not in doc.mates:
+                raise ValueError(f"Unknown mate_id: {mate_id!r}")
+            del doc.mates[mate_id]
+            self._validate_mates_health(doc)
+
+        self._execute_atomic(f"Remove Mate {mate_id}", _tx)
+        return self.get_state_snapshot()
+
+    def diagnose_constraints(self) -> dict[str, Any]:
+        """Analyze full L1/L2 constraint graph (mates + joints + couplings) for DOFs, virtual constraints & conflicts."""
+        doc = self.document
+        integrity = doc.inspect_reference_integrity()
+        has_broken = any(len(v) > 0 for v in integrity.values())
+        res = solve_mechanism(doc, collapse_rigid_clusters=False)
+        conflicting_mate_ids: list[str] = []
+        conflicting_joint_ids: list[str] = []
+        for conflict in res.reduction.overconstraint_conflicts:
+            for cid in conflict.involved_constraint_ids:
+                if cid.startswith("mate-jnt:"):
+                    mid = cid.split("mate-jnt:", 1)[1]
+                    if mid not in conflicting_mate_ids:
+                        conflicting_mate_ids.append(mid)
+                elif cid not in conflicting_joint_ids:
+                    conflicting_joint_ids.append(cid)
+
+        return {
+            "diagnosis": {
+                "is_consistent": res.reduction.is_consistent and not has_broken,
+                "converged": res.converged,
+                "status": res.status,
+                "actual_dof": res.reduction.actual_dof,
+                "virtual_redundant_count": len(res.reduction.virtual_redundant_constraints),
+                "virtual_redundant_constraints": [
+                    v.to_dict() for v in res.reduction.virtual_redundant_constraints
+                ],
+                "overconstraint_conflict_count": len(res.reduction.overconstraint_conflicts),
+                "overconstraint_conflicts": [c.to_dict() for c in res.reduction.overconstraint_conflicts],
+                "conflicting_mate_ids": conflicting_mate_ids,
+                "conflicting_joint_ids": conflicting_joint_ids,
+                "reference_integrity": integrity,
+            }
+        }
 
     # ------------------------------------------------------------------
     # 5 Whitelisted In-Place Lightweight Feature Editing Operators
@@ -1238,14 +1446,18 @@ class AssemblyWorkspace:
         depth_mm: float | None = None,
         auto_fasteners: bool = True,
         include_washers: bool = True,
+        include_nuts: bool = False,
+        auto_clearance_cutout: bool = False,
+        radial_clearance_mm: float = 1.0,
         flange_thickness_mm: float = 10.0,
     ) -> dict[str, Any]:
-        """Flagship M1 Workflow: One-click project a mated bolted-plane Port onto counterpart + auto-instantiate fasteners."""
+        """Flagship Workflow: One-click project a mated bolted-plane Port onto counterpart + optional pilot cutout & fasteners."""
         created_op_id = ""
+        clearance_op_ids: list[str] = []
         fastener_ids: list[str] = []
 
         def _tx(doc: AssemblyDocument) -> None:
-            nonlocal created_op_id, fastener_ids
+            nonlocal created_op_id, clearance_op_ids, fastener_ids
             src_inst = doc.instances.get(source_instance_id)
             tgt_inst = doc.instances.get(target_instance_id)
             if src_inst is None or tgt_inst is None:
@@ -1267,7 +1479,6 @@ class AssemblyWorkspace:
             # Resolve target port (either explicit or nearest compatible plane port on target)
             tgt_port = tgt_def.get_port(target_port_uuid) if target_port_uuid else None
             if tgt_port is None:
-                # Find planar port facing opposite to source port world Z
                 src_world_z = t_src_port_world.rotation_matrix()[:, 2]
                 best_dot = 1.0
                 for cand in tgt_def.ports:
@@ -1283,11 +1494,79 @@ class AssemblyWorkspace:
                 tx_ax, ty_ax, tz_ax = make_orthonormal_frame(tgt_port.z_axis, tgt_port.x_axis)
                 t_origin = np.asarray(tgt_port.origin_mm, dtype=np.float64)
             else:
-                # Derive projection plane directly from source port transformed into target local frame
                 t_rel = compose_transform(inv_tgt, t_src_port_world)
                 rot = t_rel.rotation_matrix()
                 tx_ax, ty_ax, tz_ax = make_orthonormal_frame(-rot[:, 2], rot[:, 0])
                 t_origin = np.asarray(t_rel.translation_mm, dtype=np.float64)
+
+            # Deterministically measure target plate thickness along -tz_ax from OCCT B-Rep bounds!
+            bmin = np.asarray(tgt_def.geometry_cache.bbox_min_mm, dtype=np.float64)
+            bmax = np.asarray(tgt_def.geometry_cache.bbox_max_mm, dtype=np.float64)
+            corners = np.array(
+                [
+                    [cx, cy, cz]
+                    for cx in (bmin[0], bmax[0])
+                    for cy in (bmin[1], bmax[1])
+                    for cz in (bmin[2], bmax[2])
+                ],
+                dtype=np.float64,
+            )
+            plate_thickness_mm = round(max(2.0, float(np.max((t_origin - corners) @ tz_ax))), 4)
+
+            # Optional automatic relief cutout(s) for protruding pilot spigots / output shafts crossing the mating plane!
+            if auto_clearance_cutout:
+                t_src_to_tgt = compose_transform(inv_tgt, src_inst.transform)
+                rot_s2t = t_src_to_tgt.rotation_matrix()
+                seen_tiers: dict[tuple[int, int, int], float] = {}
+                for fm in src_def.face_metadata.values():
+                    if fm.get("surface_kind") != "cylinder" or fm.get("is_internal") is not False:
+                        continue
+                    c_diam = float(fm.get("diameter_mm") or 0.0)
+                    if c_diam <= 1.0:
+                        continue
+                    c_dir_tgt = rot_s2t @ unit_vec3(fm["normal_or_axis"])
+                    if abs(float(np.dot(c_dir_tgt, tz_ax))) < 0.98:
+                        continue
+                    m_lo = fm.get("mouth_min_mm") or fm["centroid_mm"]
+                    m_hi = fm.get("mouth_max_mm") or fm["centroid_mm"]
+                    p_lo_tgt = np.asarray(transform_point(t_src_to_tgt, m_lo), dtype=np.float64)
+                    p_hi_tgt = np.asarray(transform_point(t_src_to_tgt, m_hi), dtype=np.float64)
+                    pen_lo = float(np.dot(t_origin - p_lo_tgt, tz_ax))
+                    pen_hi = float(np.dot(t_origin - p_hi_tgt, tz_ax))
+                    max_pen = max(pen_lo, pen_hi)
+                    if max_pen <= 0.25:
+                        continue
+                    mid_src = fm.get("axis_midpoint_mm") or fm["centroid_mm"]
+                    mid_tgt = np.asarray(transform_point(t_src_to_tgt, mid_src), dtype=np.float64)
+                    rel_mid = mid_tgt - t_origin
+                    cx_2d = round(float(np.dot(rel_mid, tx_ax)), 4)
+                    cy_2d = round(float(np.dot(rel_mid, ty_ax)), 4)
+                    t_key = (round(cx_2d * 10), round(cy_2d * 10), round(c_diam * 10))
+                    seen_tiers[t_key] = max(seen_tiers.get(t_key, 0.0), max_pen)
+
+                for (qx, qy, qd), pen_val in sorted(seen_tiers.items(), key=lambda kv: -kv[0][2]):
+                    c_diam = qd / 10.0
+                    cut_d = round(c_diam + 2.0 * max(0.2, float(radial_clearance_mm)), 3)
+                    cut_depth = (
+                        None
+                        if pen_val >= plate_thickness_mm - 1.0
+                        else round(pen_val + max(0.2, float(radial_clearance_mm)), 3)
+                    )
+                    cut_op = CutoutSlotOp(
+                        shape="circle",
+                        label=f"Auto Pilot/Shaft Relief Ø{cut_d:g}mm for {src_inst.name}",
+                        target_port_uuid=tgt_port.port_uuid if tgt_port else None,
+                        target_face_fingerprint=tgt_port.fingerprint if tgt_port else None,
+                        origin_mm=(float(t_origin[0]), float(t_origin[1]), float(t_origin[2])),
+                        x_axis=(float(tx_ax[0]), float(tx_ax[1]), float(tx_ax[2])),
+                        z_axis=(float(tz_ax[0]), float(tz_ax[1]), float(tz_ax[2])),
+                        offset_2d_mm=(qx / 10.0, qy / 10.0),
+                        width_mm=cut_d,
+                        length_mm=cut_d,
+                        depth_mm=cut_depth,
+                    )
+                    tgt_def.modifiers.append(cut_op)
+                    clearance_op_ids.append(cut_op.op_id)
 
             # Project every hole center into target-port 2D plane coordinates
             pts_tgt_2d: list[tuple[float, float]] = []
@@ -1308,11 +1587,28 @@ class AssemblyWorkspace:
             else:
                 hole_diam = clearance_hole_diameter_mm(thread_spec)
 
-            screw_spec, _ = recommend_fastener_for_thread(
-                thread_spec,
-                clamped_thickness_mm=flange_thickness_mm,
-                include_washer=include_washers,
-            )
+            use_nuts = bool(include_nuts and hole_kind != "tapped")
+            if use_nuts:
+                base_screw, w_spec = recommend_fastener_for_thread(
+                    thread_spec,
+                    clamped_thickness_mm=flange_thickness_mm,
+                    include_washer=include_washers,
+                )
+                d_nom = base_screw.diameter_mm
+                rear_w_thk = WASHER[d_nom][2] if (include_washers and d_nom in WASHER) else 0.0
+                nut_h = NUT[d_nom][1] if d_nom in NUT else d_nom * 0.85
+                screw_spec, _ = recommend_fastener_for_thread(
+                    thread_spec,
+                    clamped_thickness_mm=flange_thickness_mm + plate_thickness_mm + rear_w_thk + nut_h,
+                    engagement_factor=0.35,
+                    include_washer=include_washers,
+                )
+            else:
+                screw_spec, _ = recommend_fastener_for_thread(
+                    thread_spec,
+                    clamped_thickness_mm=flange_thickness_mm,
+                    include_washer=include_washers,
+                )
 
             op = HolePatternOp(
                 label=f"Projected {len(pts_tgt_2d)}x {thread_spec} ({hole_kind}) from {src_inst.name}",
@@ -1332,8 +1628,10 @@ class AssemblyWorkspace:
                 source_port_uuid=source_port_uuid,
                 auto_fasteners=auto_fasteners,
                 include_washers=include_washers,
+                include_nuts=use_nuts,
                 fastener_length_mm=screw_spec.length_mm,
                 flange_thickness_mm=flange_thickness_mm,
+                plate_thickness_mm=plate_thickness_mm,
             )
             created_op_id = op.op_id
             tgt_def.modifiers.append(op)
@@ -1361,11 +1659,18 @@ class AssemblyWorkspace:
         self._publish_streams(meshes_dirty=True)
         return {
             "op_id": created_op_id,
+            "clearance_op_id": clearance_op_ids[0] if clearance_op_ids else None,
+            "clearance_op_ids": clearance_op_ids,
             "fastener_instance_ids": fastener_ids,
             "snapshot": self.get_state_snapshot(),
         }
 
-    def create_stock_bridge(self, op: StockBridgeOp) -> dict[str, Any]:
+    def create_stock_bridge(
+        self,
+        op: StockBridgeOp,
+        *,
+        auto_envelope: bool = False,
+    ) -> dict[str, Any]:
         """Operator 5: Generate parametric transition plate / shim / bushing bridging two target Ports."""
         def_id = f"def-bridge-{uuid.uuid4().hex[:6]}"
         inst_id = f"inst-bridge-{uuid.uuid4().hex[:6]}"
@@ -1393,20 +1698,55 @@ class AssemblyWorkspace:
                                         inst_b.transform,
                                         Transform3D.from_frame(port_b.origin_mm, port_b.x_axis, port_b.z_axis),
                                     )
-                                    # Compute signed axial gap along Port A normal (AGENTS.md §2.3: honor -Z side!)
                                     pa = np.asarray(ta.translation_mm, dtype=np.float64)
                                     pb = np.asarray(tb.translation_mm, dtype=np.float64)
-                                    za = ta.rotation_matrix()[:, 2]
+                                    rot_a = ta.rotation_matrix()
+                                    xa, ya, za = rot_a[:, 0], rot_a[:, 1], rot_a[:, 2]
                                     signed_gap = float(np.dot(pb - pa, za))
+                                    base_origin = pa.copy()
                                     if abs(signed_gap) > 0.5:
                                         thickness = round(abs(signed_gap), 3)
                                         op.thickness_mm = thickness
                                         if signed_gap < 0.0:
-                                            shifted = pa + signed_gap * za
-                                            world_tf = Transform3D(
-                                                (float(shifted[0]), float(shifted[1]), float(shifted[2])),
-                                                ta.quaternion_xyzw,
-                                            )
+                                            base_origin = pa + signed_gap * za
+
+                                    if auto_envelope and op.stock_kind != "bushing":
+                                        pts_xy: list[tuple[float, float]] = [(0.0, 0.0)]
+                                        dx_ab = float(np.dot(pb - pa, xa))
+                                        dy_ab = float(np.dot(pb - pa, ya))
+                                        pts_xy.append((dx_ab, dy_ab))
+                                        if port_a.pattern:
+                                            for px, py in expand_pattern_positions_mm(
+                                                port_a.pattern, port_a.interface_type
+                                            ):
+                                                pts_xy.append((float(px), float(py)))
+                                        if port_b.pattern:
+                                            for px, py in expand_pattern_positions_mm(
+                                                port_b.pattern, port_b.interface_type
+                                            ):
+                                                pw = np.asarray(
+                                                    transform_point(tb, (px, py, 0.0)), dtype=np.float64
+                                                )
+                                                pts_xy.append(
+                                                    (float(np.dot(pw - pa, xa)), float(np.dot(pw - pa, ya)))
+                                                )
+                                        xs_p = [pt[0] for pt in pts_xy]
+                                        ys_p = [pt[1] for pt in pts_xy]
+                                        x_min, x_max = min(xs_p), max(xs_p)
+                                        y_min, y_max = min(ys_p), max(ys_p)
+                                        m_pad = max(4.0, float(op.margin_mm))
+                                        op.width_mm = round(max(float(op.width_mm), (x_max - x_min) + 2.0 * m_pad), 3)
+                                        op.depth_mm = round(max(float(op.depth_mm), (y_max - y_min) + 2.0 * m_pad), 3)
+                                        base_origin = (
+                                            base_origin
+                                            + 0.5 * (x_min + x_max) * xa
+                                            + 0.5 * (y_min + y_max) * ya
+                                        )
+
+                                    world_tf = Transform3D(
+                                        (float(base_origin[0]), float(base_origin[1]), float(base_origin[2])),
+                                        ta.quaternion_xyzw,
+                                    )
 
             if op.stock_kind == "bushing":
                 shape = self.kernel.make_bushing_stock(
@@ -1513,6 +1853,49 @@ class AssemblyWorkspace:
         self._last_sweep = None
         return {"joint_id": joint.joint_id, "snapshot": self.get_state_snapshot()}
 
+    def update_kinematic_joint(self, joint_id: str, updates: dict[str, Any]) -> dict[str, Any]:
+        """Atomically update parameters (limits, drive, offset, enabled, type, label) on an existing KinematicJoint."""
+        def _tx(doc: AssemblyDocument) -> None:
+            existing = doc.kinematic_joints.get(joint_id)
+            if existing is None:
+                raise ValueError(f"Unknown joint_id: {joint_id!r}")
+            merged = existing.to_dict()
+            for k in (
+                "joint_type",
+                "label",
+                "flipped",
+                "step_rotation_deg",
+                "axial_offset_mm",
+                "limit_min",
+                "limit_max",
+                "drive_value",
+                "is_driven",
+                "enabled",
+            ):
+                if k in updates:
+                    merged[k] = updates[k]
+            doc.kinematic_joints[joint_id] = KinematicJoint.from_dict(merged)
+
+        self._execute_atomic(f"Update Joint {joint_id}", _tx)
+        return self.get_state_snapshot()
+
+    def remove_kinematic_joint(self, joint_id: str, *, cascade_couplings: bool = True) -> dict[str, Any]:
+        """Remove a KinematicJoint (and optionally any couplings referencing it)."""
+        def _tx(doc: AssemblyDocument) -> None:
+            if joint_id not in doc.kinematic_joints:
+                raise ValueError(f"Unknown joint_id: {joint_id!r}")
+            del doc.kinematic_joints[joint_id]
+            if cascade_couplings:
+                for cid in [
+                    cid
+                    for cid, cpl in doc.couplings.items()
+                    if joint_id in (cpl.joint_a_id, cpl.joint_b_id)
+                ]:
+                    del doc.couplings[cid]
+
+        self._execute_atomic(f"Remove Joint {joint_id}", _tx)
+        return self.get_state_snapshot()
+
     def add_coupling(self, coupling_data: dict[str, Any] | KinematicCoupling) -> dict[str, Any]:
         cpl = coupling_data if isinstance(coupling_data, KinematicCoupling) else KinematicCoupling.from_dict(coupling_data)
 
@@ -1522,6 +1905,15 @@ class AssemblyWorkspace:
         self._execute_atomic(f"Add Coupling {cpl.coupling_type} ({cpl.coupling_id})", _tx)
         self._last_sweep = None
         return {"coupling_id": cpl.coupling_id, "snapshot": self.get_state_snapshot()}
+
+    def remove_coupling(self, coupling_id: str) -> dict[str, Any]:
+        def _tx(doc: AssemblyDocument) -> None:
+            if coupling_id not in doc.couplings:
+                raise ValueError(f"Unknown coupling_id: {coupling_id!r}")
+            del doc.couplings[coupling_id]
+
+        self._execute_atomic(f"Remove Coupling {coupling_id}", _tx)
+        return self.get_state_snapshot()
 
     def add_interference_whitelist(
         self, entry_data: dict[str, Any] | InterferenceWhitelistEntry
@@ -1537,6 +1929,18 @@ class AssemblyWorkspace:
 
         self._execute_atomic(f"Add L3 Whitelist ({entry.kind})", _tx)
         return {"entry_id": entry.entry_id, "snapshot": self.get_state_snapshot()}
+
+    def remove_interference_whitelist(self, entry_id: str) -> dict[str, Any]:
+        def _tx(doc: AssemblyDocument) -> None:
+            before = len(doc.interference_whitelist)
+            doc.interference_whitelist = [
+                w for w in doc.interference_whitelist if w.entry_id != entry_id
+            ]
+            if len(doc.interference_whitelist) == before:
+                raise ValueError(f"Unknown interference whitelist entry_id: {entry_id!r}")
+
+        self._execute_atomic(f"Remove L3 Whitelist {entry_id}", _tx)
+        return self.get_state_snapshot()
 
     def solve_kinematics(
         self,
@@ -2454,12 +2858,39 @@ class AssemblyWorkspace:
         screw_def_id = self._ensure_fastener_definition(doc, screw_spec)
         washer_def_id = self._ensure_fastener_definition(doc, washer_spec) if washer_spec else None
         washer_thk = WASHER[washer_spec.diameter_mm][2] if washer_spec else 0.0
+        nut_spec: FastenerSpec | None = None
+        nut_def_id: str | None = None
+        if op.include_nuts and op.hole_kind != "tapped" and screw_spec.diameter_mm in NUT:
+            nut_spec = FastenerSpec(
+                kind="nut",
+                standard="ISO 4032 / GB/T 6170",
+                diameter_mm=screw_spec.diameter_mm,
+                pitch_mm=screw_spec.pitch_mm,
+            )
+            nut_def_id = self._ensure_fastener_definition(doc, nut_spec)
 
         # Resolve hole frame in target part local coordinates
         x_ax, y_ax, z_ax = make_orthonormal_frame(op.z_axis, op.x_axis)
         origin = np.asarray(op.origin_mm, dtype=np.float64)
         rot_local = np.column_stack([x_ax, y_ax, z_ax])
         q_local = mat3_to_quat_xyzw(rot_local)
+        rot_rear = np.column_stack([x_ax, -y_ax, -z_ax])
+        q_rear = mat3_to_quat_xyzw(rot_rear)
+
+        plate_thk = float(op.plate_thickness_mm)
+        if plate_thk <= 0.0:
+            bmin = np.asarray(target_def.geometry_cache.bbox_min_mm, dtype=np.float64)
+            bmax = np.asarray(target_def.geometry_cache.bbox_max_mm, dtype=np.float64)
+            corners = np.array(
+                [
+                    [cx, cy, cz]
+                    for cx in (bmin[0], bmax[0])
+                    for cy in (bmin[1], bmax[1])
+                    for cz in (bmin[2], bmax[2])
+                ],
+                dtype=np.float64,
+            )
+            plate_thk = max(2.0, float(np.max((origin - corners) @ z_ax)))
 
         # Disambiguate fastener instance IDs when multiple PartInstances share the same PartDefinition!
         same_def_count = sum(
@@ -2516,6 +2947,48 @@ class AssemblyWorkspace:
                 owner_instance_id=target_inst.instance_id,
             )
             created_ids.append(s_id)
+
+            if nut_def_id is not None and nut_spec is not None:
+                rear_w_thk = 0.0
+                if washer_def_id is not None:
+                    rw_pt = base_pt - float(plate_thk) * z_ax
+                    rw_local_tf = Transform3D(
+                        translation_mm=(float(rw_pt[0]), float(rw_pt[1]), float(rw_pt[2])),
+                        quaternion_xyzw=q_rear,
+                    )
+                    rw_world_tf = compose_transform(target_inst.transform, rw_local_tf)
+                    rw_id = f"inst-fast-{op.op_id[-6:]}{host_tag}-rw{idx + 1}"
+                    doc.instances[rw_id] = PartInstance(
+                        instance_id=rw_id,
+                        definition_id=washer_def_id,
+                        name=f"{washer_spec.label} Rear #{idx + 1}",  # type: ignore[union-attr]
+                        transform=rw_world_tf,
+                        fixed=True,
+                        instancing_group_id=washer_def_id,
+                        owner_modifier_id=op.op_id,
+                        owner_instance_id=target_inst.instance_id,
+                    )
+                    created_ids.append(rw_id)
+                    rear_w_thk = washer_thk
+
+                n_pt = base_pt - float(plate_thk + rear_w_thk) * z_ax
+                n_local_tf = Transform3D(
+                    translation_mm=(float(n_pt[0]), float(n_pt[1]), float(n_pt[2])),
+                    quaternion_xyzw=q_rear,
+                )
+                n_world_tf = compose_transform(target_inst.transform, n_local_tf)
+                n_id = f"inst-fast-{op.op_id[-6:]}{host_tag}-n{idx + 1}"
+                doc.instances[n_id] = PartInstance(
+                    instance_id=n_id,
+                    definition_id=nut_def_id,
+                    name=f"{nut_spec.label} #{idx + 1}",
+                    transform=n_world_tf,
+                    fixed=True,
+                    instancing_group_id=nut_def_id,
+                    owner_modifier_id=op.op_id,
+                    owner_instance_id=target_inst.instance_id,
+                )
+                created_ids.append(n_id)
 
         return created_ids
 

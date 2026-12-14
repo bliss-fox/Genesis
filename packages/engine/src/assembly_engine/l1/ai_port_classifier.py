@@ -28,6 +28,7 @@ class SnapRecommendation:
     mate_kind: str
     rationale: str
     needs_counterpart_holes: bool = False
+    confidence_evidence: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -39,6 +40,7 @@ class SnapRecommendation:
             "mate_kind": self.mate_kind,
             "rationale": self.rationale,
             "needs_counterpart_holes": self.needs_counterpart_holes,
+            "confidence_evidence": list(self.confidence_evidence),
         }
 
 
@@ -128,7 +130,9 @@ class PortClassifier:
                         ok, _, _ = interfaces_compatible(pp, cp)
                         if not ok:
                             continue
-                        score, mate_kind, rationale, needs_holes = self._score_pair(pp, cp, parent.fixed)
+                        score, mate_kind, rationale, needs_holes, evidence = self._score_pair(
+                            pp, cp, parent.fixed
+                        )
                         recs.append(
                             SnapRecommendation(
                                 parent_instance_id=parent.instance_id,
@@ -139,6 +143,7 @@ class PortClassifier:
                                 mate_kind=mate_kind,
                                 rationale=rationale,
                                 needs_counterpart_holes=needs_holes,
+                                confidence_evidence=evidence,
                             )
                         )
         recs.sort(key=lambda r: (-r.score, r.parent_instance_id, r.child_instance_id))
@@ -147,29 +152,60 @@ class PortClassifier:
     @staticmethod
     def _score_pair(
         pp: PortDatum, cp: PortDatum, parent_is_fixed: bool
-    ) -> tuple[float, str, str, bool]:
+    ) -> tuple[float, str, str, bool, tuple[str, ...]]:
         pt, ct = pp.interface_type, cp.interface_type
         bonus = 0.08 if parent_is_fixed else 0.0
+        ev: list[str] = [
+            f"interface_pair:{pt}<->{ct}",
+            f"port_confidence:{min(pp.confidence, cp.confidence):.2f}",
+        ]
+        if parent_is_fixed:
+            ev.append("grounded_parent_datum:+0.08")
         if pt == "bolted-plane" and ct == "bolted-plane":
-            return 0.95 + bonus, "coincident", "Exact Decimal bolt pattern & thread match", False
+            pat = pp.pattern or {}
+            ev.append(f"exact_bolt_pattern:{pat.get('count')}x{pat.get('thread')}_{pat.get('kind')}")
+            return 0.95 + bonus, "coincident", "Exact Decimal bolt pattern & thread match", False, tuple(ev)
         if {pt, ct} == {"shaft-axis", "bearing-bore"}:
-            return 0.94 + bonus, "coaxial", f"Exact nominal diameter journal fit Ø{pp.size.get('diameter')}mm", False
-        if pt == "pilot-register" and ct == "pilot-register":
-            return 0.92 + bonus, "coaxial", f"Precision spigot register Ø{pp.size.get('diameter')}mm", False
+            da, db = pp.size.get("diameter"), cp.size.get("diameter")
+            ev.append(f"coaxial_fit:D{da}_D{db}")
+            return (
+                0.94 + bonus,
+                "coaxial",
+                f"Coaxial journal fit Ø{da}mm / Ø{db}mm",
+                False,
+                tuple(ev),
+            )
+        if {pt, ct} == {"pilot-register", "bearing-bore"} or (pt == "pilot-register" and ct == "pilot-register"):
+            da, db = pp.size.get("diameter"), cp.size.get("diameter")
+            ev.append(f"spigot_register_fit:D{da}_D{db}")
+            return (
+                0.93 + bonus,
+                "coaxial",
+                f"Precision spigot register Ø{da}mm",
+                False,
+                tuple(ev),
+            )
         if pt == "clamp-plane" and ct == "bolted-plane":
+            pat = cp.pattern or {}
+            ev.append(f"projectable_bolt_pattern:{pat.get('count')}x{pat.get('thread')}")
             return (
                 0.88 + bonus,
                 "coincident",
                 "Bolted flange onto blank plate — ready for 1-click HolePatternOp projection",
                 True,
+                tuple(ev),
             )
         if pt == "bolted-plane" and ct == "clamp-plane":
+            pat = pp.pattern or {}
+            ev.append(f"projectable_bolt_pattern:{pat.get('count')}x{pat.get('thread')}")
             return (
                 0.80 + bonus,
                 "coincident",
                 "Blank plate onto bolted flange — ready for counter-part hole projection",
                 True,
+                tuple(ev),
             )
         if pt == "shaft-axis" and ct == "shaft-axis":
-            return 0.85 + bonus, "coaxial", f"Coaxial shaft coupling Ø{pp.size.get('diameter')}mm", False
-        return 0.72 + bonus, pp.allowed_mates[0], f"Compatible {pt} <-> {ct} interface", False
+            ev.append(f"shaft_coupling:D{pp.size.get('diameter')}")
+            return 0.85 + bonus, "coaxial", f"Coaxial shaft coupling Ø{pp.size.get('diameter')}mm", False, tuple(ev)
+        return 0.72 + bonus, pp.allowed_mates[0], f"Compatible {pt} <-> {ct} interface", False, tuple(ev)

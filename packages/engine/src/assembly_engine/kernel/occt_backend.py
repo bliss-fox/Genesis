@@ -320,11 +320,23 @@ def _face_normal_and_info(face: TopoDS_Face, face_id: int) -> dict[str, Any]:
     vm = 0.5 * (v1 + v2) if math.isfinite(v1) and math.isfinite(v2) else 0.0
 
     reversed_face = face.Orientation() == TopAbs_REVERSED
+    fbox = Bnd_Box()
+    BRepBndLib.Add_s(face, fbox, False)
+    if fbox.IsVoid():
+        fb_min = [round(c, 4) for c in centroid]
+        fb_max = [round(c, 4) for c in centroid]
+    else:
+        fx0, fy0, fz0, fx1, fy1, fz1 = fbox.Get()
+        fb_min = [round(float(fx0), 4), round(float(fy0), 4), round(float(fz0), 4)]
+        fb_max = [round(float(fx1), 4), round(float(fy1), 4), round(float(fz1), 4)]
+
     info: dict[str, Any] = {
         "face_id": face_id,
         "surface_kind": "other",
         "area_mm2": round(area, 4),
         "centroid_mm": [round(c, 4) for c in centroid],
+        "bbox_min_mm": fb_min,
+        "bbox_max_mm": fb_max,
         "normal_or_axis": [0.0, 0.0, 1.0],
         "radius_mm": None,
         "diameter_mm": None,
@@ -355,18 +367,33 @@ def _face_normal_and_info(face: TopoDS_Face, face_id: int) -> dict[str, Any]:
         loc = ax.Location()
         d = ax.Direction()
         axis_dir = unit_vec3((float(d.X()), float(d.Y()), float(d.Z())))
+        loc_arr = np.array([float(loc.X()), float(loc.Y()), float(loc.Z())], dtype=np.float64)
         # Determine internal (concave bore) vs external (convex shaft/boss)
         is_direct = bool(cyl.Position().Direct())
         is_internal = (reversed_face and is_direct) or ((not reversed_face) and (not is_direct))
         radius = float(cyl.Radius())
         diameter = round(2.0 * radius, 4)
-        axial_span = abs(v2 - v1) if math.isfinite(v1) and math.isfinite(v2) else 0.0
+        if math.isfinite(v1) and math.isfinite(v2):
+            axial_span = abs(v2 - v1)
+            v_lo, v_hi = (v1, v2) if v1 <= v2 else (v2, v1)
+            mouth_lo = loc_arr + float(v_lo) * axis_dir
+            mouth_hi = loc_arr + float(v_hi) * axis_dir
+            axis_mid = loc_arr + 0.5 * float(v1 + v2) * axis_dir
+        else:
+            axial_span = 0.0
+            proj = float(np.dot(np.asarray(centroid, dtype=np.float64) - loc_arr, axis_dir))
+            axis_mid = loc_arr + proj * axis_dir
+            mouth_lo = axis_mid
+            mouth_hi = axis_mid
         thread_info = iso_metric_thread_from_bore(diameter) if is_internal else None
         info.update(
             {
                 "surface_kind": "cylinder",
                 "normal_or_axis": [round(float(v), 6) for v in axis_dir],
                 "axis_origin_mm": [round(float(loc.X()), 4), round(float(loc.Y()), 4), round(float(loc.Z()), 4)],
+                "axis_midpoint_mm": [round(float(v), 4) for v in axis_mid],
+                "mouth_min_mm": [round(float(v), 4) for v in mouth_lo],
+                "mouth_max_mm": [round(float(v), 4) for v in mouth_hi],
                 "radius_mm": round(radius, 4),
                 "diameter_mm": diameter,
                 "is_internal": is_internal,
@@ -703,6 +730,7 @@ class BRepKernel:
         mtime_ns = path.stat().st_mtime_ns
 
         with _silence_occt_messenger():
+            Interface_Static.SetCVal_s("xstep.cascade.unit", "MM")
             reader = STEPControl_Reader()
             status = reader.ReadFile(str(path))
             if status != IFSelect_RetDone:
@@ -729,6 +757,7 @@ class BRepKernel:
         mtime_ns = path.stat().st_mtime_ns
 
         with _silence_occt_messenger():
+            Interface_Static.SetCVal_s("xstep.cascade.unit", "MM")
             app = XCAFApp_Application.GetApplication_s()
             xcaf_doc = TDocStd_Document(TCollection_ExtendedString("MDTV-XCAF"))
             app.NewDocument(TCollection_ExtendedString("MDTV-XCAF"), xcaf_doc)
@@ -1439,6 +1468,76 @@ class BRepKernel:
             edge = TopoDS.Edge_s(emap.FindKey(idx))
             edge_meta[idx] = _edge_info(edge, idx)
 
+        # Merge split-seam coaxial half/quarter-cylinder faces (standard in SolidWorks/NX/Festo STEP exports)
+        # so every logical cylindrical feature has a single exact on-axis midpoint and full summed u_span_rad!
+        merged_cylinders: list[dict[str, Any]] = []
+        for raw_c in sorted(cylinders, key=lambda item: int(item["face_id"])):
+            d_vec = unit_vec3(raw_c["normal_or_axis"])
+            for comp in d_vec:
+                if abs(float(comp)) > 1e-4:
+                    if float(comp) < 0.0:
+                        d_vec = -d_vec
+                    break
+            orig_pt = np.asarray(raw_c.get("axis_origin_mm") or raw_c["centroid_mm"], dtype=np.float64)
+            p_perp = orig_pt - float(np.dot(orig_pt, d_vec)) * d_vec
+            m_min = np.asarray(raw_c.get("mouth_min_mm") or raw_c["centroid_mm"], dtype=np.float64)
+            m_max = np.asarray(raw_c.get("mouth_max_mm") or raw_c["centroid_mm"], dtype=np.float64)
+            t0 = float(np.dot(m_min, d_vec))
+            t1 = float(np.dot(m_max, d_vec))
+            t_lo, t_hi = (t0, t1) if t0 <= t1 else (t1, t0)
+
+            matched_grp: dict[str, Any] | None = None
+            for grp in merged_cylinders:
+                if bool(grp["is_internal"]) != bool(raw_c["is_internal"]):
+                    continue
+                if abs(float(grp["radius_mm"]) - float(raw_c["radius_mm"])) > 0.02:
+                    continue
+                if float(np.dot(grp["_d_can"], d_vec)) < 0.999:
+                    continue
+                if float(np.linalg.norm(grp["_p_perp"] - p_perp)) > 0.05:
+                    continue
+                if max(float(grp["_t_lo"]), t_lo) <= min(float(grp["_t_hi"]), t_hi) + 0.05:
+                    matched_grp = grp
+                    break
+
+            if matched_grp is None:
+                entry = dict(raw_c)
+                entry["_d_can"] = d_vec
+                entry["_p_perp"] = p_perp
+                entry["_t_lo"] = t_lo
+                entry["_t_hi"] = t_hi
+                entry["_best_area"] = float(raw_c["area_mm2"])
+                entry["merged_face_ids"] = [int(raw_c["face_id"])]
+                mid_on_axis = p_perp + 0.5 * (t_lo + t_hi) * d_vec
+                entry["axis_midpoint_mm"] = [round(float(v), 4) for v in mid_on_axis]
+                merged_cylinders.append(entry)
+            else:
+                new_lo = min(float(matched_grp["_t_lo"]), t_lo)
+                new_hi = max(float(matched_grp["_t_hi"]), t_hi)
+                matched_grp["_t_lo"] = new_lo
+                matched_grp["_t_hi"] = new_hi
+                matched_grp["axial_span_mm"] = round(new_hi - new_lo, 4)
+                matched_grp["area_mm2"] = round(float(matched_grp["area_mm2"]) + float(raw_c["area_mm2"]), 4)
+                matched_grp["u_span_rad"] = round(
+                    min(2.0 * math.pi, float(matched_grp.get("u_span_rad") or 0.0) + float(raw_c.get("u_span_rad") or 0.0)),
+                    4,
+                )
+                matched_grp["merged_face_ids"].append(int(raw_c["face_id"]))
+                if float(raw_c["area_mm2"]) > float(matched_grp["_best_area"]):
+                    matched_grp["_best_area"] = float(raw_c["area_mm2"])
+                    matched_grp["face_id"] = int(raw_c["face_id"])
+                    matched_grp["centroid_mm"] = raw_c["centroid_mm"]
+                mid_on_axis = matched_grp["_p_perp"] + 0.5 * (new_lo + new_hi) * matched_grp["_d_can"]
+                matched_grp["axis_midpoint_mm"] = [round(float(v), 4) for v in mid_on_axis]
+                matched_grp["mouth_min_mm"] = [
+                    round(float(v), 4) for v in (matched_grp["_p_perp"] + new_lo * matched_grp["_d_can"])
+                ]
+                matched_grp["mouth_max_mm"] = [
+                    round(float(v), 4) for v in (matched_grp["_p_perp"] + new_hi * matched_grp["_d_can"])
+                ]
+
+        cylinders = merged_cylinders
+
         # Pre-identify coaxial counterbore pocket cylinders so they attach as counterbore metadata
         # instead of spawning phantom larger-thread bolt groups (e.g., Ø11 M6 CB != M10 hole!)
         counterbore_face_ids: set[int] = set()
@@ -1449,70 +1548,90 @@ class BRepKernel:
             span_big = float(cyl.get("axial_span_mm") or 0.0)
             if span_big <= 0.5 or span_big > 25.0 or d_big < 4.0:
                 continue
-            dir_big = unit_vec3(cyl["normal_or_axis"])
-            orig_big = np.asarray(cyl.get("axis_origin_mm") or cyl["centroid_mm"], dtype=np.float64)
+            dir_big = cyl["_d_can"]
+            perp_big = cyl["_p_perp"]
             for small in cylinders:
                 if not small.get("is_internal") or small["face_id"] == cyl["face_id"]:
                     continue
                 d_sm = float(small["diameter_mm"])
                 if not (d_sm + 1.0 < d_big <= d_sm * 2.6):
                     continue
-                dir_sm = unit_vec3(small["normal_or_axis"])
-                if abs(float(np.dot(dir_big, dir_sm))) < 0.995:
+                if abs(float(np.dot(dir_big, small["_d_can"]))) < 0.995:
                     continue
-                orig_sm = np.asarray(small.get("axis_origin_mm") or small["centroid_mm"], dtype=np.float64)
-                diff_ax = orig_sm - orig_big
-                if float(np.linalg.norm(diff_ax - float(np.dot(diff_ax, dir_big)) * dir_big)) < 0.25:
+                if float(np.linalg.norm(perp_big - small["_p_perp"])) >= 0.25:
+                    continue
+                if max(float(cyl["_t_lo"]), float(small["_t_lo"])) <= min(float(cyl["_t_hi"]), float(small["_t_hi"])) + 1.5:
                     counterbore_face_ids.add(int(cyl["face_id"]))
                     break
 
-        # Pair internal cylindrical bores with perpendicular planar faces to discover bolt-hole clusters
+        # Pair internal cylindrical bores with their TRUE physical entry/exit planar mounting faces
         sites: list[dict[str, Any]] = []
+        planes_sorted = sorted(planes, key=lambda p: (-float(p["area_mm2"]), int(p["face_id"])))
         for cyl in cylinders:
             if not cyl.get("is_internal") or int(cyl["face_id"]) in counterbore_face_ids:
                 continue
             diam = float(cyl["diameter_mm"])
             if diam < 1.5 or diam > 26.0:
                 continue
-            c_dir = unit_vec3(cyl["normal_or_axis"])
-            # Use exact mathematical cylinder axis point (immune to surface seam/trim centroid drift!)
-            c_axis_pt = np.asarray(cyl.get("axis_origin_mm") or cyl["centroid_mm"], dtype=np.float64)
-            c_centroid = np.asarray(cyl["centroid_mm"], dtype=np.float64)
-            span = float(cyl.get("axial_span_mm") or 10.0)
+            c_dir = cyl["_d_can"]
+            c_perp = cyl["_p_perp"]
+            c_axis_pt = np.asarray(cyl["axis_midpoint_mm"], dtype=np.float64)
 
-            for pln in planes:
-                if float(pln["area_mm2"]) < 25.0:
+            eff_lo = float(cyl["_t_lo"])
+            eff_hi = float(cyl["_t_hi"])
+            for cb in cylinders:
+                if int(cb["face_id"]) not in counterbore_face_ids:
+                    continue
+                if abs(float(np.dot(cb["_d_can"], c_dir))) < 0.995:
+                    continue
+                if float(np.linalg.norm(cb["_p_perp"] - c_perp)) >= 0.25:
+                    continue
+                if max(eff_lo, float(cb["_t_lo"])) <= min(eff_hi, float(cb["_t_hi"])) + 1.5:
+                    eff_lo = min(eff_lo, float(cb["_t_lo"]))
+                    eff_hi = max(eff_hi, float(cb["_t_hi"]))
+            for cone in cones:
+                cn_dir = unit_vec3(cone["normal_or_axis"])
+                if abs(float(np.dot(cn_dir, c_dir))) < 0.995:
+                    continue
+                cn_orig = np.asarray(cone.get("axis_origin_mm") or cone["centroid_mm"], dtype=np.float64)
+                cn_perp = cn_orig - float(np.dot(cn_orig, c_dir)) * c_dir
+                if float(np.linalg.norm(cn_perp - c_perp)) < 0.35:
+                    ch_h = float(cone.get("chamfer_height_mm") or 0.0)
+                    cn_t = float(np.dot(np.asarray(cone["centroid_mm"], dtype=np.float64), c_dir))
+                    if abs(cn_t - eff_lo) <= ch_h + 1.0:
+                        eff_lo = min(eff_lo, cn_t - 0.5 * ch_h)
+                    if abs(cn_t - eff_hi) <= ch_h + 1.0:
+                        eff_hi = max(eff_hi, cn_t + 0.5 * ch_h)
+
+            mouth_lo_pt = c_perp + eff_lo * c_dir
+            mouth_hi_pt = c_perp + eff_hi * c_dir
+            hole_interior_mid = c_perp + 0.5 * (eff_lo + eff_hi) * c_dir
+
+            for pln in planes_sorted:
+                if float(pln["area_mm2"]) < 20.0:
                     continue
                 p_n = unit_vec3(pln["normal_or_axis"])
                 if abs(float(np.dot(c_dir, p_n))) < 0.998:
                     continue
                 p_c = np.asarray(pln["centroid_mm"], dtype=np.float64)
-                # Verify axial proximity using centroid (allowing coaxial counterbore step up to 25mm), then project exact axis onto plane!
-                axial_gap = abs(float(np.dot(p_c - c_centroid, p_n)))
-                if axial_gap > max(span * 0.65, 2.0) + 1.0:
-                    # Check if a coaxial internal counterbore bridges this bolt hole to this planar face
-                    bridged_by_cb = False
-                    for cb in cylinders:
-                        if not cb.get("is_internal") or cb["face_id"] == cyl["face_id"]:
-                            continue
-                        cbd = float(cb["diameter_mm"])
-                        cb_span = float(cb.get("axial_span_mm") or 0.0)
-                        if cbd <= diam + 1.0 or cbd > diam * 2.6 or cb_span <= 0.5 or cb_span > 25.0:
-                            continue
-                        cb_dir = unit_vec3(cb["normal_or_axis"])
-                        if abs(float(np.dot(cb_dir, c_dir))) < 0.995:
-                            continue
-                        cb_orig = np.asarray(cb.get("axis_origin_mm") or cb["centroid_mm"], dtype=np.float64)
-                        diff_ax = c_axis_pt - cb_orig
-                        if float(np.linalg.norm(diff_ax - float(np.dot(diff_ax, c_dir)) * c_dir)) < 0.25:
-                            cb_gap = abs(float(np.dot(p_c - np.asarray(cb["centroid_mm"], dtype=np.float64), p_n)))
-                            if cb_gap <= max(cb_span * 0.65, 2.0) + 1.0:
-                                bridged_by_cb = True
-                                break
-                    if not bridged_by_cb:
-                        continue
+                d_m1 = abs(float(np.dot(p_c - mouth_lo_pt, p_n)))
+                d_m2 = abs(float(np.dot(p_c - mouth_hi_pt, p_n)))
+                if min(d_m1, d_m2) > 0.45:
+                    continue
+
                 t = float(np.dot(p_c - c_axis_pt, p_n) / np.dot(c_dir, p_n))
                 pt_on_plane = c_axis_pt + t * c_dir
+
+                # Hole interior MUST extend INTO the solid behind the mounting face (-p_n), never out into air!
+                if float(np.dot(hole_interior_mid - pt_on_plane, p_n)) > -0.1:
+                    continue
+
+                margin = max(2.0, 1.35 * diam)
+                pb_min = np.asarray(pln["bbox_min_mm"], dtype=np.float64) - margin
+                pb_max = np.asarray(pln["bbox_max_mm"], dtype=np.float64) + margin
+                if np.any(pt_on_plane < pb_min) or np.any(pt_on_plane > pb_max):
+                    continue
+
                 sites.append(
                     {
                         "point": [round(float(v), 5) for v in pt_on_plane],
@@ -1540,9 +1659,16 @@ class BRepKernel:
                 )
 
         clusters = cluster_sites(sites, tolerance_mm=0.05) if sites else []
+        clusters.sort(
+            key=lambda g: (
+                -float(face_meta[int(g["sites"][0]["plane"]["face_id"])]["area_mm2"]),
+                int(g["sites"][0]["plane"]["face_id"]),
+            )
+        )
         candidate_ports: list[PortDatum] = []
         used_plane_ids: set[int] = set()
-        seen_bolt_keys: set[tuple[int, str, int, int, int, int]] = set()
+        consumed_cyl_ids: set[int] = set(counterbore_face_ids)
+        seen_bolt_keys: set[tuple[int, int, int, str, int, int, int, int]] = set()
 
         # 1. Generate bolted-plane Ports from deterministic multi-hole clusters (supports multiple distinct groups per face!)
         for c_idx, grp in enumerate(clusters):
@@ -1557,13 +1683,17 @@ class BRepKernel:
             pts = np.asarray([s["point"] for s in grp["sites"]], dtype=np.float64)
             center = pts.mean(axis=0)
             bolt_key = (
-                plane_face_id,
+                round(float(z_ax[0]) * 20),
+                round(float(z_ax[1]) * 20),
+                round(float(z_ax[2]) * 20),
                 str(thread_info["thread_size"]),
                 round(float(center[0]) * 2),
                 round(float(center[1]) * 2),
                 round(float(center[2]) * 2),
                 len(pts),
             )
+            for s_item in grp["sites"]:
+                consumed_cyl_ids.add(int(s_item["axis"]["face_id"]))
             if bolt_key in seen_bolt_keys:
                 continue
             seen_bolt_keys.add(bolt_key)
@@ -1639,7 +1769,8 @@ class BRepKernel:
                 )
             )
 
-        # 1b. Auto-extract `fastener-axis` Ports on external screws/studs (ISO metric shank + stepped head/bearing plane)
+        # 1b. Auto-extract `fastener-axis` Ports on external screws/studs (ISO metric shank + single-end head;
+        # strictly excludes 3-tier stepped transmission shafts with journals on both sides of a central collar!)
         seen_fastener_keys: set[tuple[int, int, int, int]] = set()
         for cyl in cylinders:
             if cyl.get("is_internal"):
@@ -1651,33 +1782,55 @@ class BRepKernel:
             matched_iso_d = next((d for d in COARSE if abs(diam - d) <= 0.12), None)
             if matched_iso_d is None or matched_iso_d > 24.0:
                 continue
-            c_dir = unit_vec3(cyl["normal_or_axis"])
-            c_orig = np.asarray(cyl.get("axis_origin_mm") or cyl["centroid_mm"], dtype=np.float64)
-            # Confirm coaxial larger-diameter screw head cylinder (1.25x..2.3x shank diameter)
-            has_head = False
-            for other in cylinders:
-                if other["face_id"] == cyl["face_id"] or other.get("is_internal"):
-                    continue
+            c_dir = cyl["_d_can"]
+            c_perp = cyl["_p_perp"]
+            c_lo = float(cyl["_t_lo"])
+            c_hi = float(cyl["_t_hi"])
+
+            coaxial_externals = [
+                other
+                for other in cylinders
+                if other["face_id"] != cyl["face_id"]
+                and not other.get("is_internal")
+                and abs(float(np.dot(c_dir, other["_d_can"]))) >= 0.995
+                and float(np.linalg.norm(c_perp - other["_p_perp"])) < 0.25
+            ]
+            head_cyl: dict[str, Any] | None = None
+            for other in coaxial_externals:
                 od = float(other["diameter_mm"])
+                o_span = float(other.get("axial_span_mm") or 0.0)
                 if not (1.25 * matched_iso_d <= od <= 2.3 * matched_iso_d):
                     continue
-                o_dir = unit_vec3(other["normal_or_axis"])
-                if abs(float(np.dot(c_dir, o_dir))) < 0.995:
+                if o_span > 1.25 * matched_iso_d + 0.5:
                     continue
-                o_orig = np.asarray(other.get("axis_origin_mm") or other["centroid_mm"], dtype=np.float64)
-                diff = o_orig - c_orig
-                perp = float(np.linalg.norm(diff - float(np.dot(diff, c_dir)) * c_dir))
-                if perp < 0.25:
-                    has_head = True
+                o_lo, o_hi = float(other["_t_lo"]), float(other["_t_hi"])
+                adjoins_lo = abs(o_hi - c_lo) <= 1.5
+                adjoins_hi = abs(o_lo - c_hi) <= 1.5
+                if not (adjoins_lo or adjoins_hi):
+                    continue
+                has_opposite_journal = any(
+                    ex["face_id"] != other["face_id"]
+                    and float(ex["diameter_mm"]) < od - 0.2
+                    and (
+                        (adjoins_lo and float(ex["_t_lo"]) < o_lo - 0.5)
+                        or (adjoins_hi and float(ex["_t_hi"]) > o_hi + 0.5)
+                    )
+                    for ex in coaxial_externals
+                )
+                if not has_opposite_journal:
+                    head_cyl = other
                     break
-            if not has_head:
+            if head_cyl is None:
                 continue
-            c = cyl["centroid_mm"]
+
+            c = cyl["axis_midpoint_mm"]
             fk = (round(c[0] * 2), round(c[1] * 2), round(c[2] * 2), round(matched_iso_d * 4))
             if fk in seen_fastener_keys:
                 continue
             seen_fastener_keys.add(fk)
-            x_ax, _, z_ax = make_orthonormal_frame(c_dir)
+            consumed_cyl_ids.add(int(cyl["face_id"]))
+            consumed_cyl_ids.add(int(head_cyl["face_id"]))
+            x_ax, _, z_ax = make_orthonormal_frame(unit_vec3(cyl["normal_or_axis"]))
             thread_tag = f"M{matched_iso_d:g}"
             candidate_ports.append(
                 PortDatum.create(
@@ -1692,23 +1845,24 @@ class BRepKernel:
                         "length": round(span, 3),
                     },
                     anchor_face_id=int(cyl["face_id"]),
-                    fingerprint=_fingerprint_from_face_meta(cyl),
+                    fingerprint=_fingerprint_from_face_meta(face_meta[int(cyl["face_id"])]),
                     semantic_source="deterministic",
                 )
             )
 
-        # 2. Generate shaft-axis, pilot-register, and bearing-bore Ports from exact cylindrical faces
+        # 2. Generate shaft-axis, pilot-register, and bearing-bore Ports from exact on-axis cylindrical features
         seen_cyl_keys: set[tuple[int, int, int, int, bool]] = set()
         for cyl in sorted(cylinders, key=lambda c: (-float(c["area_mm2"]), int(c["face_id"]))):
+            if int(cyl["face_id"]) in consumed_cyl_ids:
+                continue
             diam = float(cyl["diameter_mm"])
             span = float(cyl.get("axial_span_mm") or 0.0)
             is_internal = bool(cyl["is_internal"])
-            # Skip tiny fillets or fastener holes already represented in bolt clusters
-            if diam < 7.5:
+            if diam < 2.5 or span < 0.4:
                 continue
-            if float(cyl.get("u_span_rad") or 0.0) < 3.0:
+            if float(cyl.get("u_span_rad") or 0.0) < 2.8:
                 continue
-            c = cyl["centroid_mm"]
+            c = cyl["axis_midpoint_mm"]
             dedup_key = (
                 round(c[0] * 2),
                 round(c[1] * 2),
@@ -1736,7 +1890,6 @@ class BRepKernel:
             cyl_size: dict[str, Any] = {"diameter": nom_diam}
             if span > 0.0:
                 cyl_size["length"] = round(span, 3)
-            # Detect coaxial guide chamfer / countersink cone adjacent to this bore or shaft!
             c_orig = np.asarray(cyl.get("axis_origin_mm") or c, dtype=np.float64)
             for cone in cones:
                 cn_dir = unit_vec3(cone["normal_or_axis"])
@@ -1760,21 +1913,22 @@ class BRepKernel:
                     z_axis=(float(z_ax[0]), float(z_ax[1]), float(z_ax[2])),
                     size=cyl_size,
                     anchor_face_id=int(cyl["face_id"]),
-                    fingerprint=_fingerprint_from_face_meta(cyl),
+                    fingerprint=_fingerprint_from_face_meta(face_meta[int(cyl["face_id"])]),
                     semantic_source="deterministic",
                 )
             )
 
-        # 3. Generate top mounting clamp-plane Ports on largest remaining planar faces (up to 2 major faces)
+        # 3. Generate top mounting clamp-plane Ports on largest remaining planar faces (adaptive to part scale!)
         major_planes = [
             p for p in sorted(planes, key=lambda x: -float(x["area_mm2"])) if int(p["face_id"]) not in used_plane_ids
         ]
         max_area = float(major_planes[0]["area_mm2"]) if major_planes else 0.0
+        min_plane_area = min(400.0, max(25.0, 0.30 * max_area)) if max_area > 0.0 else 400.0
         added_planes = 0
         for pln in major_planes:
             if added_planes >= 2:
                 break
-            if float(pln["area_mm2"]) < max(400.0, 0.35 * max_area):
+            if float(pln["area_mm2"]) < min_plane_area:
                 break
             z_ax = unit_vec3(pln["normal_or_axis"])
             x_ax, _, z_ax = make_orthonormal_frame(z_ax)
@@ -1871,6 +2025,7 @@ class BRepKernel:
                 chosen_type = interface_type or "clamp-plane"
                 default_name = f"{part_name} Promoted Plane F#{face_id}"
             elif sk == "cylinder":
+                origin = tuple(float(v) for v in (finfo.get("axis_midpoint_mm") or finfo["centroid_mm"]))
                 diam = round(float(finfo["diameter_mm"]), 3)
                 size.setdefault("diameter", diam)
                 if finfo.get("axial_span_mm"):

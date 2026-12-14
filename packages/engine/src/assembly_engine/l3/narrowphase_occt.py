@@ -192,13 +192,21 @@ def _certify_nominal_thread_overlap(
         length_mm = float(screw_def.source.generator_params.get("length_mm", 0.0))
         if d_nom > 0.0 and length_mm > 0.0:
             thread_str = f"M{d_nom:g}"
-            for mod in host_def.modifiers:
-                if isinstance(mod, HolePatternOp) and mod.enabled and mod.hole_kind == "tapped":
-                    if mod.op_id == screw_inst.owner_modifier_id or (
-                        mod.thread_spec and mod.thread_spec.upper() == thread_str.upper()
-                    ):
-                        drill_d = float(mod.diameter_mm)
-                        break
+            # Check ISO 4032 parametric hex nut mated on this screw!
+            if (
+                host_def.source.kind == "standard_fastener"
+                and host_def.source.generator_params.get("kind") == "nut"
+                and abs(float(host_def.source.generator_params.get("diameter_mm", 0.0)) - d_nom) < 1e-3
+            ):
+                drill_d = min(tap_drill_diameter_mm(thread_str), d_nom - 0.8)
+            if drill_d is None:
+                for mod in host_def.modifiers:
+                    if isinstance(mod, HolePatternOp) and mod.enabled and mod.hole_kind == "tapped":
+                        if mod.op_id == screw_inst.owner_modifier_id or (
+                            mod.thread_spec and mod.thread_spec.upper() == thread_str.upper()
+                        ):
+                            drill_d = float(mod.diameter_mm)
+                            break
             if drill_d is None:
                 for entry in doc.interference_whitelist:
                     if entry.kind == "nominal_thread" and entry.matches_pair(inst_a_id, inst_b_id):

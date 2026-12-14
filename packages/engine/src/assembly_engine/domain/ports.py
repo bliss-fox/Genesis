@@ -138,6 +138,8 @@ COMPATIBLE: frozenset[tuple[str, str]] = frozenset(
         ("clamp-plane", "bolted-plane"),
         ("bolted-plane", "clamp-plane"),
         ("pilot-register", "pilot-register"),
+        ("pilot-register", "bearing-bore"),
+        ("bearing-bore", "pilot-register"),
         ("shaft-axis", "bearing-bore"),
         ("bearing-bore", "shaft-axis"),
         ("shaft-axis", "shaft-axis"),
@@ -168,6 +170,8 @@ JOINT_TYPE_INTERFACE_PAIRS: dict[str, frozenset[tuple[str, str]]] = {
         {
             ("bolted-plane", "bolted-plane"),
             ("pilot-register", "pilot-register"),
+            ("pilot-register", "bearing-bore"),
+            ("bearing-bore", "pilot-register"),
         }
     ),
     "linear_rail_carriage": frozenset({("rail-carriage", "rail-carriage")}),
@@ -856,6 +860,29 @@ def _nominal_tokens_equal(tok_a: Any, tok_b: Any) -> bool:
     return tok_a == tok_b
 
 
+_AUXILIARY_SIZE_KEYS: frozenset[str] = frozenset(
+    {
+        "length",
+        "depth",
+        "chamfer_mm",
+        "chamfer_angle_deg",
+        "counterbore_diameter_mm",
+        "counterbore_depth_mm",
+        "fit_grade",
+        "tolerance",
+    }
+)
+
+_COAXIAL_FIT_PAIRS: frozenset[frozenset[str]] = frozenset(
+    {
+        frozenset({"shaft-axis", "bearing-bore"}),
+        frozenset({"pilot-register", "bearing-bore"}),
+        frozenset({"pilot-register"}),
+        frozenset({"shaft-axis"}),
+    }
+)
+
+
 def sizes_compatible(
     size_a: dict[str, Any] | None,
     type_a: str,
@@ -864,9 +891,10 @@ def sizes_compatible(
 ) -> tuple[bool, str | None]:
     _, tok_a = normalize_size_spec(size_a, type_a)
     _, tok_b = normalize_size_spec(size_b, type_b)
-    shared_keys = set(tok_a.keys()) & set(tok_b.keys())
+    shared_keys = (set(tok_a.keys()) & set(tok_b.keys())) - _AUXILIARY_SIZE_KEYS
     req_a = {r.split(".", 1)[1] for r in INTERFACE_TYPES[type_a]["requires"] if r.startswith("size.")}
     req_b = {r.split(".", 1)[1] for r in INTERFACE_TYPES[type_b]["requires"] if r.startswith("size.")}
+    pair_set = frozenset({type_a, type_b})
     for key in sorted(shared_keys | req_a | req_b):
         if key not in tok_a or key not in tok_b:
             return False, f"missing required size.{key} on mated interface"
@@ -878,9 +906,13 @@ def sizes_compatible(
             if va != vb:
                 return False, f"cutout mismatch: {va} != {vb}"
         elif isinstance(va, dict) and "nominal_dec" in va and isinstance(vb, dict) and "nominal_dec" in vb:
-            if {type_a, type_b} == {"shaft-axis", "bearing-bore"}:
-                if va["nominal_dec"] != vb["nominal_dec"]:
-                    return False, f'size.{key} nominal mismatch: {va["nominal_dec"]} != {vb["nominal_dec"]}'
+            if key == "diameter" and pair_set in _COAXIAL_FIT_PAIRS:
+                da: Decimal = va["nominal_dec"]
+                db: Decimal = vb["nominal_dec"]
+                avg_d = (da + db) / Decimal(2)
+                max_iso_delta = max(Decimal("0.08"), avg_d * Decimal("0.005"))
+                if abs(da - db) > max_iso_delta:
+                    return False, f"size.diameter mismatch beyond ISO fit band: {da} != {db}"
             elif not _nominal_tokens_equal(va, vb):
                 return False, f'size.{key} mismatch: {va["json"]!r} != {vb["json"]!r}'
         elif va != vb:

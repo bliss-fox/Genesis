@@ -123,3 +123,28 @@
 - `SweptVerificationReport`：`verification_status`、`l2_all_converged: boolean`、`converged_frame_count: number`、`failed_frame_indices: number[]`、`evaluation_error_count`、`diagnostics[]`。
 - `CorridorReport`：`verification_status`、`evaluation_error_count`、`diagnostics[]`。
 - `L4ADynamicsResult`：`converged: boolean`、`l2_all_converged: boolean`、`failed_frame_indices: number[]`、`verification_status`、`diagnostics[]`。
+
+---
+
+## Slice 6 新增接口与扩展字段（真实工业装配、多基准配合与约束全生命周期）
+
+### 1. 约束全生命周期与冲突诊断 RPC
+- **`remove_mate`**：`params: { "mate_id": "mate-xxx" }` -> 返回 `EngineStateSnapshot`（非破坏性解除装配配合，保留零件当前位姿）。
+- **`diagnose_constraints`**：`params: {}` -> 返回 `{ "diagnosis": { "is_consistent": boolean, "converged": boolean, "status": string, "actual_dof": number, "virtual_redundant_count": number, "overconstraint_conflict_count": number, "overconstraint_conflicts": [...], "conflicting_mate_ids": string[], "conflicting_joint_ids": string[], "reference_integrity": {...} } }`。
+- **`update_kinematic_joint`**：`params: { "joint_id": "jnt-xxx", "updates": { "limit_min"?: number | null, "limit_max"?: number | null, "is_driven"?: boolean, "enabled"?: boolean, "label"?: string, "axial_offset_mm"?: number } }` -> 返回 `EngineStateSnapshot`。
+- **`remove_kinematic_joint`**：`params: { "joint_id": "jnt-xxx", "cascade_couplings"?: boolean }` -> 返回 `EngineStateSnapshot`。
+- **`remove_coupling`**：`params: { "coupling_id": "cpl-xxx" }` -> 返回 `EngineStateSnapshot`。
+- **`remove_interference_whitelist`**：`params: { "entry_id": "wl-xxx" }` -> 返回 `EngineStateSnapshot`。
+- **`move_subassembly`**：`params: { "subassembly_id": "sub-xxx", "transform": Transform3D }` -> 刚性联动平移/旋转该子装配下所有嵌套子装配与零件实例，返回 `EngineStateSnapshot`。
+
+### 2. 多基准联合配合与配对证据
+- **`snap_mate` / `adjust_mate`**：对同一 `child_instance_id` 依次建立多个配合（例如：第 1 基准端面重合 `coincident` + 第 2 基准偏心定位孔/止口同轴 `coaxial` + 第 3 基准防转销同轴 `coaxial`）时，内核自动固定父基准并执行多基准联合 SE(3) 求解。
+- **`SnapRecommendation`** 新增 `confidence_evidence: string[]` 字段（例如 `["interface_pair:shaft-axis<->bearing-bore", "port_confidence:0.95", "grounded_parent_datum:+0.08", "coaxial_fit:D14_D14"]`）。
+
+### 3. 反推打孔、自动止口/轴伸避空、背面螺母配齐与自适应包络过渡板
+- **`project_holes_and_fasteners`** 新增可选参数（默认 `false`，完全兼容旧调用）：
+  - `include_nuts?: boolean`（当 `hole_kind` 为 `"through"` 或 `"counterbore"` 时，自动计算目标板厚，选配穿透螺钉长度，并在目标板背面自动实例化垫圈与 `ISO 4032` 六角螺母）；
+  - `auto_clearance_cutout?: boolean`、`radial_clearance_mm?: number`（默认 `1.0`，自动扫描源零件穿过配合平面的凸出止口与轴伸，在目标件上自动插入阶梯/贯穿圆形避空 `CutoutSlotOp`）；
+  - 返回值新增 `clearance_op_id: string | null`、`clearance_op_ids: string[]`。
+- **`create_stock_bridge`** 新增可选参数 `auto_envelope?: boolean`、`margin_mm?: number`（默认 `12.0`），自动包裹横向错位的两个目标 `Port` 及其孔组范围并居中落位。
+
