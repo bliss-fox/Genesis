@@ -1,4 +1,5 @@
-"""Independent M1.1 checks for the one-second L plate benchmark."""
+"""Independent M1.1 checks for single-hinge trajectories and energy scales."""
+from fractions import Fraction
 import math
 
 import numpy as np
@@ -172,6 +173,95 @@ def test_centered_rectangle_cannot_normalize_energy_by_occt_roundoff():
     assert result["evaluation"]["status"] == "passed"
     assert result["trajectory"]["status"] == "incomplete"
     assert "energy scale" in result["trajectory"]["diagnostic"]
+
+
+def rectangle(x_mm, *, steps=80, offset_mm="0", y_mm=0, height_mm="60"):
+    # Add in decimal-exact rationals before rounding each JSON number once.
+    x, y = Fraction(x_mm), Fraction(y_mm)
+    w, h = Fraction("160.2"), Fraction(height_mm)
+    data = example()
+    data.update(edits=[], target_alpha_rad_s2=0)
+    data["simulation"].update(step_us=250, steps=steps)
+    data["design"]["part"].update(
+        outline_mm=[[float(a), float(b)] for a, b in
+                    [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]],
+        cuts_mm=[],
+    )
+    data["design"]["hinge"]["pivot_mm"] = [
+        float(x + w / 2 + Fraction(offset_mm)), float(y + h / 2), 0,
+    ]
+    return data
+
+
+@pytest.mark.parametrize("steps", [80, 4000])
+@pytest.mark.parametrize("x_mm", [0, 100000, -100000])
+def test_translated_center_has_no_energy_scale(x_mm, steps):
+    report = run(rectangle(x_mm, steps=steps))
+    assert report["evaluation"]["status"] == "passed"
+    checked = report["trajectory"]
+    assert checked["end_us"] == steps * 250
+    assert checked["status"] == "incomplete", checked.get("energy_scale_j")
+    assert "energy scale" in checked["diagnostic"]
+    assert "energy_scale_j" not in checked and "metrics" not in checked
+
+
+def test_translated_center_after_cut_has_no_energy_scale():
+    # Same rectangle obtained by trimming a wider blank. The local origin
+    # is now 19.9 mm away from the hinge, even with exact input arithmetic.
+    data = rectangle(100000)
+    part = data["design"]["part"]
+    _, lower, upper, _ = part["outline_mm"]
+    part["outline_mm"][1:3] = [[100200, 0], [100200, 60]]
+    part["cuts_mm"] = [[lower, [100200, 0], [100200, 60], upper]]
+    report = run(data)
+    assert report["evaluation"]["status"] == "passed"
+    assert report["trajectory"]["status"] == "incomplete"
+    assert "energy scale" in report["trajectory"]["diagnostic"]
+
+
+def test_local_energy_scale_can_be_smaller_than_remote_roundoff():
+    # 5e-15 m exceeds local resolution but is below the spurious 7.28e-15 m
+    # at 100 m. A fixed radius cutoff cannot separate these two cases.
+    report = run(rectangle(0, offset_mm="0.000000000005"))
+    checked = report["trajectory"]
+    assert checked["status"] == "passed"
+    assert checked["energy_scale_j"] == pytest.approx(0.259524 * 9.81 * 5e-15, rel=.003, abs=0)
+
+
+def test_translated_y_center_has_no_energy_scale():
+    data = rectangle(0, y_mm=-100000, height_mm="60.2")
+    report = run(data)
+    assert report["evaluation"]["status"] == "passed"
+    assert report["trajectory"]["status"] == "incomplete"
+    assert "energy scale" in report["trajectory"]["diagnostic"]
+    data.pop("trajectory_limits")
+    unchecked = run(data)
+    assert unchecked["trajectory"]["status"] == "not_checked"
+    assert unchecked["records"] == report["records"]
+
+
+@pytest.mark.parametrize("x_mm", [0, 100000, -100000])
+def test_translated_micron_offset_retains_motion_and_energy_scale(x_mm):
+    # Same zero target: its 0.01 tolerance alone cannot detect lost motion.
+    report = run(rectangle(x_mm, offset_mm="0.001"))
+    assert report["evaluation"]["status"] == "passed"
+    w, h, t = Fraction("0.1602"), Fraction("0.060"), Fraction("0.010")
+    g, e = Fraction("9.81"), Fraction("0.000001")
+    alpha = g * e / ((w**2 + h**2) / 12 + e**2)
+    energy = 2700 * w * h * t * g * e
+    record, = report["records"]
+    measured = record["snapshots"][1]["omega_rad_s"] / 0.000250
+    assert 0 < measured < report["evaluation"]["tolerance_rad_s2"]
+    # A binary64 spacing near 100 m is ~1.46e-8 of the offset.
+    assert measured == pytest.approx(float(alpha), rel=5e-8, abs=0)
+    assert record["initial_alpha_rad_s2"] == pytest.approx(measured, rel=1e-14)
+    checked = report["trajectory"]
+    assert checked["status"] == checked["half_step"]["status"] == "passed"
+    assert checked["convergence"]["status"] == "passed"
+    for grid in (checked, checked["half_step"]):
+        assert grid["end_us"] == 20000
+        assert grid["metrics"]["energy_fraction"]["status"] == "passed"
+        assert grid["energy_scale_j"] == pytest.approx(float(energy), rel=5e-8, abs=0)
 
 
 def test_fixed_clock_does_not_accumulate_floating_point_roundoff():

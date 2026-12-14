@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -73,11 +74,18 @@ json measure(const MassProperties& props, const Hinge& hinge, const Simulation& 
     for (int i = 0; i < 3; ++i) inertia.row(i) = vector(props.inertia_kg_m2[i]).transpose();
     const double J = n.dot(inertia * n) + m * arm.squaredNorm();
     const double scale = m * g.norm() * radius;
-    // A centered hinge can have a tiny nonzero OCCT centroid residual. Compare
-    // it with the size of the body and lever arm, not a fixed length cutoff.
+    // Keep the local integration/arithmetic floor. The centroid input error
+    // bounds its displacement in any direction. Only the perpendicular part
+    // of each pin coordinate error can change the distance to the axis.
     const double length = std::max(r.norm(), std::sqrt(inertia.trace() / m));
-    if (radius <= 64 * std::numeric_limits<double>::epsilon() * length ||
-        !std::isfinite(scale) || scale <= 0)
+    double resolution = props.com_input_error_m + 64 * std::numeric_limits<double>::epsilon() * length;
+    for (int i = 0; i < 3; ++i)
+        resolution += hinge.pivot_input_error_m[i] * n.cross(Vector::Unit(i)).norm();
+    if (!std::isfinite(resolution) || radius <= resolution)
+        throw std::runtime_error(std::format(
+            "energy scale m|g|r unavailable: radius {} m indistinguishable from zero (resolution {} m)",
+            radius, resolution));
+    if (!std::isfinite(scale) || scale <= 0)
         throw std::runtime_error("energy scale m|g|r unavailable for this release");
 
     Pendulum ref{m / J * g.dot(arm), m / J * g.dot(n.cross(arm))};

@@ -85,8 +85,13 @@ Hinge parse_hinge(const json& h, const Part& part, const Vec3& origin_mm) {
     for (auto& x : axis) x /= length;
     auto pivot = coordinates<3>(h.at("pivot_mm"), "pivot_mm");
     // Subtract in sketch units, before the conversion to SI loses low bits.
-    for (int i = 0; i < 3; ++i) pivot[i] = (pivot[i] - origin_mm[i]) * 1e-3;
-    return {pivot, axis};
+    Vec3 error_m;
+    for (int i = 0; i < 3; ++i) {
+        const double local = pivot[i] - origin_mm[i];
+        error_m[i] = localization_error_mm(pivot[i], local) * 1e-3;
+        pivot[i] = local * 1e-3;
+    }
+    return {pivot, axis, error_m};
 }
 
 Simulation parse_simulation(const json& s) {

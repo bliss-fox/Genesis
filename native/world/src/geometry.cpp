@@ -35,6 +35,40 @@ Vec3 sketch_origin_mm(const Outline& outline) {
     return origin;
 }
 
+// Bound the area swept if each edge's endpoints move by at most (ux, uy).
+// The product term covers variation in the edge vector during the move.
+double swept_area_mm2(const Outline& loop, const Vec3& origin_mm) {
+    double ux = 0, uy = 0, span_x = 0, span_y = 0;
+    auto previous = loop.back();
+    for (const auto& point : loop) {
+        const auto [x, y] = point;
+        ux = std::max(ux, localization_error_mm(x, x - origin_mm[0]));
+        uy = std::max(uy, localization_error_mm(y, y - origin_mm[1]));
+        span_x += std::abs(x - previous[0]);
+        span_y += std::abs(y - previous[1]);
+        previous = point;
+    }
+    return ux * span_y + uy * span_x + 2 * loop.size() * ux * uy;
+}
+
+// Through cuts preserve the midplane. Bound the change of first moment
+// about the measured COM by swept area times the furthest possible radius.
+double com_input_error_m(const Part& part, const Vec3& origin_mm, const GProp_GProps& props) {
+    double swept = swept_area_mm2(part.outline_mm, origin_mm);
+    for (const auto& cut : part.cuts_mm) swept += swept_area_mm2(cut, origin_mm);
+    const double area = props.Mass() / part.thickness_mm;
+    if (!(area > swept)) return std::numeric_limits<double>::infinity();
+
+    const auto center = props.CentreOfMass();
+    double radius = 0;
+    for (const auto& [x, y] : part.outline_mm) {
+        const double lx = x - origin_mm[0], ly = y - origin_mm[1];
+        radius = std::max(radius, std::hypot(std::abs(lx - center.X()) + localization_error_mm(x, lx),
+                                             std::abs(ly - center.Y()) + localization_error_mm(y, ly)));
+    }
+    return 1e-3 * radius * (swept / (area - swept));
+}
+
 TopoDS_Shape extrude(const Outline& points, const Vec3& origin_mm,
                      double thickness, const std::string& field) {
     auto count = points.size();
@@ -120,6 +154,7 @@ MassProperties compile_geometry(const Part& part) {
         }
         auto result = to_si(props, part.density_kg_m3);
         result.origin_mm = origin_mm;
+        result.com_input_error_m = com_input_error_m(part, origin_mm, props);
         return result;
     } catch (const Standard_Failure& error) {
         std::ostringstream message;

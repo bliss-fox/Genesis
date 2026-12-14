@@ -1,7 +1,9 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -9,6 +11,16 @@ namespace world {
 
 using Vec3 = std::array<double, 3>;
 using Outline = std::vector<std::array<double, 2>>;
+
+// Half a spacing for the input and half for the subtraction. The same
+// stored origin translates both solid and pin, so its offset cancels.
+inline double localization_error_mm(double world_mm, double local_mm) {
+    auto spacing = [](double x) {
+        const double a = std::abs(x);
+        return std::nextafter(a, std::numeric_limits<double>::infinity()) - a;
+    };
+    return (spacing(world_mm) + spacing(local_mm)) / 2;
+}
 
 // Sketch coordinates are world mm. Geometry, hinge and dynamics share
 // a translated frame (same axes), with COM-frame inertia in SI.
@@ -26,11 +38,13 @@ struct MassProperties {
     Vec3 com_m;
     std::array<Vec3, 3> inertia_kg_m2;
     Vec3 origin_mm;
+    double com_input_error_m;
 };
 
 struct Hinge {
     Vec3 pivot_m;
     Vec3 axis;
+    Vec3 pivot_input_error_m;
 };
 
 struct Simulation {
