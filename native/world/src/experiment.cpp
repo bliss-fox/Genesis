@@ -130,16 +130,25 @@ json serialize(const Snapshot& s, const Vec3& origin_mm) {
             {"omega_rad_s", s.omega_rad_s}, {"omega_body_rad_s", s.omega_body_rad_s}};
 }
 
+constexpr std::int64_t ns_per_second = 1'000'000'000;
+
+std::int64_t observation_count(std::int64_t end_ns, int hz) {
+    constexpr std::int64_t limit = 1'000'000;
+    // Include t=0. Check the product bound before multiplying: end_ns * hz
+    // can exceed int64 even when the step, step count and rate are valid.
+    if (end_ns > (limit * ns_per_second - 1) / hz)
+        throw std::invalid_argument("more than 1000000 observations");
+    return 1 + end_ns * hz / ns_per_second;
+}
+
 // A display deadline reads the last committed tick, never a future step.
 json observe_at_rate(const std::vector<Snapshot>& frames, int hz) {
     const auto step = frames.at(1).time_ns;
+    const auto samples = observation_count(frames.back().time_ns, hz);
     json indices = json::array();
-    if (frames.back().time_ns > (1'000'000LL * 1'000'000'000 - 1) / hz)
-        throw std::invalid_argument("more than 1000000 observations");
-    const auto last = frames.back().time_ns * hz / 1'000'000'000;
-    for (std::int64_t i = 0; i <= last; ++i) {
+    for (std::int64_t i = 0; i < samples; ++i) {
         // Use the rational deadline directly even when 1 s / hz isn't integral.
-        const auto tick = i * 1'000'000'000 / (step * hz);
+        const auto tick = i * ns_per_second / (step * hz);
         indices.push_back(tick);
     }
     return {{"rate_hz", hz}, {"snapshot_indices", std::move(indices)}};
@@ -180,7 +189,12 @@ Simulation validate_request(const json& input) {
     fields(input, {"design", "simulation", "edits", "target_alpha_rad_s2",
                    "observation_hz", "trajectory_limits"});
     const auto simulation = parse_simulation(input.at("simulation"));
-    if (input.contains("observation_hz")) count(input, "observation_hz", 1'000'000);
+    if (input.contains("observation_hz")) {
+        const int hz = count(input, "observation_hz", 1'000'000);
+        observation_count(simulation.step_ns * simulation.steps, hz);
+    }
+    if (input.contains("target_alpha_rad_s2"))
+        number(input.at("target_alpha_rad_s2"), "target_alpha_rad_s2");
     if (input.contains("trajectory_limits")) {
         const auto& limits = input.at("trajectory_limits");
         fields(limits, {"radius_mm", "pin_mm", "angle_deg", "energy_fraction"});

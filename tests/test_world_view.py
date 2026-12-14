@@ -8,7 +8,65 @@ import subprocess
 import numpy as np
 import pytest
 
+from test_world_release import run
+
 ROOT = Path(__file__).resolve().parents[1]
+CASES = ROOT / "apps/world_viewer/cases"
+
+
+@pytest.mark.parametrize("step_us,steps,hz", [
+    (250, 4000, 999_999), (500, 2001, 999_500), (999, 1001, 1_000_000),
+])
+def test_observation_limit_includes_zero_without_changing_physics(step_us, steps, hz):
+    data = json.loads((CASES / "start.json").read_bytes())
+    data["simulation"].update(step_us=step_us, steps=steps)
+    observed = run(dict(data, observation_hz=hz))
+    record, = observed["records"]
+    assert len(record["snapshots"]) == steps + 1
+    indices = record.pop("observations")["snapshot_indices"]
+    assert len(indices) == 1_000_000
+    assert all(tick == k * 1_000_000 // (step_us * hz) for k, tick in enumerate(indices))
+    assert observed == run(data)
+
+
+@pytest.mark.parametrize("field,value,step_us,steps", [
+    ("observation_hz", 1_000_000, 250, 4000),
+    ("observation_hz", 999_501, 500, 2001),  # 1,000,001 indices at 1.0005 s
+    ("observation_hz", 1_000_000, 1_000_000, 100_000),  # ns * Hz overflows int64
+    ("target_alpha_rad_s2", "bad", 250, 4000),
+    ("target_alpha_rad_s2", False, 250, 4000),
+    ("target_alpha_rad_s2", None, 250, 4000),
+])
+def test_request_rejected_before_geometry_in_cli_and_prepare_view(field, value, step_us, steps):
+    data = json.loads((CASES / "start.json").read_bytes())
+    data["simulation"].update(step_us=step_us, steps=steps)
+    data[field] = value
+    # A broken outline would produce a different error if OCCT ran first.
+    for outline in ([], data["design"]["part"]["outline_mm"]):
+        data["design"]["part"]["outline_mm"] = outline
+        report = run(data, succeeds=False)
+        assert ("observation" if field == "observation_hz" else field) in report["diagnostic"]
+        assert report["records"] == []
+        assert report["evaluation"]["status"] == report["trajectory"]["status"] == "incomplete"
+        proc = subprocess.run([ROOT / "build/world/world_view_contract.exe"], input=json.dumps(data),
+                              capture_output=True, encoding="utf-8", timeout=10)
+        assert proc.returncode == 1 and not proc.stdout
+        assert proc.stderr.strip() == report["diagnostic"]
+
+
+def test_zero_target_keeps_motion_and_solver_failure_keeps_valid_prefix():
+    start = run(json.loads((CASES / "start.json").read_bytes()))
+    wrong = run(json.loads((CASES / "wrong-target.json").read_bytes()))
+    assert wrong["evaluation"]["target_alpha_rad_s2"] == 0
+    assert wrong["evaluation"]["status"] == "failed"
+    assert wrong["trajectory"] == start["trajectory"] and start["trajectory"]["status"] == "passed"
+    assert wrong["records"] == start["records"]
+    failed = run(json.loads((CASES / "extreme-density.json").read_bytes()), succeeds=False)
+    record, = failed["records"]
+    assert record["status"] == "computation_failed" and "residual" in failed["diagnostic"]
+    assert record["snapshots"] == [record["last_valid_snapshot"]]
+    assert record["last_valid_snapshot"]["time_us"] == 0
+    assert failed["evaluation"]["status"] == failed["trajectory"]["status"] == "incomplete"
 
 
 @pytest.mark.parametrize("case,volume_mm3", [

@@ -34,6 +34,12 @@ $trial | ConvertTo-Json -Depth 12 -Compress | .\build\world\world_release.exe - 
 - 可选顶层字段 `trajectory_limits` 单独启用最新版的整段校核。四个正数分别给出半径、固定铰点、角度和能量变化的上限，见 `plate.json`。`trajectory.status` 为 `passed` 才表示该时间窗在所给限值内通过。超差为 `failed`，未提供限值为 `not_checked`，缺少有效状态、无法计算相对能量或对照失败为 `incomplete`。读数和超差诊断保留在报告中。起步目标、整段限值和观察频率均不参与主求解。
 - 可选顶层整数 `observation_hz` 在步进结束后生成 `observations.snapshot_indices`。第 k 个观察时刻读取时间不晚于 k / Hz 的最新原始快照，多次读到同一帧是允许的。无观察请求时保留相同的物理快照。最多输出 100 万个索引。主步长按请求固定，`clock` 记录请求值、实际值和末时刻。内部按整数 ns 记时，支持半步出现 0.5 μs。输出记录另含刚体系角速度 `omega_body_rad_s`。
 
+### M2.1a 试验预检
+
+命令行和窗口在建形前调用同一个 [validate_request](src/experiment.cpp)。`target_alpha_rad_s2` 若存在必须为有限数值。零是有效目标，只有试验完成后才评判是否达到。观察频率限 1–1,000,000 Hz，每版索引数为 `1 + floor(step_ns × steps × observation_hz / 10⁹)`，首项对应 0 时刻。先把总时长与 `floor((1,000,000 × 10⁹ − 1) / observation_hz)` 比较，通过后再乘频率，避免 64 位乘法溢出。预检和生成索引共用计数函数。
+
+这两项预检失败时没有已提交运动，报告的 `records` 为空，两项评价均为 `incomplete`。已开始的真实数值求解失败仍保留有效快照和诊断。[回归测试](../../tests/test_world_view.py)还用无效轮廓确认参数检查先于几何编译。
+
 ## 如何复核
 
 OCCT 对闭合 B-Rep 积分，体积从 mm³ 乘 10⁻⁹ 再乘密度得到 kg，质心惯量从 mm⁵ 乘 10⁻¹⁵ 再乘密度得到 kg·m²。原生求解使用完整惯量张量。令 **r** 从轴上一点指向质心，**n** 为有向单位轴，**I** 为质心惯量。静止释放时的解析值为
