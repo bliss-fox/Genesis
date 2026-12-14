@@ -9,7 +9,7 @@ target_include_directories(Eigen3::Eigen INTERFACE "${WORLD_DEPS}/eigen-3.4.0")
 target_compile_definitions(Eigen3::Eigen INTERFACE EIGEN_DONT_PARALLELIZE)
 include("${chrono_build}/cmake/ChronoTargets.cmake")
 
-set(occt TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKShHealing)
+set(occt TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKShHealing TKMesh)
 add_library(world SHARED src/geometry.cpp src/dynamics.cpp src/experiment.cpp src/trajectory.cpp)
 target_compile_features(world PUBLIC cxx_std_20)
 target_include_directories(world PUBLIC include)
@@ -24,10 +24,21 @@ target_link_libraries(world_release PRIVATE world delayimp)
 # Allow the CLI to issue a JSON diagnostic if the native runtime is missing.
 target_link_options(world_release PRIVATE /DELAYLOAD:world.dll)
 
+add_executable(world_view_contract tests/view_contract.cpp)
+target_compile_options(world_view_contract PRIVATE /utf-8)
+target_link_libraries(world_view_contract PRIVATE world)
+
 set(runtime "$<TARGET_FILE:Chrono::Chrono_core>")
+set(runtime_files "\"world.dll\", \"$<TARGET_FILE_NAME:Chrono::Chrono_core>\",\n")
 foreach(module IN LISTS occt)
+    if(NOT EXISTS "${sdk}/bin/${module}.dll" OR NOT EXISTS "${sdk}/lib/${module}.lib")
+        message(FATAL_ERROR "Missing OCCT ${module}.dll or ${module}.lib in ${sdk}")
+    endif()
     list(APPEND runtime "${sdk}/bin/${module}.dll")
+    string(APPEND runtime_files "\"${module}.dll\",\n")
 endforeach()
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/runtime_files.inc" CONTENT "${runtime_files}")
+target_include_directories(world_release PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_custom_target(world_runtime ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${runtime} "$<TARGET_FILE_DIR:world_release>"
     VERBATIM)

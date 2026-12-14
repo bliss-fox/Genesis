@@ -3,7 +3,10 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
+#include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -62,11 +65,21 @@ struct Snapshot {
     Vec3 omega_body_rad_s;
 };
 
-MassProperties compile_geometry(const Part& part);
+struct Mesh {
+    std::vector<Vec3> vertices_mm;
+    std::vector<std::uint32_t> indices;
+};
+
+MassProperties compile_geometry(const Part& part, Mesh* mesh = nullptr);
+
+struct Cancelled : std::runtime_error {
+    Cancelled() : std::runtime_error("experiment cancelled") {}
+};
 
 // A fresh system for each revision. Only successful steps append snapshots.
 // No target, frame data or previous velocity enters the integrator.
 void release(const MassProperties& body, const Hinge& hinge, const Simulation& simulation,
-             std::vector<Snapshot>& snapshots);
+             std::vector<Snapshot>& snapshots, std::stop_token stop,
+             const std::function<void(const Snapshot&)>& on_step = {});
 
 }  // namespace world

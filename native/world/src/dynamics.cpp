@@ -58,7 +58,8 @@ Snapshot observe(const ChBody& body, const ChVector3d& axis, std::int64_t time_n
 }  // namespace
 
 void release(const MassProperties& props, const Hinge& hinge, const Simulation& simulation,
-             std::vector<Snapshot>& snapshots) {
+             std::vector<Snapshot>& snapshots, std::stop_token stop,
+             const std::function<void(const Snapshot&)>& on_step) {
     ChSystemNSC system;
     system.SetNumThreads(1, 1, 1);
     auto solver = std::make_shared<CheckedQR>();
@@ -88,7 +89,10 @@ void release(const MassProperties& props, const Hinge& hinge, const Simulation& 
     // Half-step verification can require a fractional microsecond.
     const double dt = simulation.step_ns * 1e-9;
     snapshots.push_back(observe(*body, axis, 0));
+    if (stop.stop_requested()) throw Cancelled{};
+    if (on_step) on_step(snapshots.back());
     for (int i = 1; i <= simulation.steps; ++i) {
+        if (stop.stop_requested()) throw Cancelled{};
         const auto before = solver->GetNumSolveCalls();
         const double start = system.GetChTime();
         if (!system.DoStepDynamics(dt) || solver->GetNumSolveCalls() == before)
@@ -100,6 +104,7 @@ void release(const MassProperties& props, const Hinge& hinge, const Simulation& 
         if (!std::isfinite(end) || std::abs((end - start) * 1e9 - simulation.step_ns) >= 0.5)
             throw std::runtime_error("Chrono simulation clock mismatch");
         snapshots.push_back(observe(*body, axis, time_ns));
+        if (on_step) on_step(snapshots.back());
     }
 }
 

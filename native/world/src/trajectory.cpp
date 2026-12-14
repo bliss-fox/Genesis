@@ -61,7 +61,7 @@ struct Peak {
 };
 
 json measure(const MassProperties& props, const Hinge& hinge, const Simulation& sim,
-             const std::vector<Snapshot>& frames, const json& limits) {
+             const std::vector<Snapshot>& frames, const json& limits, std::stop_token stop) {
     const auto n = vector(hinge.axis);
     const auto pivot = vector(hinge.pivot_m);
     const auto center = vector(props.com_m);
@@ -102,6 +102,7 @@ json measure(const MassProperties& props, const Hinge& hinge, const Simulation& 
     Peak radial, pin, angle, energy;
     double theta = 0;
     for (const auto& frame : frames) {
+        if (stop.stop_requested()) throw Cancelled{};
         if (frame.time_ns != 0) {
             for (int i = 0; i < subdivisions; ++i) ref.advance(dt / subdivisions);
         }
@@ -142,15 +143,15 @@ json window(const Simulation& sim, const std::vector<Snapshot>& frames) {
 }  // namespace
 
 json check_trajectory(const MassProperties& props, const Hinge& hinge, const Simulation& simulation,
-                      const std::vector<Snapshot>& frames, const json& limits) {
+                      const std::vector<Snapshot>& frames, const json& limits, std::stop_token stop) {
     auto result = window(simulation, frames);
     try {
-        result.update(measure(props, hinge, simulation, frames, limits));
+        result.update(measure(props, hinge, simulation, frames, limits, stop));
         Simulation refined{simulation.gravity_m_s2, simulation.step_ns / 2, simulation.steps * 2};
         std::vector<Snapshot> fine;
-        release(props, hinge, refined, fine);
+        release(props, hinge, refined, fine, stop);
         result["half_step"] = window(refined, fine);
-        result["half_step"].update(measure(props, hinge, refined, fine, limits));
+        result["half_step"].update(measure(props, hinge, refined, fine, limits, stop));
         if (result["half_step"]["status"] != "passed")
             result["violations"].push_back("half_step");
 
@@ -171,6 +172,8 @@ json check_trajectory(const MassProperties& props, const Hinge& hinge, const Sim
         }
         result["convergence"] = std::move(convergence);
         if (!result["violations"].empty()) result["status"] = "failed";
+    } catch (const Cancelled&) {
+        throw;
     } catch (const std::exception& error) {
         result["status"] = "incomplete";
         result["limits"] = limits;

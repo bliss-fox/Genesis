@@ -17,6 +17,12 @@
 #include <stdexcept>
 
 namespace world {
+struct PreparedView {
+    nlohmann::json input;
+    nlohmann::json data;
+    MassProperties props;
+};
+
 namespace {
 using nlohmann::json;
 
@@ -170,27 +176,49 @@ json evaluate(const json& input, const json& current) {
     return evaluation;
 }
 
-}  // namespace
+Simulation validate_request(const json& input) {
+    fields(input, {"design", "simulation", "edits", "target_alpha_rad_s2",
+                   "observation_hz", "trajectory_limits"});
+    const auto simulation = parse_simulation(input.at("simulation"));
+    if (input.contains("observation_hz")) count(input, "observation_hz", 1'000'000);
+    if (input.contains("trajectory_limits")) {
+        const auto& limits = input.at("trajectory_limits");
+        fields(limits, {"radius_mm", "pin_mm", "angle_deg", "energy_fraction"});
+        for (const auto* key : {"radius_mm", "pin_mm", "angle_deg", "energy_fraction"})
+            if (number(limits.at(key), key) <= 0)
+                throw std::invalid_argument(std::string(key) + " limit must be positive");
+    }
+    if (input.contains("edits") && !input.at("edits").is_array())
+        throw std::invalid_argument("edits must be an array");
+    return simulation;
+}
 
-json run_experiment(const json& input) {
+json metadata(const json& design, const json& config, const MassProperties& props,
+              std::size_t revision, std::size_t geometry_revision) {
+    json geometry{{"revision", geometry_revision}, {"backend", "OCCT " OCC_VERSION_COMPLETE},
+                  {"origin_mm", props.origin_mm}, {"local_com_m", props.com_m},
+                  {"mass_kg", props.mass_kg}, {"com_m", world_position(props.com_m, props.origin_mm)},
+                  {"inertia_kg_m2", props.inertia_kg_m2}};
+    return {{"revision", revision}, {"design", design}, {"geometry", std::move(geometry)},
+            {"design_fingerprint", fingerprint(design)}, {"simulation", config},
+            {"simulation_fingerprint", fingerprint(config)}, {"frame", "world_xy_midplane_z0"}};
+}
+
+std::string geometry_key(const json& data) {
+    const auto& mesh = data.at("mesh");
+    return fingerprint({data.at("design").at("part"), data.at("geometry"),
+                        mesh.at("vertices_mm"), mesh.at("indices")});
+}
+
+json run(const json& input, const PreparedView* view, const Publish& publish, std::stop_token stop) {
     json report{{"records", json::array()}};
     auto& records = report["records"];
     std::size_t revision = 1;
     try {
-        fields(input, {"design", "simulation", "edits", "target_alpha_rad_s2",
-                       "observation_hz", "trajectory_limits"});
+        const auto simulation = validate_request(input);
         const auto& config = input.at("simulation");
-        const auto simulation = parse_simulation(config);
-        const int rate = input.contains("observation_hz") ? count(input, "observation_hz", 1'000'000) : 0;
-        if (input.contains("trajectory_limits")) {
-            const auto& limits = input.at("trajectory_limits");
-            fields(limits, {"radius_mm", "pin_mm", "angle_deg", "energy_fraction"});
-            for (const auto* key : {"radius_mm", "pin_mm", "angle_deg", "energy_fraction"})
-                if (number(limits.at(key), key) <= 0)
-                    throw std::invalid_argument(std::string(key) + " limit must be positive");
-        }
+        const int rate = input.value("observation_hz", 0);
         const auto edits = input.value("edits", json::array());
-        if (!edits.is_array()) throw std::invalid_argument("edits must be an array");
         json design = input.at("design");
         MassProperties props{};
         std::size_t geometry_revision = 0;
@@ -211,38 +239,40 @@ json run_experiment(const json& input) {
                     throw std::invalid_argument("edit cannot replace stable id");
             }
             if (records.empty() || records.back().at("design").at("part") != part_data) {
-                props = compile_geometry(part);
+                props = view ? view->props : compile_geometry(part);
                 geometry_revision = revision;
             }
             const auto hinge = parse_hinge(hinge_data, part, props.origin_mm);
-            json geometry{{"revision", geometry_revision}, {"backend", "OCCT " OCC_VERSION_COMPLETE},
-                          {"origin_mm", props.origin_mm}, {"local_com_m", props.com_m},
-                          {"mass_kg", props.mass_kg}, {"com_m", world_position(props.com_m, props.origin_mm)},
-                          {"inertia_kg_m2", props.inertia_kg_m2}};
-            json record{{"revision", revision}, {"design", design}, {"geometry", geometry},
-                        {"design_fingerprint", fingerprint(design)}, {"simulation", config},
-                        {"simulation_fingerprint", fingerprint(config)},
-                        {"frame", "world_xy_midplane_z0"},
-                        {"clock", {{"requested_step_us", config.at("step_us")},
-                                   {"actual_step_us", simulation.step_ns / 1000}}},
-                        {"backend", {{"name", "Project Chrono"}, {"version", CHRONO_VERSION},
-                                     {"solver", "SparseQR"}, {"integrator", "EULER_IMPLICIT_LINEARIZED"}}},
-                        {"snapshots", json::array()}};
+            auto record = metadata(design, config, props, revision, geometry_revision);
+            record["clock"] = {{"requested_step_us", config.at("step_us")},
+                               {"actual_step_us", simulation.step_ns / 1000}};
+            record["backend"] = {{"name", "Project Chrono"}, {"version", CHRONO_VERSION},
+                                 {"solver", "SparseQR"}, {"integrator", "EULER_IMPLICIT_LINEARIZED"}};
+            record["snapshots"] = json::array();
             std::vector<Snapshot> snapshots;
             try {
-                release(props, hinge, simulation, snapshots);
-                const double alpha = snapshots.at(1).omega_rad_s * 1e9 / simulation.step_ns;
-                const double reference = reference_alpha(props, hinge, simulation.gravity_m_s2);
-                const double error = std::abs(alpha - reference);
-                const double tolerance = simulation.gravity_m_s2 == Vec3{} ? 1e-8 : 0.01;
-                record.update({{"initial_alpha_rad_s2", alpha}, {"reference_alpha_rad_s2", reference},
-                               {"absolute_error_rad_s2", error}, {"tolerance_rad_s2", tolerance}});
-                if (!std::isfinite(error) || error > tolerance) {
-                    snapshots.resize(1);
-                    throw std::runtime_error("initial angular acceleration disagrees with gravity torque");
-                }
+                release(props, hinge, simulation, snapshots, stop, [&](const Snapshot& s) {
+                    // The first step must pass the independent gravity check
+                    // before a consumer can see it or any subsequent state.
+                    if (s.time_ns == simulation.step_ns) {
+                        const double alpha = s.omega_rad_s * 1e9 / simulation.step_ns;
+                        const double reference = reference_alpha(props, hinge, simulation.gravity_m_s2);
+                        const double error = std::abs(alpha - reference);
+                        const double tolerance = simulation.gravity_m_s2 == Vec3{} ? 1e-8 : 0.01;
+                        record.update({{"initial_alpha_rad_s2", alpha}, {"reference_alpha_rad_s2", reference},
+                                       {"absolute_error_rad_s2", error}, {"tolerance_rad_s2", tolerance}});
+                        if (!std::isfinite(error) || error > tolerance) {
+                            snapshots.resize(1);
+                            throw std::runtime_error("initial angular acceleration disagrees with gravity torque");
+                        }
+                    }
+                    if (publish && !publish({s.time_ns, world_position(s.com_m, props.origin_mm), s.rotation_wxyz}))
+                        throw Cancelled{};
+                });
+                if (stop.stop_requested()) throw Cancelled{};
             } catch (const std::exception&) {
                 record["status"] = "computation_failed";
+                for (const auto& s : snapshots) record["snapshots"].push_back(serialize(s, props.origin_mm));
                 if (!snapshots.empty()) record["last_valid_snapshot"] = serialize(snapshots.back(), props.origin_mm);
                 records.push_back(std::move(record));
                 throw;
@@ -256,17 +286,73 @@ json run_experiment(const json& input) {
                 report["evaluation"] = evaluate(input, records.back());
                 json trajectory{{"status", "not_checked"}};
                 if (input.contains("trajectory_limits"))
-                    trajectory = check_trajectory(props, hinge, simulation, snapshots, input.at("trajectory_limits"));
+                    trajectory = check_trajectory(props, hinge, simulation, snapshots,
+                                                  input.at("trajectory_limits"), stop);
+                if (stop.stop_requested()) throw Cancelled{};
                 trajectory["revision"] = revision;
                 report["trajectory"] = std::move(trajectory);
             }
         }
     } catch (const std::exception& error) {
+        if (dynamic_cast<const Cancelled*>(&error) && !records.empty()) {
+            auto& cancelled = records.back();
+            cancelled["status"] = "cancelled";
+            if (!cancelled["snapshots"].empty()) cancelled["last_valid_snapshot"] = cancelled["snapshots"].back();
+        }
         report["diagnostic"] = error.what();
         report["evaluation"] = {{"revision", revision}, {"status", "incomplete"}};
         report["trajectory"] = {{"revision", revision}, {"status", "incomplete"}};
     }
     return report;
+}
+
+}  // namespace
+
+json run_experiment(const json& input) {
+    return run(input, nullptr, {}, {});
+}
+
+View prepare_view(const json& input) {
+    validate_request(input);
+    if (input.contains("edits") && !input.at("edits").empty())
+        throw std::invalid_argument("a live view requires a single design without edits");
+    const auto& design = input.at("design");
+    fields(design, {"part", "hinge"});
+    const auto part = parse_part(design.at("part"));
+    Mesh mesh;
+    auto view = std::make_shared<PreparedView>();
+    view->input = input;
+    view->props = compile_geometry(part, &mesh);
+    parse_hinge(design.at("hinge"), part, view->props.origin_mm);
+    auto& data = view->data;
+    data = metadata(design, input.at("simulation"), view->props, 1, 1);
+    data["experiment_fingerprint"] = fingerprint(input);
+    data["mesh"] = {{"part_id", part.id}, {"vertices_mm", mesh.vertices_mm}, {"indices", mesh.indices}};
+    data["mesh"]["geometry_key"] = geometry_key(data);
+    return view;
+}
+
+const json& view_data(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    return view->data;
+}
+
+void validate_view(const json& input, const json& data) {
+    const auto& mesh = data.at("mesh");
+    if (data.at("frame") != "world_xy_midplane_z0" ||
+        data.at("revision") != 1 || data.at("geometry").at("revision") != 1 ||
+        data.at("design") != input.at("design") || data.at("simulation") != input.at("simulation") ||
+        data.at("design_fingerprint") != fingerprint(input.at("design")) ||
+        data.at("simulation_fingerprint") != fingerprint(input.at("simulation")) ||
+        data.at("experiment_fingerprint") != fingerprint(input) ||
+        mesh.at("part_id") != input.at("design").at("part").at("id") ||
+        mesh.at("geometry_key") != geometry_key(data))
+        throw std::invalid_argument("mesh, design or experiment identity mismatch");
+}
+
+json run_experiment(const View& view, const Publish& publish, std::stop_token stop) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    return run(view->input, view.get(), publish, stop);
 }
 
 }  // namespace world

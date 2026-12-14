@@ -5,10 +5,13 @@
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
 #include <gp_Vec.hxx>
 
@@ -107,6 +110,36 @@ GProp_GProps measure(const TopoDS_Shape& shape, const std::string& field) {
     return props;
 }
 
+// Per-face nodes keep the sharp sides of extrusions separate. Apply OCCT's
+// locations before exporting outward CCW triangles in the sketch's local mm.
+Mesh triangulate(const TopoDS_Shape& solid) {
+    BRepMesh_IncrementalMesh mesher(solid, 0.01, false, 0.25, false);
+    if (!mesher.IsDone()) throw std::runtime_error("OCCT display meshing failed");
+    Mesh mesh;
+    for (TopExp_Explorer faces(solid, TopAbs_FACE); faces.More(); faces.Next()) {
+        const auto& face = TopoDS::Face(faces.Current());
+        TopLoc_Location location;
+        const auto& poly = BRep_Tool::Triangulation(face, location);
+        if (poly.IsNull() || !poly->NbTriangles()) throw std::runtime_error("missing OCCT face mesh");
+        const auto base = mesh.vertices_mm.size();
+        if (base + poly->NbNodes() > UINT32_MAX) throw std::runtime_error("mesh index overflow");
+        const auto& transform = location.Transformation();
+        for (int i = 1; i <= poly->NbNodes(); ++i) {
+            const auto p = poly->Node(i).Transformed(transform);
+            mesh.vertices_mm.push_back({p.X(), p.Y(), p.Z()});
+        }
+        for (int i = 1; i <= poly->NbTriangles(); ++i) {
+            int a, b, c;
+            poly->Triangle(i).Get(a, b, c);
+            if ((face.Orientation() == TopAbs_REVERSED) != transform.IsNegative()) std::swap(b, c);
+            for (int index : {a, b, c})
+                mesh.indices.push_back(static_cast<std::uint32_t>(base + index - 1));
+        }
+    }
+    if (mesh.indices.empty()) throw std::runtime_error("empty OCCT display mesh");
+    return mesh;
+}
+
 MassProperties to_si(const GProp_GProps& props, double density) {
     // OCCT returns mm^3 and the centroidal tensor in mm^5 at unit density.
     const double kg_per_mm3 = density * 1e-9;
@@ -133,7 +166,7 @@ MassProperties to_si(const GProp_GProps& props, double density) {
 
 }  // namespace
 
-MassProperties compile_geometry(const Part& part) {
+MassProperties compile_geometry(const Part& part, Mesh* mesh) {
     std::string field = "outline_mm";
     try {
         const auto origin_mm = sketch_origin_mm(part.outline_mm);
@@ -155,6 +188,7 @@ MassProperties compile_geometry(const Part& part) {
         auto result = to_si(props, part.density_kg_m3);
         result.origin_mm = origin_mm;
         result.com_input_error_m = com_input_error_m(part, origin_mm, props);
+        if (mesh) *mesh = triangulate(shape);
         return result;
     } catch (const Standard_Failure& error) {
         std::ostringstream message;

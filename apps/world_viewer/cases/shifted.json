@@ -1,0 +1,78 @@
+{
+  "design": {
+    "part": {
+      "id": "example-01",
+      "outline_mm": [
+        [
+          100000,
+          -100000
+        ],
+        [
+          100160,
+          -100000
+        ],
+        [
+          100160,
+          -99940
+        ],
+        [
+          100000,
+          -99940
+        ]
+      ],
+      "thickness_mm": 10,
+      "cuts_mm": [
+        [
+          [
+            100000,
+            -99980
+          ],
+          [
+            100060,
+            -99980
+          ],
+          [
+            100060,
+            -99940
+          ],
+          [
+            100000,
+            -99940
+          ]
+        ]
+      ],
+      "density_kg_m3": 2700,
+      "density_source": "示例 · WORLD_ENGINE.md §3"
+    },
+    "hinge": {
+      "id": "pin-01",
+      "part_id": "example-01",
+      "pivot_mm": [
+        100060,
+        -99985,
+        0
+      ],
+      "axis": [
+        0,
+        0,
+        1
+      ]
+    }
+  },
+  "simulation": {
+    "solver": "chrono_sparse_qr",
+    "gravity_m_s2": [
+      0,
+      -9.81,
+      0
+    ],
+    "step_us": 250,
+    "steps": 4000
+  },
+  "trajectory_limits": {
+    "radius_mm": 0.01,
+    "pin_mm": 0.01,
+    "angle_deg": 0.25,
+    "energy_fraction": 0.005
+  }
+}

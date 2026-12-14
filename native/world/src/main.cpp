@@ -4,6 +4,7 @@
 
 #include "experiment.hpp"
 #include <nlohmann/json.hpp>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 
@@ -14,9 +15,21 @@ int main(int argc, char** argv) {
         if (argc != 2) throw std::runtime_error("usage: world_release <experiment.json | ->");
         // Only load the build's adjacent native libraries and system dependencies.
         if (!LoadLibraryExW(L"world.dll", nullptr,
-                            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32))
+                            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+            const auto error = GetLastError();
+            const char* dependencies[] = {
+#include "runtime_files.inc"
+            };
+            wchar_t path[32768];
+            if (GetModuleFileNameW(nullptr, path, std::size(path))) {
+                const auto folder = std::filesystem::path(path).parent_path();
+                for (auto name : dependencies)
+                    if (!std::filesystem::is_regular_file(folder / name))
+                        throw std::runtime_error(std::string("missing world runtime file: ") + name);
+            }
             throw std::runtime_error("world runtime unavailable (OCCT / Chrono solver), Win32 error "
-                                     + std::to_string(GetLastError()));
+                                     + std::to_string(error));
+        }
         std::ifstream file;
         if (std::string_view(argv[1]) != "-") {
             file.open(argv[1]);

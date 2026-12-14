@@ -1,0 +1,54 @@
+cmake_minimum_required(VERSION 3.24)
+project(Genesis LANGUAGES CXX)
+
+set(repo "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+set(world "${repo}/build/world")
+set(deps "${repo}/build/viewer-deps")
+set(wicked "${deps}/wicked")
+set(out "${repo}/build/world_viewer")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${out}")
+
+file(GLOB sources CONFIGURE_DEPENDS "*.cpp")
+add_executable(Genesis WIN32 ${sources})
+target_compile_features(Genesis PRIVATE cxx_std_20)
+target_compile_options(Genesis PRIVATE /utf-8 /bigobj /arch:AVX /permissive-)
+target_compile_definitions(Genesis PRIVATE UNICODE _UNICODE NOMINMAX WICKED_CMAKE_BUILD)
+target_include_directories(Genesis PRIVATE "${repo}/native/world/include" "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(Genesis SYSTEM PRIVATE
+    "${repo}/build/world-deps/Library/include" "${wicked}/WickedEngine")
+target_link_libraries(Genesis PRIVATE
+    "${wicked}/BUILD/x64/Release/WickedEngine_Windows.lib"
+    "${world}/world.lib" delayimp winmm shell32 dxgi)
+target_link_options(Genesis PRIVATE /DELAYLOAD:world.dll)
+
+# Fail the build if an expected runtime is absent. Emit the same inventory
+# into the executable for precise diagnostics before DLL / shader loading.
+set(modules world Chrono_core TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep
+    TKGeomAlgo TKTopAlgo TKPrim TKBO TKShHealing TKMesh)
+foreach(module IN LISTS modules)
+    configure_file("${world}/${module}.dll" "${out}/${module}.dll" COPYONLY)
+    string(APPEND manifest "{\"${module}.dll\", 0},\n")
+endforeach()
+file(GLOB_RECURSE shaders RELATIVE "${wicked}/WickedEngine"
+    "${wicked}/WickedEngine/shaders/hlsl6/*.cso")
+list(LENGTH shaders shader_count)
+if(NOT shader_count EQUAL 400)
+    message(FATAL_ERROR "Wicked 0.72.156 needs 400 DX12 shaders, found ${shader_count}")
+endif()
+foreach(shader IN LISTS shaders)
+    set(src "${wicked}/WickedEngine/${shader}")
+    file(SIZE "${src}" size)
+    if(size EQUAL 0)
+        message(FATAL_ERROR "Empty shader ${src}")
+    endif()
+    configure_file("${src}" "${out}/${shader}" COPYONLY)
+    string(APPEND manifest "{\"${shader}\", ${size}},\n")
+endforeach()
+file(CONFIGURE OUTPUT runtime_files.inc CONTENT "${manifest}")
+configure_file(cases/start.json "${out}/start.json" COPYONLY)
+configure_file("${wicked}/LICENSE.txt" "${out}/licenses/WickedEngine.txt" COPYONLY)
+configure_file("${wicked}/third_party_software.txt" "${out}/licenses/third_party_software.txt" COPYONLY)
+configure_file("${repo}/build/world-deps/chrono-src/LICENSE" "${out}/licenses/Chrono.txt" COPYONLY)
+configure_file("${repo}/build/world-deps/eigen-3.4.0/COPYING.MPL2" "${out}/licenses/Eigen.txt" COPYONLY)
+configure_file("${deps}/info/licenses/LICENSE_LGPL_21.txt" "${out}/licenses/OCCT.txt" COPYONLY)
+configure_file("${deps}/info/licenses/LICENSE.MIT" "${out}/licenses/nlohmann.txt" COPYONLY)
