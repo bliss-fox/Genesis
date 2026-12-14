@@ -183,3 +183,5 @@ for s in (0, 100000, -100000):
 `view_input` 以只读方式提供同题 CLI 输入。`view_data` 保留原有几何修订及内容键，编辑后增加绑定修订与整份输入的 `revision_fingerprint`。带句柄运行时，主记录与两项评价均标明当次修订。独立 CLI 从修订 1 开始。比对时仅对齐这三处设计修订号，全部物理字段与评价都要一致。旧批量 `edits` 和原始视图格式继续可用。
 
 [world_history_contract](tests/history_contract.cpp) 覆盖原点、平移件、正交及斜轴、同轴虚移动、撤销后过期句柄、非有限值、分支与逐帧复算。构建后执行 `.venv\Scripts\python.exe -m pytest tests/test_world_view.py`，无需图形设备。
+
+M2.1c 将原有的同轴判定提取为只读接口 `different_axis(base, from_mm, to_mm)`。两个点均须通过原坐标预检，实际轴方向由不可变设计提供。沿轴平移返回 false。该接口同时用于提交及候选的两两校验。世界库不加载模型，不识别提示、按键或推理来源。[ADR-009](../../docs/DECISIONS.md#adr-009) 规定窗口侧的权限。

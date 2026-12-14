@@ -24,6 +24,9 @@ WORLD_API View prepare_view(const nlohmann::json& input);
 WORLD_API const nlohmann::json& view_data(const View& view);
 WORLD_API const nlohmann::json& view_input(const View& view);
 WORLD_API void validate_pivot(const View& base, std::array<double, 3> pivot_mm);
+// Validate both points and compare the ideal lines for this design's axis.
+WORLD_API bool different_axis(const View& base, std::array<double, 3> from_mm,
+                              std::array<double, 3> to_mm);
 WORLD_API void validate_view(const nlohmann::json& input, const nlohmann::json& data);
 
 // One owner commits edits. Each immutable View can outlive its history entry

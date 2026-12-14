@@ -1,5 +1,6 @@
 #pragma once
 #include "viewport.hpp"
+#include "assist.hpp"
 
 namespace genesis {
 
@@ -15,6 +16,16 @@ struct Edit {
     std::array<std::string, 2> buffer;
     bool composing{};
     std::array<bool, 2> unconfirmed{};
+    double path_mm{};
+    int preference{};
+    Clock::time_point moved{};
+};
+
+struct Ghost {
+    XYZ point;
+    std::string id;
+    bool drawn{}, presented{};
+    std::array<float,4> label_px{};
 };
 
 class Client final : public wi::Application {
@@ -26,6 +37,21 @@ class Client final : public wi::Application {
     std::optional<XYZ> previous_pin;
     std::optional<double> last_alpha;
     std::optional<Edit> draft;
+    std::unique_ptr<assist::Dispatcher> inference;
+    std::string assist_mode = "model", enabled_mode;
+    bool test_drag{}, answered{};
+    int request_serial{};
+    assist::Ticket request;
+    std::optional<Ghost> ghost;
+    void update_assist();
+    void invalidate(const char* reason);
+    void toggle_assist();
+    void present_assist(Clock::time_point presented);
+    void preview(XYZ point, Clock::time_point input, bool injected = false);
+    bool eligible() const;
+    json binding(const assist::Context& context, int id) const;
+    bool current_request() const;
+    assist::Context context() const;
     std::string edit_error;
     int edit_serial = 0, preview_serial = 0, delay_result_ms = 0;
     bool grabbed = false;
@@ -60,9 +86,9 @@ class Client final : public wi::Application {
     void edit_char(wchar_t c, unsigned count = 1);
     void input_key(HWND h, WPARAM key, LPARAM flags);
     bool parse_entry(bool confirming = false);
-    void apply_edit(HWND h);
+    void apply_edit(HWND h, bool accept = false);
     void navigate(bool undo);
-    void changed(const char* action);
+    void changed(const char* action, const std::string& source);
     void key_down(HWND h, WPARAM key);
     float ui_scale() const;
     void font_setup();

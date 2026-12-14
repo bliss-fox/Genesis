@@ -28,6 +28,8 @@ int main() try {
     require(history.current() == first && !history.undo() && !history.redo(), "invalid initial history");
     auto along = start;
     for (int i = 0; i < 3; ++i) along[i] += 7 * hinge.at("axis").at(i).get<double>();
+    require(!world::different_axis(first, start, along) && world::different_axis(first, start, moved),
+            "candidate validation disagrees with edit semantics");
     require(!history.move(first, start) && !history.move(first, along) && !history.can_undo(),
             "same axis line created an edit");
 

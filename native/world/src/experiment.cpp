@@ -432,12 +432,11 @@ void validate_pivot(const View& base, Vec3 pivot_mm) {
         throw std::invalid_argument("pivot_mm outside local display precision");
 }
 
-bool History::move(const View& base, Vec3 pivot_mm) {
-    if (!base || base != current()) throw std::invalid_argument("stale hinge edit");
+bool different_axis(const View& base, Vec3 old, Vec3 pivot_mm) {
+    validate_pivot(base, old);
     validate_pivot(base, pivot_mm);
     const auto& design = base->input.at("design");
     const auto axis = coordinates<3>(design.at("hinge").at("axis"), "axis");
-    const auto old = state->pivot().get<Vec3>();
     Vec3 delta;
     for (int i = 0; i < 3; ++i) delta[i] = pivot_mm[i] - old[i];
     // Test parallelism per component without a distance snap threshold.
@@ -456,8 +455,13 @@ bool History::move(const View& base, Vec3 pivot_mm) {
             + 4 * std::numeric_limits<double>::epsilon() * std::abs(expected);
         same &= std::abs(delta[i] - expected) <= roundoff;
     }
-    if (same) return false;
+    return !same;
+}
 
+bool History::move(const View& base, Vec3 pivot_mm) {
+    if (!base || base != current()) throw std::invalid_argument("stale hinge edit");
+    const auto old = state->pivot().get<Vec3>();
+    if (!different_axis(base, old, pivot_mm)) return false;
     auto next = state->pivot();
     for (int i = 0; i < 3; ++i) {
         const double x = pivot_mm[i];

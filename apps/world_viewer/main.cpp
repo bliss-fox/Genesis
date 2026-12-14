@@ -80,6 +80,7 @@ void Client::load(fs::path file) {
 
 void Client::start() {
     if (active || !design || draft || orbiting) return;
+    invalidate("start");
     ++generation;
     ++serial;
     frame = initial;
@@ -137,6 +138,8 @@ void Client::harvest(bool closing) {
 
 void Client::render_frame() {
     harvest(false);
+    update_assist();
+    if (ghost) ghost->drawn = false;
     if (active) active->read_latest(frame);
     if (design) {
         viewport.pose(frame);
@@ -145,6 +148,7 @@ void Client::render_frame() {
     }
     Run(); // includes DX12 SubmitCommandLists and swap-chain Present
     const auto presented = Clock::now();
+    present_assist(presented);
     if (!trace) return;
     bool primary_done = active && active->primary_finished;
     json data{{"time_us",frame.time_ns/1000},{"done",bool(active && active->done)},
@@ -155,6 +159,12 @@ void Client::render_frame() {
               {"hover",viewport.hover},{"selected",viewport.selected},
               {"evaluation",evaluation},{"trajectory",trajectory}};
     if (design) {
+        data["assist_mode"] = assist_mode;
+        data["suggestion_id"] = ghost && ghost->presented ? ghost->id : "";
+        if (ghost && ghost->presented) {
+            data["suggestion_mm"] = ghost->point;
+            data["suggestion_rect"] = ghost->label_px;
+        }
         data["edit_mode"] = !draft ? "idle" : draft->numeric ? "numeric" : "drag";
         data["edit_error"] = edit_error;
         data["pivot_mm"] = pivot;
@@ -186,6 +196,12 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         record("text_message",{{"message",m},{"value",w},{"flags",p}});
     const POINT pos{GET_X_LPARAM(p),GET_Y_LPARAM(p)};
     switch (m) {
+    case WM_APP+21:
+        // Reproducible drag samples in micrometres, never a commit or
+        // suggestion. No injection without both --test-drag and --out.
+        if (ready && test_drag && grabbed && !orbiting)
+            preview({int32_t(w)*.001,int32_t(p)*.001,pivot[2]},input,true);
+        return 0;
     case WM_CLOSE: case WM_DESTROY: quit = true; return 0;
     case WM_GETMINMAXINFO:
         reinterpret_cast<MINMAXINFO*>(p)->ptMinTrackSize = {800,560};
@@ -197,6 +213,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         return 0;
     }
     case WM_SIZE:
+        invalidate("resize");
         if (ready && w != SIZE_MINIMIZED) SetWindow(h);
         if (w == SIZE_MINIMIZED) { cancel_edit(h,"minimize"); release("minimize"); }
         break;
@@ -229,6 +246,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         break;
     case WM_RBUTTONDOWN:
         if (draft && draft->numeric) break;
+        invalidate("orbit");
         mouse = pos;
         orbiting = true;
         // Both buttons share one capture. Reacquiring our own capture
@@ -240,6 +258,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         if (!grabbed && GetCapture() == h) ReleaseCapture();
         break;
     case WM_MOUSEWHEEL:
+        invalidate("zoom");
         if (ready && (!draft || !draft->numeric)) viewport.dolly(float(GET_WHEEL_DELTA_WPARAM(w)));
         break;
     case WM_LBUTTONDOWN:
@@ -285,6 +304,7 @@ int Client::run(HINSTANCE instance) {
     out = base/"sessions"/session;
     int argc;
     auto argv = CommandLineToArgvW(GetCommandLineW(),&argc);
+    std::string fault;
     for (int i = 1; i < argc; ++i) {
         std::wstring arg(argv[i]);
         if (arg == L"--out" && i+1 < argc) { out = fs::absolute(argv[++i]); trace = true; }
@@ -292,10 +312,18 @@ int Client::run(HINSTANCE instance) {
         else if (arg == L"--hz" && i+1 < argc) hz = std::stoi(argv[++i]);
         else if (arg == L"--slow-ms" && i+1 < argc) slow_ms = std::stoi(argv[++i]);
         else if (arg == L"--delay-result-ms" && i+1 < argc) delay_result_ms = std::stoi(argv[++i]);
+        else if (arg == L"--assist" && i+1 < argc) assist_mode = fs::path(argv[++i]).string();
+        else if (arg == L"--test-assist" && i+1 < argc) fault = fs::path(argv[++i]).string();
+        else if (arg == L"--test-drag") test_drag = true;
         else if (!arg.starts_with(L"--")) input = fs::absolute(arg);
-        else throw std::runtime_error("Usage: Genesis.exe [input.json] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json] [--delay-result-ms N]");
+        else throw std::runtime_error("Usage: Genesis.exe [input.json] [--assist model|off|rule] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json] [--delay-result-ms N]");
     }
     LocalFree(argv);
+    if (!trace && (!fault.empty() || test_drag)) throw std::invalid_argument("test inputs require --out");
+    auto backend = assist::configure(assist_mode,fault);
+    enabled_mode = backend.mode;
+    if (assist_mode != "off") assist_mode = enabled_mode;
+    inference = std::make_unique<assist::Dispatcher>(std::move(backend));
     if (delay_result_ms < 0 || delay_result_ms > 60000 || (delay_result_ms && !trace))
         throw std::runtime_error("--delay-result-ms requires --out and a delay of 0..60000 ms");
     if (hz < 1 || hz > 500 || slow_ms < 0 || slow_ms > 1000)
@@ -369,6 +397,7 @@ int Client::run(HINSTANCE instance) {
         if (++warmup == 6) {
             ready = true;
             record("ready", {{"session",session},{"work_id","work-"+session},{"hwnd",uintptr_t(h)},{"wicked",wi::version::GetVersionString()},
+                             {"assist_mode",assist_mode},{"provider",inference->name()},{"test_drag",test_drag},
                              {"gpu",graphicsDevice->GetAdapterName()},{"api","DX12"},{"vsync",swapChain.desc.vsync},
                              {"slow_ms",slow_ms},{"delay_result_ms",delay_result_ms},{"input_error",diagnostic}});
         }
@@ -378,6 +407,7 @@ int Client::run(HINSTANCE instance) {
         wait_until(next);
     }
     cancel_edit(h,"close");
+    inference.reset();
     release("close");
     harvest(true);
     record("close");

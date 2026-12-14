@@ -185,6 +185,44 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             const auto q = ui(proposed[0]);
             trace_pin(pin,q);
             if (visible(q)) {
+                if (ghost && !numeric) {
+                    const auto target = ui(viewport.project_mm(ghost->point));
+                    const float dx = target.x-pin.x, dy = target.y-pin.y;
+                    const float length = hypotf(dx,dy);
+                    // Place the callout opposite the live readout. A clipped
+                    // or obscured candidate never becomes a Tab target.
+                    constexpr float width=264, height=40;
+                    const float left = std::clamp(target.x-width*.5f,12.f,W-width-12);
+                    const bool below = q.y > 170;
+                    const float top = below ? std::max(q.y,target.y)+60 :
+                                              std::min(q.y,target.y)-height-28;
+                    const bool clear = top>=65 && top+height<=H-56 &&
+                        !(left<252 && top<185) && !(left<235 && top+height>H-166) &&
+                        !(left+width>W-182 && top+height>H-122);
+                    if (visible(target) && clear && length>20 && target.x>18 && target.x<W-18 &&
+                        target.y>78 && target.y<H-68) {
+                        constexpr Color lilac(202,183,255);
+                        for (float i=14;i<length-16;i+=6)
+                            circle(pin.x+i*dx/length,pin.y+i*dy/length,1.1f,lilac);
+                        // Open diamond around the exact projected point, under
+                        // the user's solid grip even at a subpixel difference.
+                        const auto [tx,ty] = target;
+                        for (float sx : {-1.f,1.f}) for (float sy : {-1.f,1.f}) {
+                            line({tx+17*sx,ty},{tx,ty+17*sy},ink,4);
+                            line({tx+17*sx,ty},{tx,ty+17*sy},lilac,2);
+                        }
+                        line({tx,ty+(below ? 17 : -17)},{tx,below ? top : top+height},lilac,1.5f);
+                        box(left,top,width,height,ink,7);
+                        const auto label = assist_mode=="model" ? L"AI 建议" :
+                                           assist_mode=="rule" ? L"规则提示" : L"测试替身";
+                        text(left+12,top+20,std::wstring(label)+L" · 保持原高度",16,lilac);
+                        box(left+177,top+8,36,24,key,4);
+                        text(left+195,top+20,L"Tab",16,white,mono,wi::font::WIFALIGN_CENTER);
+                        text(left+219,top+20,L"采纳",16,white);
+                        ghost->label_px = {left*px,top*px,width*px,height*px};
+                        ghost->drawn = true;
+                    }
+                }
                 mark(proposed,mint,true);
                 if (!numeric) {
                     float w = 246, h = 56;
@@ -255,6 +293,13 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         text(W*.5f-290,H-118,wide(diagnostic),16,white,mono,wi::font::WIFALIGN_LEFT,570);
     }
     if (design) {
+        const bool enabled = assist_mode!="off";
+        const auto feature = enabled_mode=="rule" ? L"规则提示" :
+                             enabled_mode=="test" ? L"测试替身" : L"AI 建议";
+        panel(Overlay::assist,22,H-160,168,35,hot(22,H-160,168,35) ? key : ink,6);
+        text(36,H-143,std::wstring(feature)+(enabled ? L"  开" : L"  关"),16,enabled ? mint : muted);
+        box(147,H-153,30,21,key,4);
+        text(162,H-143,L"F8",15,white,mono,wi::font::WIFALIGN_CENTER);
         panel(Overlay::block,22,H-115,205,48,ink);
         circle(42,H-91,6,amber);
         circle(42,H-91,4,ink);
@@ -281,6 +326,10 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         text(24,H-25,numeric ? L"输入绝对坐标" : L"移动理想转轴",18,mint);
         text(180,H-25,numeric ? L"Tab 切换坐标     Enter 确认     Esc 取消" :
              L"松开提交     E 输入坐标     Esc 取消",17,muted);
+        if (!numeric && assist_mode=="model") {
+            text(491,H-25,L"F 自由",16,draft->preference<0 ? mint : muted);
+            text(566,H-25,L"H 同高",16,draft->preference>0 ? mint : muted);
+        }
         text(W-22,H-25,std::format(L"世界 XY 平面   /   Z = {:.6g} mm",pivot[2]),
              17,white,chinese,wi::font::WIFALIGN_RIGHT);
     } else {
@@ -305,7 +354,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         constexpr float w = 244, h = 176;
         const bool right = anchor.x > W*.5f+1 && anchor.x < W-w-50;
         const float x = right ? W-w-22 : std::clamp(anchor.x-w-28,22.f,W-w-22);
-        const float bottom = x<236 || x+w>W-182 ? H-124 : H-64;
+        const float bottom = x<196 ? H-170 : x<236 || x+w>W-182 ? H-124 : H-64;
         const float y = std::clamp(anchor.y+46,207.f,bottom-h);
         panel(Overlay::block,x,y,w,h,ink,8);
         text(x+15,y+21,L"支点坐标",18,white);

@@ -17,6 +17,7 @@ void Client::pointer_down(HWND h, POINT pos) {
     if (!design || orbiting || grabbed) return;
     const float x = float(pos.x), y = float(pos.y);
     const auto hit = viewport.overlay_at(x,y);
+    if (hit == Overlay::assist) { toggle_assist(); return; }
     if (draft) {
         switch (hit) {
         case Overlay::field_x: number_entry(h,0); break;
@@ -51,12 +52,24 @@ void Client::pointer_move(POINT pos, Clock::time_point input) {
     edit.last = pos;
     auto hit = viewport.plane_hit(float(pos.x),float(pos.y),pivot,normal);
     edit.projectable = hit.has_value();
-    if (!hit) { reject_edit(edge_on); return; }
+    if (!hit) { invalidate("projection"); reject_edit(edge_on); return; }
+    auto point = pivot;
+    for (int i = 0; i < 2; ++i) point[i] += (*hit)[i] - edit.grab[i];
+    preview(point,input);
+}
+
+void Client::preview(XYZ point, Clock::time_point input, bool injected) {
+    invalidate("move");
+    auto& edit = *draft;
     edit_error.clear();
-    for (int i = 0; i < 2; ++i) edit.point[i] = pivot[i] + ((*hit)[i] - edit.grab[i]);
+    edit.projectable = true;
+    edit.path_mm += std::hypot(point[0]-edit.point[0],point[1]-edit.point[1]);
+    edit.point = point;
+    edit.moved = input;
     edit.seq = ++preview_serial;
     if (trace) record("preview",{{"draft_id",edit.id},{"seq",edit.seq},{"input_ms",elapsed_ms(input)},
-                                  {"x",pos.x},{"y",pos.y},{"draft_mm",edit.point}});
+                                  {"x",edit.last.x},{"y",edit.last.y},{"draft_mm",edit.point},
+                                  {"injected",injected}});
 }
 
 void Client::end_capture(HWND h) {
@@ -66,6 +79,7 @@ void Client::end_capture(HWND h) {
 
 void Client::cancel_edit(HWND h, const char* reason) {
     if (!draft) return;
+    invalidate(reason);
     record("edit_cancel",{{"draft_id",draft->id},{"reason",reason}});
     draft.reset();
     edit_error.clear();
@@ -86,6 +100,7 @@ void Client::number_entry(HWND h, int field) {
         record("edit_begin",{{"draft_id",draft->id},{"mode","numeric"}});
     }
     if (!draft->numeric) {
+        invalidate("numeric");
         draft->numeric = draft->projectable = true;
         draft->seq = 0;
         edit_error.clear();
@@ -157,7 +172,7 @@ void Client::edit_char(wchar_t c, unsigned count) {
     parse_entry();
 }
 
-void Client::apply_edit(HWND h) {
+void Client::apply_edit(HWND h, bool accept) {
     if (!draft || active) return;
     if (draft->composing) {
         reject_edit(edit_error);
@@ -178,8 +193,10 @@ void Client::apply_edit(HWND h) {
         draft->replace = true;
         return;
     }
+    if (accept && (!ghost || !ghost->presented || !current_request())) return;
+    const auto point = accept ? ghost->point : draft->point;
     try {
-        if (!history.move(draft->base,draft->point)) {
+        if (!history.move(draft->base,point)) {
             cancel_edit(h,"unchanged");
             return;
         }
@@ -188,18 +205,21 @@ void Client::apply_edit(HWND h) {
         reject_edit(error.what());
         return;
     }
-    changed("move");
+    changed("move",accept ? assist_mode : draft->numeric ? "numeric" : "manual");
     draft.reset();
     end_capture(h);
 }
 
 void Client::navigate(bool undo) {
     if (active || draft || orbiting) return;
-    if (undo ? history.undo() : history.redo()) changed(undo ? "undo" : "redo");
+    auto action = undo ? "undo" : "redo";
+    if (undo ? history.undo() : history.redo()) changed(action,action);
 }
 
-void Client::changed(const char* action) {
+void Client::changed(const char* action, const std::string& source) {
     const auto base = world::view_data(design).at("revision");
+    const int request_id = request ? request->id : 0;
+    invalidate(source == "manual" ? "release" : "commit");
     previous_pin = pivot;
     design = history.current();
     const auto& view = world::view_data(design);
@@ -216,11 +236,13 @@ void Client::changed(const char* action) {
     last_alpha.reset();
     save(out/std::format("input-{}.json",revision),world::view_input(design));
     save(out/std::format("view-{}.json",revision),view);
-    record("commit",{{"action",action},{"base_revision",base},{"draft_id",draft ? draft->id : 0}});
+    record("commit",{{"action",action},{"source",source},{"request_id",request_id},
+                     {"base_revision",base},{"draft_id",draft ? draft->id : 0}});
 }
 
 void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
     const bool repeat = (flags & (1LL << 30)) != 0;
+    if (key == VK_F8) { if (!repeat) toggle_assist(); return; }
     if (!draft || !draft->numeric) {
         if (!repeat) key_down(h,key);
         return;
@@ -265,6 +287,13 @@ void Client::key_down(HWND h, WPARAM key) {
             if (key == 'A' && (GetKeyState(VK_CONTROL) & 0x8000)) draft->replace = true;
             if (key == VK_DELETE) { draft->replace = true; edit_char(VK_BACK); }
         } else if (key == 'E') number_entry(h,0);
+        else if (key == VK_TAB) apply_edit(h,true);
+        else if ((key == 'F' || key == 'H') && assist_mode=="model") {
+            invalidate("preference");
+            draft->preference = key == 'F' ? -1 : 1;
+            draft->moved = Clock::now();
+            record("assist_preference",{{"draft_id",draft->id},{"preference",draft->preference}});
+        }
         return;
     }
     switch (key) {

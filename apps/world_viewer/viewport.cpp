@@ -345,7 +345,7 @@ void Viewport::projections(json& event) const {
                                s.transforms.GetComponent(body)->GetWorldMatrix())));
     auto [p,a,b] = axis_points();
     auto [center,tip] = gravity_points();
-    static constexpr const char* names[] = {"", "", "label", "field_x", "field_y", "apply", "cancel", "undo", "redo"};
+    static constexpr const char* names[] = {"", "", "label", "field_x", "field_y", "apply", "cancel", "undo", "redo", "assist"};
     auto& layout = event["overlays"] = json::object();
     for (const auto& rect : overlays) {
         const auto name = names[static_cast<size_t>(rect.area)];

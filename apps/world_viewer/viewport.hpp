@@ -7,7 +7,7 @@
 namespace genesis {
 
 using XYZ = std::array<double, 3>;
-enum class Overlay { none, block, label, field_x, field_y, apply, cancel, undo, redo };
+enum class Overlay { none, block, label, field_x, field_y, apply, cancel, undo, redo, assist };
 
 class Viewport {
     using Point = DirectX::XMFLOAT3;
