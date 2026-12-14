@@ -29,6 +29,8 @@
 
 ## 2. 第一项开发工作
 
+**仓库入口**　[无窗口实验与复现命令](../native/world/README.md) · [L 形板输入](../native/world/examples/plate.json) · [T 形板输入](../native/world/examples/tee.json) · [独立分块参照](../tests/world_reference.py) · [验收测试](../tests/test_world_release.py)。这里的运行记录来自仓库内的 C++ 入口。第 3 节保留选型时的独立小试数据。
+
 **只推进一个切片。** 用无窗口 C++20 入口把“造一个异形件、移支点、松手”跑通。先写失败断言，再实现通用建形、质量特性、单转轴和 Chrono 正向步进。Python 小试作为独立参照，不能代替生产调用。
 
 | 操作 | 应观察到的证据 |

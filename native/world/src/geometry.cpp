@@ -1,0 +1,114 @@
+#include "world.hpp"
+
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <GProp_GProps.hxx>
+#include <Standard_Failure.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS_Face.hxx>
+#include <gp_Vec.hxx>
+
+#include <cmath>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+
+namespace world {
+namespace {
+
+TopoDS_Shape extrude(const std::vector<std::array<double, 2>>& points,
+                     double thickness, const std::string& field) {
+    auto count = points.size();
+    if (count && points.front() == points.back()) --count;
+    if (count < 3) throw std::runtime_error(field + " requires at least three vertices");
+
+    BRepBuilderAPI_MakePolygon polygon;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& [x, y] = points[i];
+        polygon.Add(gp_Pnt(x, y, -thickness / 2));
+        if (i && !polygon.Added()) throw std::runtime_error(field + " has a degenerate edge");
+    }
+    polygon.Close();
+    if (!polygon.IsDone() || !polygon.Added()) throw std::runtime_error(field + " cannot close");
+    BRepBuilderAPI_MakeFace face(polygon.Wire(), true);
+    if (!face.IsDone() || !BRepCheck_Analyzer(face.Face()).IsValid())
+        throw std::runtime_error(field + " is degenerate or self-intersecting");
+
+    BRepPrimAPI_MakePrism prism(face.Face(), gp_Vec(0, 0, thickness));
+    if (!prism.IsDone() || !BRepCheck_Analyzer(prism.Shape()).IsValid())
+        throw std::runtime_error(field + " extrusion failed");
+    return prism.Shape();
+}
+
+GProp_GProps measure(const TopoDS_Shape& shape, const std::string& field) {
+    TopExp_Explorer solids(shape, TopAbs_SOLID);
+    if (!solids.More()) throw std::runtime_error(field + " leaves no solid");
+    solids.Next();
+    if (solids.More()) throw std::runtime_error(field + " splits the part into multiple solids");
+
+    GProp_GProps props;
+    // Integrate the closed B-Rep directly, with no triangulation.
+    BRepGProp::VolumeProperties(shape, props, true, false, false);
+    if (!std::isfinite(props.Mass()) || props.Mass() <= 0)
+        throw std::runtime_error(field + " has invalid volume");
+    return props;
+}
+
+MassProperties to_si(const GProp_GProps& props, double density) {
+    // OCCT returns mm^3 and the centroidal tensor in mm^5 at unit density.
+    const double kg_per_mm3 = density * 1e-9;
+    MassProperties result{};
+    result.mass_kg = props.Mass() * kg_per_mm3;
+    if (!std::isfinite(result.mass_kg) || result.mass_kg <= 0)
+        throw std::runtime_error("invalid part mass");
+    const auto center = props.CentreOfMass();
+    const auto inertia = props.MatrixOfInertia() * (kg_per_mm3 * 1e-6);
+    for (int i = 0; i < 3; ++i) {
+        result.com_m[i] = center.Coord(i + 1) * 1e-3;
+        if (!std::isfinite(result.com_m[i])) throw std::runtime_error("invalid center of mass");
+        for (int j = 0; j < 3; ++j) {
+            const double value = inertia(i + 1, j + 1);
+            if (!std::isfinite(value)) throw std::runtime_error("nonfinite inertia");
+            result.inertia_kg_m2[i][j] = value;
+        }
+    }
+    if (!(inertia(1, 1) > 0 && inertia(1, 1) * inertia(2, 2) > inertia(1, 2) * inertia(2, 1)
+          && inertia.Determinant() > 0))
+        throw std::runtime_error("part inertia is not positive definite");
+    return result;
+}
+
+}  // namespace
+
+MassProperties compile_geometry(const Part& part) {
+    std::string field = "outline_mm";
+    try {
+        auto shape = extrude(part.outline_mm, part.thickness_mm, field);
+        auto props = measure(shape, field);
+        for (std::size_t i = 0; i < part.cuts_mm.size(); ++i) {
+            field = "cuts_mm[" + std::to_string(i) + "]";
+            auto tool = extrude(part.cuts_mm[i], part.thickness_mm, field);
+            BRepAlgoAPI_Cut cut(shape, tool);
+            if (!cut.IsDone() || cut.Shape().IsNull() || !BRepCheck_Analyzer(cut.Shape()).IsValid())
+                throw std::runtime_error(field + " boolean subtraction failed");
+            shape = cut.Shape();
+            const double previous = props.Mass();
+            props = measure(shape, field);
+            // Touching a boundary can change topology without removing any material.
+            if (previous - props.Mass() <= 64 * std::numeric_limits<double>::epsilon() * previous)
+                throw std::runtime_error(field + " removes no measurable volume");
+        }
+        return to_si(props, part.density_kg_m3);
+    } catch (const Standard_Failure& error) {
+        std::ostringstream message;
+        message << field << " OCCT failure: ";
+        error.Print(message);
+        throw std::runtime_error(message.str());
+    }
+}
+
+}  // namespace world

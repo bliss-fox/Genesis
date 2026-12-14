@@ -1,0 +1,223 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <bcrypt.h>
+
+#include "experiment.hpp"
+#include "world.hpp"
+
+#include <Standard_Version.hxx>
+#include <chrono/ChVersion.h>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <format>
+#include <limits>
+#include <stdexcept>
+
+namespace world {
+namespace {
+using nlohmann::json;
+
+void fields(const json& object, std::initializer_list<std::string_view> allowed) {
+    if (!object.is_object()) throw std::invalid_argument("expected an object");
+    for (const auto& [key, value] : object.items())
+        if (std::ranges::find(allowed, key) == allowed.end())
+            throw std::invalid_argument("unsupported field " + key);
+}
+
+std::string text(const json& object, const char* key) {
+    auto value = object.at(key).get<std::string>();
+    if (value.find_first_not_of(" \t\r\n") == std::string::npos)
+        throw std::invalid_argument(std::string(key) + " must not be blank");
+    return value;
+}
+
+double number(const json& value, const char* key) {
+    if (!value.is_number() || !std::isfinite(value.get<double>()))
+        throw std::invalid_argument(std::string(key) + " must be a finite number");
+    return value.get<double>();
+}
+
+int count(const json& object, const char* key, int maximum) {
+    const auto& value = object.at(key);
+    if (!value.is_number_integer() || value < 1 || value > maximum)
+        throw std::invalid_argument(std::format("{} must be an integer in [1, {}]", key, maximum));
+    return value.get<int>();
+}
+
+template<std::size_t N>
+std::array<double, N> coordinates(const json& value, const char* key) {
+    if (!value.is_array() || value.size() != N)
+        throw std::invalid_argument(std::format("{} requires {} coordinates", key, N));
+    std::array<double, N> result;
+    for (std::size_t i = 0; i < N; ++i) result[i] = number(value[i], key);
+    return result;
+}
+
+Outline outline(const json& points, const char* key) {
+    if (!points.is_array()) throw std::invalid_argument(std::string(key) + " must be an array");
+    Outline result;
+    for (const auto& point : points) result.push_back(coordinates<2>(point, key));
+    return result;
+}
+
+Part parse_part(const json& p) {
+    fields(p, {"id", "outline_mm", "cuts_mm", "thickness_mm", "density_kg_m3", "density_source"});
+    Part part{text(p, "id"), outline(p.at("outline_mm"), "outline_mm"), {},
+              number(p.at("thickness_mm"), "thickness_mm"),
+              number(p.at("density_kg_m3"), "density_kg_m3"), text(p, "density_source")};
+    if (part.thickness_mm <= 0) throw std::invalid_argument("thickness_mm must be positive");
+    if (part.density_kg_m3 <= 0) throw std::invalid_argument("density_kg_m3 must be positive");
+    if (!p.at("cuts_mm").is_array()) throw std::invalid_argument("cuts_mm must be an array");
+    for (const auto& cut : p.at("cuts_mm")) part.cuts_mm.push_back(outline(cut, "cuts_mm"));
+    return part;
+}
+
+Hinge parse_hinge(const json& h, const Part& part) {
+    fields(h, {"id", "part_id", "pivot_mm", "axis"});
+    if (text(h, "id") == part.id) throw std::invalid_argument("duplicate hinge and part id");
+    if (text(h, "part_id") != part.id) throw std::invalid_argument("hinge.part_id is unresolved");
+    auto axis = coordinates<3>(h.at("axis"), "axis");
+    const double length = std::hypot(axis[0], axis[1], axis[2]);
+    if (!std::isfinite(length) || length == 0) throw std::invalid_argument("invalid hinge axis");
+    for (auto& x : axis) x /= length;
+    auto pivot = coordinates<3>(h.at("pivot_mm"), "pivot_mm");
+    for (auto& x : pivot) x *= 1e-3;
+    return {pivot, axis};
+}
+
+Simulation parse_simulation(const json& s) {
+    fields(s, {"solver", "gravity_m_s2", "step_us", "steps"});
+    if (text(s, "solver") != "chrono_sparse_qr") throw std::invalid_argument("unavailable solver");
+    return {coordinates<3>(s.at("gravity_m_s2"), "gravity_m_s2"),
+            count(s, "step_us", 1'000'000), count(s, "steps", 100'000)};
+}
+
+std::string fingerprint(const json& obj) {
+    auto bytes = obj.dump();
+    unsigned char hash[32];
+    if (bytes.size() > std::numeric_limits<ULONG>::max() ||
+        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<PUCHAR>(bytes.data()),
+                   static_cast<ULONG>(bytes.size()), hash, sizeof(hash)) != 0)
+        throw std::runtime_error("SHA-256 unavailable");
+    std::string result;
+    for (auto b : hash) result += std::format("{:02x}", b);
+    return result;
+}
+
+json serialize(const Snapshot& s) {
+    return {{"time_us", s.time_us}, {"com_m", s.com_m}, {"rotation_wxyz", s.rotation_wxyz},
+            {"velocity_m_s", s.velocity_m_s}, {"omega_rad_s", s.omega_rad_s}};
+}
+
+// Independent of the integrator. Project gravity torque and the parallel-axis
+// tensor onto the same signed unit axis, only after obtaining the motion.
+double reference_alpha(const MassProperties& props, const Hinge& hinge, const Vec3& gravity) {
+    const auto& n = hinge.axis;
+    const auto& c = props.com_m;
+    const auto& p = hinge.pivot_m;
+    const Vec3 r{c[0] - p[0], c[1] - p[1], c[2] - p[2]};
+    const Vec3 arm{n[1]*r[2] - n[2]*r[1], n[2]*r[0] - n[0]*r[2], n[0]*r[1] - n[1]*r[0]};
+    double torque = 0;
+    double moment = 0;
+    for (int i = 0; i < 3; ++i) {
+        torque += props.mass_kg * arm[i] * gravity[i];
+        moment += props.mass_kg * arm[i] * arm[i];
+        for (int j = 0; j < 3; ++j) moment += n[i] * props.inertia_kg_m2[i][j] * n[j];
+    }
+    return torque / moment;
+}
+
+// No previous revision participates in evaluation, even if an edit fails.
+json evaluate(const json& input, const json& current) {
+    json evaluation{{"revision", current.at("revision")}, {"status", "not_checked"}};
+    if (input.contains("target_alpha_rad_s2")) {
+        const double target = number(input.at("target_alpha_rad_s2"), "target_alpha_rad_s2");
+        const double error = std::abs(current.at("initial_alpha_rad_s2").get<double>() - target);
+        const double tolerance = current.at("tolerance_rad_s2");
+        evaluation.update({{"target_alpha_rad_s2", target}, {"absolute_error_rad_s2", error},
+                           {"tolerance_rad_s2", tolerance}, {"status", error <= tolerance ? "passed" : "failed"}});
+    }
+    return evaluation;
+}
+
+}  // namespace
+
+json run_experiment(const json& input) {
+    json report{{"records", json::array()}};
+    auto& records = report["records"];
+    std::size_t revision = 1;
+    try {
+        fields(input, {"design", "simulation", "edits", "target_alpha_rad_s2"});
+        const auto& config = input.at("simulation");
+        const auto simulation = parse_simulation(config);
+        const auto edits = input.value("edits", json::array());
+        if (!edits.is_array()) throw std::invalid_argument("edits must be an array");
+        json design = input.at("design");
+        MassProperties props{};
+        std::size_t geometry_revision = 0;
+        for (; revision <= edits.size() + 1; ++revision) {
+            if (revision > 1) {
+                const auto& edit = edits.at(revision - 2);
+                fields(edit, {"part", "hinge"});
+                design.merge_patch(edit);
+            }
+            fields(design, {"part", "hinge"});
+            const auto& part_data = design.at("part");
+            const auto& hinge_data = design.at("hinge");
+            auto part = parse_part(part_data);
+            auto hinge = parse_hinge(hinge_data, part);
+            if (!records.empty()) {
+                const auto& previous = records.back().at("design");
+                if (previous.at("part").at("id") != part.id ||
+                    previous.at("hinge").at("id") != hinge_data.at("id"))
+                    throw std::invalid_argument("edit cannot replace stable id");
+            }
+            if (records.empty() || records.back().at("design").at("part") != part_data) {
+                props = compile_geometry(part);
+                geometry_revision = revision;
+            }
+            json geometry{{"revision", geometry_revision}, {"backend", "OCCT " OCC_VERSION_COMPLETE},
+                          {"mass_kg", props.mass_kg}, {"com_m", props.com_m},
+                          {"inertia_kg_m2", props.inertia_kg_m2}};
+            json record{{"revision", revision}, {"design", design}, {"geometry", geometry},
+                        {"design_fingerprint", fingerprint(design)}, {"simulation", config},
+                        {"simulation_fingerprint", fingerprint(config)},
+                        {"frame", "sketch_xy_midplane_at_world_origin"},
+                        {"backend", {{"name", "Project Chrono"}, {"version", CHRONO_VERSION},
+                                     {"solver", "SparseQR"}, {"integrator", "EULER_IMPLICIT_LINEARIZED"}}},
+                        {"snapshots", json::array()}};
+            std::vector<Snapshot> snapshots;
+            try {
+                release(props, hinge, simulation, snapshots);
+                const double alpha = snapshots.at(1).omega_rad_s * 1e6 / simulation.step_us;
+                const double reference = reference_alpha(props, hinge, simulation.gravity_m_s2);
+                const double error = std::abs(alpha - reference);
+                const double tolerance = simulation.gravity_m_s2 == Vec3{} ? 1e-8 : 0.01;
+                record.update({{"initial_alpha_rad_s2", alpha}, {"reference_alpha_rad_s2", reference},
+                               {"absolute_error_rad_s2", error}, {"tolerance_rad_s2", tolerance}});
+                if (!std::isfinite(error) || error > tolerance) {
+                    snapshots.resize(1);
+                    throw std::runtime_error("initial angular acceleration disagrees with gravity torque");
+                }
+            } catch (const std::exception&) {
+                record["status"] = "computation_failed";
+                if (!snapshots.empty()) record["last_valid_snapshot"] = serialize(snapshots.back());
+                records.push_back(std::move(record));
+                throw;
+            }
+            for (const auto& s : snapshots) record["snapshots"].push_back(serialize(s));
+            record["status"] = "completed";
+            records.push_back(std::move(record));
+        }
+        revision = records.size();
+        report["evaluation"] = evaluate(input, records.back());
+    } catch (const std::exception& error) {
+        report["diagnostic"] = error.what();
+        report["evaluation"] = {{"revision", revision}, {"status", "incomplete"}};
+    }
+    return report;
+}
+
+}  // namespace world

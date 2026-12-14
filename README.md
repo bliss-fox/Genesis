@@ -2,7 +2,18 @@
 
 **2026-12-14 技术路线已采纳，见 [ADR-006](docs/DECISIONS.md#adr-006)。** 新平台要让创作者从一个零件开始，自由组合机构、接入控制并扩展到工厂。首版采用自研 C++20 世界内核、OCCT、Project Chrono 和 Wicked Engine。MuJoCo 用于独立对照。
 
-开始开发前先看[架构与真实状态矩阵](docs/ARCHITECTURE.md)、[世界引擎实施方案与旧代码处置](docs/WORLD_ENGINE.md)和[开发契约](AGENTS.md)。新平台的渲染与物理分别做过独立试验，尚未在仓库内接成可运行的世界。
+开始开发前先看[架构与真实状态矩阵](docs/ARCHITECTURE.md)、[世界引擎实施方案与旧代码处置](docs/WORLD_ENGINE.md)和[开发契约](AGENTS.md)。
+
+## 新平台首个实验 · 造异形件、移支点、松手
+
+在 Windows x64 的 PowerShell 中运行。首次构建需要联网获取原生依赖及本机 VS 2022 C++ 工具链。[输入说明、逐步记录和解析对照](native/world/README.md)包含关重力、换轮廓和运行验收的方法。当前入口无窗口，尚未接入 Wicked。
+
+```powershell
+.\scripts\build_world.ps1
+.\build\world\world_release.exe native\world\examples\plate.json > build\plate-run.json
+(Get-Content -Raw build\plate-run.json | ConvertFrom-Json).records |
+    Format-Table revision, initial_alpha_rad_s2, reference_alpha_rad_s2, absolute_error_rad_s2
+```
 
 **下文描述现有装配工作台。** 启动脚本仍运行 Tauri、Three.js 与 Python 计算服务。保留 L0–L4 工程能力、接口和测试作为迁移基线。已有装配流程与面板布局不约束新平台的创作入口。
 
@@ -12,6 +23,7 @@
 
 ```text
 e:\assembly-engine-client\
+├── native/world/                 # C++20 世界库和无窗口实验入口，独立于工作台
 ├── apps/desktop/                 # 前台桌面进程：Tauri v2 原生壳 (src-tauri/) + React 19/TS + Three.js 视口
 │   ├── src-tauri/                # Rust 原生壳：Seqlock 共享内存读 (shm.rs) + JobObject/退避自愈 & 随机 Token (sidecar.rs)
 │   └── src/                      # WebGL2 工业 PBR 视口、32-bit GLSL3 flat ID-Buffer 拾取、L0-L4 模块化面板、时间轴与 τ-ω / F(z) 图表
@@ -73,7 +85,8 @@ e:\assembly-engine-client\
 
 ### 4. 运行全量自动化测试与前端构建
 ```powershell
-.venv\Scripts\pytest.exe -v
+.\scripts\build_world.ps1
+.venv\Scripts\python.exe -m pytest
 cd apps\desktop && npm run build
 ```
 
