@@ -1,16 +1,25 @@
 import { useImperativeHandle, useState, type Ref } from "react";
 import {
   Box, Boxes, CircleDot, Grid2X2, Maximize, Minimize, Scan, ScanLine, Tags,
-  ZoomIn, ZoomOut,
+  ZoomIn, ZoomOut, MousePointer2, Hand, Undo2,
 } from "lucide-react";
 import { Menu, Tool } from "./Controls";
-import type { AssemblyDocument, PickedTarget } from "../types/engine";
+import { pairMeasure } from "./review";
+import type { AssemblyDocument, NarrowphasePairResult, PickedTarget } from "../types/engine";
 import type { CameraPreset, Projection } from "../viewport/CadViewport";
 import { instanceName } from "./parts";
 import { portLabel } from "./portLabel";
 
 interface ViewportHudProps {
   ref: Ref<(view: Projection) => void>;
+  witness: NarrowphasePairResult | null;
+  mode: "assembly" | "motion" | "review";
+  activeActions: boolean;
+  dragMode: boolean;
+  canDrag: boolean;
+  onDragMode: (drag: boolean) => void;
+  isolated: boolean;
+  onRestore: () => void;
   doc: AssemblyDocument | null;
   hoverTarget: PickedTarget | null;
   selected: string | null;
@@ -106,29 +115,50 @@ function hoverText(doc: AssemblyDocument, target: PickedTarget) {
   return [name, (face ? "面 #" : "边 #") + target.brepId, detail].filter(Boolean).join(" · ");
 }
 
+function WitnessLabel({ view, doc, pair }: { view: Projection; doc: AssemblyDocument; pair: NarrowphasePairResult }) {
+  if (!view.witness) return null;
+  const x = (view.witness.x + 1) * view.width / 2;
+  const y = (1 - view.witness.y) * view.height / 2;
+  if (x < 8 || x > view.width - 8 || y < 115 || y > view.height - 65) return null;
+  const measurement = pairMeasure(pair);
+  return <div className="witness-label" data-flip={x > view.width - 240} style={{left:x,top:y}}>
+    <div>
+      <b className="truncate">{instanceName(doc, doc.instances[pair.instance_a_id])} × {instanceName(doc, doc.instances[pair.instance_b_id])}</b>
+      <strong>{measurement.value} {measurement.unit}</strong>
+    </div>
+  </div>;
+}
+
 export function ViewportHud(p: ViewportHudProps) {
   const [view, setView] = useState<Projection>();
   useImperativeHandle(p.ref, () => setView, []);
   const [labels, setLabels] = useState(true);
+  const annotated = labels && !p.showPorts && p.mode === "assembly";
   const hover = p.doc && p.hoverTarget ? hoverText(p.doc, p.hoverTarget) : "";
   const hasParts = p.doc && Object.keys(p.doc.instances).length > 0;
   return <>
+    {view && p.doc && p.witness && <WitnessLabel view={view} doc={p.doc} pair={p.witness}/>}
     {view && <Compass axes={view.axes} onView={p.onCameraPreset} />}
-    {view && p.doc && labels && !p.showPorts && <Labels view={view} doc={p.doc} selected={p.selected} onSelect={p.onSelect}/>}
+    {view && p.doc && annotated && <Labels view={view} doc={p.doc} selected={p.selected} onSelect={p.onSelect}/>}
     <div className="view-header">
+      {p.mode !== "review" && <div className="pointer-tools">
+        <button aria-pressed={!p.dragMode} onClick={() => p.onDragMode(false)}><MousePointer2 size={16}/>选择</button>
+        <button disabled={!p.canDrag} aria-pressed={p.dragMode} onClick={() => p.onDragMode(true)}><Hand size={16}/>拖动</button>
+      </div>}
       <Menu label="切换视角" className="float-btn" trigger={<><Box size={16}/>视角</>}>
         {(Object.keys(views) as (keyof typeof views)[]).map(key =>
           <button key={key} onClick={() => p.onCameraPreset(key)}>{views[key]}视图</button>)}
       </Menu>
-      {p.onPreview && <button className="float-btn" onClick={p.onPreview}>只看项目</button>}
-      {hover && <span className="hover-label truncate" title={hover}>{hover}</span>}
+      {p.onPreview && <button className="float-btn" onClick={p.onPreview}>项目预览</button>}
+      {p.isolated && <button className="float-btn restore" onClick={p.onRestore}><Undo2 size={15}/>恢复总览</button>}
     </div>
+    {hover && <span className="hover-label truncate" title={hover}>{hover}</span>}
     {!hasParts && <div className="stage-empty">
       <Boxes size={46} strokeWidth={1.2}/>
       <strong>{p.doc ? "当前装配为空" : "正在连接本地引擎"}</strong>
       {p.doc ? "导入 STEP 文件，或从顶部菜单打开示例。" : "请确认本地服务已启动，连接后将自动加载装配。"}
     </div>}
-    <div className="view-tools" aria-label="视口工具">
+    <div className="view-tools" data-context={p.activeActions} aria-label="视口工具">
       <Tool icon={Scan} label="适应窗口 (Home)" onClick={() => p.onCameraPreset("fit")}/>
       <Tool icon={ZoomIn} label="放大" onClick={() => p.onZoom(0.8)}/>
       <Tool icon={ZoomOut} label="缩小" onClick={() => p.onZoom(1.25)}/>
@@ -137,7 +167,7 @@ export function ViewportHud(p: ViewportHudProps) {
       <Tool icon={ScanLine} label="轮廓边线" active={p.showEdges} onClick={p.onToggleEdges}/>
       <Tool icon={Boxes} label="线框模式" active={p.wireframe} onClick={p.onToggleWireframe}/>
       <Tool icon={CircleDot} label="装配接口" active={p.showPorts} onClick={p.onTogglePorts}/>
-      {!!view?.anchors.length && <Tool icon={Tags} label="零件标注" active={labels && !p.showPorts} onClick={() => {
+      {p.mode === "assembly" && !!view?.anchors.length && <Tool icon={Tags} label="零件标注" active={labels && !p.showPorts} onClick={() => {
         if (p.showPorts) p.onTogglePorts();
         setLabels(p.showPorts || !labels);
       }}/>}

@@ -1,11 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { BillDialog } from "./components/BillDialog";
 import { ProjectPreview } from "./components/ProjectPreview";
-import { projectSubset } from "./components/parts";
+import { ViewportActions } from "./components/ViewportActions";
+import { SweepTimeline } from "./components/SweepTimeline";
+import { driveFraction, exactFrame, mateTransform, modeFor, splitSources, type Candidate, type MateRequest } from "./components/workflow";
+import { reviewVerdict } from "./components/review";
+import { instanceName, projectSubset } from "./components/parts";
 import type { DecodedMeshBundle } from "./ipc/binaryProtocol";
 import { AssemblyTree } from "./components/AssemblyTree";
 import { Activity, AlertCircle, Boxes, Info, Mouse, X } from "lucide-react";
 import type { InspectorTab } from "./components/workspaces";
-import { Modal, Tool } from "./components/Controls";
+import { Modal, ProgressNotice, Tool } from "./components/Controls";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { TimelineScrubber } from "./components/TimelineScrubber";
 import { TopToolbar } from "./components/TopToolbar";
@@ -19,22 +24,27 @@ import type {
   L4BInsertionResult,
   L4BMonteCarloResult,
   MechanismSolveResult,
+  NarrowphasePairResult,
   PickedTarget,
   StaticVerificationReport,
   SweepResult,
   SweptVerificationReport,
+  VerificationBill,
 } from "./types/engine";
 import { CadViewport, type Projection, type ViewportStats } from "./viewport/CadViewport";
 
 const client = new EngineClient();
+const getTargets = (child_instance_id: string, child_port_uuid: string) =>
+  client.rpc<{ candidates: Candidate[] }>("preview_snap", { child_instance_id, child_port_uuid });
 
 export const App: React.FC = () => {
   const viewportHostRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<CadViewport | null>(null);
+  const inspectFromViewport = useRef<(id: string) => boolean>(() => false);
   const guidesRef = useRef<((view: Projection) => void) | null>(null);
   const lastMeshRevRef = useRef<number>(-1);
   const lastPoseRevRef = useRef<number>(-1);
-  const lastDocRevRef = useRef<number>(-1);
+  const documentRef = useRef<EngineStateSnapshot["document"] | null>(null);
 
   const [health, setHealth] = useState<KernelHealth | null>(null);
   const [sidecarStatus, setSidecarStatus] = useState<TauriKernelStatus | null>(null);
@@ -42,7 +52,8 @@ export const App: React.FC = () => {
   const [preview, setPreview] = useState(false);
   const project = React.useMemo(() => snapshot && projectSubset(snapshot.document), [snapshot]);
   const bundleRef = useRef<DecodedMeshBundle | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
+  const busy = !!pending;
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
 
   const [activeTab, setActiveTab] = useState<InspectorTab>("snap");
@@ -51,6 +62,18 @@ export const App: React.FC = () => {
   const [hoverTarget, setHoverTarget] = useState<PickedTarget | null>(null);
   const [pickedTarget, setPickedTarget] = useState<PickedTarget | null>(null);
 
+  const mode = modeFor(activeTab);
+  const [isolation, setIsolation] = useState<{ ids: string[]; previous?: string[] } | null>(null);
+  const isolated = isolation?.ids;
+  const setIsolated = useCallback((ids: string[] | null) => setIsolation(ids ? { ids } : null), []);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [selectedPair, setSelectedPair] = useState<NarrowphasePairResult | null>(null);
+  const [mate, setMate] = useState<MateRequest | null>(null);
+  const [readyMate, setReadyMate] = useState<MateRequest | null>(null);
+  const [exported, setExported] = useState<{bill: VerificationBill; path: string} | null>(null);
+  const [partPath, setPartPath] = useState<string | null>(null);
+  const doc = snapshot?.document;
+  const selection = selectedInstanceId && doc?.instances[selectedInstanceId] || null;
   const [compact, setCompact] = useState(() => window.innerWidth <= 900);
   const [showLeft, setShowLeft] = useState(!compact);
   const [showRight, setShowRight] = useState(!compact);
@@ -58,24 +81,39 @@ export const App: React.FC = () => {
     const media = window.matchMedia("(max-width: 900px)");
     const resize = () => {
       setCompact(media.matches);
-      setShowLeft(!media.matches);
+      setShowLeft(!media.matches && mode === "assembly");
       setShowRight(!media.matches);
     };
     media.addEventListener("change", resize);
     return () => media.removeEventListener("change", resize);
-  }, []);
+  }, [mode]);
   const [focus, setFocus] = useState(false);
   const [importPath, setImportPath] = useState<string | null>(null);
   const [grid, setGrid] = useState(true);
   const [showPorts, setShowPorts] = useState(false);
   const openTool = useCallback((tab: InspectorTab) => {
+    if (modeFor(tab) !== mode) {
+      setShowLeft(!compact && modeFor(tab) === "assembly");
+      setDragMode(false);
+      setActionsOpen(false);
+      setIsolated(null);
+    }
     setActiveTab(tab);
+    setMate(null);
+    setSelectedPair(null);
+    setSweepPlaying(false);
+    setDynamicsPlaying(false);
     setShowRight(true);
     if (compact) setShowLeft(false);
     setFocus(false);
-  }, [compact]);
+  }, [compact, mode, setIsolated]);
   const selectInstance = (id: string) => {
-    viewportRef.current?.clearSelection();
+    if (isolated && !isolated.includes(id)) setIsolated(null);
+    setMate(null);
+    setSelectedPair(null);
+    setActionsOpen(true);
+    viewportRef.current?.setSelection(id);
+    if (compact) setShowLeft(false);
     setPickedTarget(null);
     setSelectedInstanceId(id);
     setSelectedPortUuid(null);
@@ -103,6 +141,23 @@ export const App: React.FC = () => {
   const [l4bInsertion, setL4bInsertion] = useState<L4BInsertionResult | null>(null);
   const [l4bMonteCarlo, setL4bMonteCarlo] = useState<L4BMonteCarloResult | null>(null);
 
+  const driveType = dynamicsResult
+    ? dynamicsResult.drive_joint_type ?? doc?.kinematic_joints[dynamicsResult.drive_joint_id]?.joint_type
+    : Object.values(doc?.kinematic_joints ?? {}).find(j => j.enabled && j.is_driven)?.joint_type;
+  const pairAligned = !selectedPair || selectedPair.fraction == null || selectedPair.fraction === sweepFraction;
+  const targetIds = selectedPair ? [selectedPair.instance_a_id, selectedPair.instance_b_id] :
+    selection?.visible ? [selection.instance_id] : [];
+  const targetIsolated = !!isolated && isolated.length === targetIds.length && targetIds.every(id => isolated.includes(id));
+  const toggleIsolation = () => {
+    if (targetIsolated || !targetIds.length) setIsolated(isolation?.previous ?? null);
+    else setIsolation({ ids: targetIds, previous: isolated });
+  };
+  const fitSelection = () => {
+    if (selectedPair?.is_failure && pairAligned && selectedPair.witness_point_a_mm) {
+      viewportRef.current?.focusPoint(selectedPair.witness_point_a_mm);
+    } else if (targetIds.length) viewportRef.current?.focusInstances(targetIds);
+  };
+
   const dragInFlightRef = useRef(false);
   const scrubInFlightRef = useRef(false);
   const pendingScrubRef = useRef<{ jointId: string; value: number } | null>(null);
@@ -118,8 +173,32 @@ export const App: React.FC = () => {
   }, [sweepFraction]);
 
   useEffect(() => {
-    viewportRef.current?.setDragMode(dragMode && !busy && !!health?.ok);
-  }, [dragMode, busy, health?.ok]);
+    viewportRef.current?.setDragMode(dragMode && activeTab !== "l4a" && !busy && !mate && !sweepPlaying && !dynamicsPlaying && !!health?.ok);
+  }, [dragMode, activeTab, busy, mate, health?.ok, sweepPlaying, dynamicsPlaying]);
+
+  useEffect(() => {
+    if (isolated) viewportRef.current?.setFocus(isolated);
+    return () => { if (isolated) viewportRef.current?.setFocus(null); };
+  }, [isolated]);
+
+  useEffect(() => {
+    viewportRef.current?.showDynamics(activeTab === "l4a");
+    if (activeTab !== "l3") viewportRef.current?.setVerificationOverlays({});
+  }, [activeTab]);
+
+  useEffect(() => {
+    const frame = activeTab === "l4a" && dynamicsResult?.frames[dynamicsFrameIdx];
+    viewportRef.current?.setReactionForceVectors(frame ? frame.bushing.reactions : null);
+  }, [activeTab, dynamicsResult, dynamicsFrameIdx]);
+
+  // Show a witness only on the inspected pose. A swept result may be from a substep.
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!selectedPair || activeTab !== "l3") return;
+    const point = pairAligned && selectedPair.is_failure && selectedPair.witness_point_a_mm;
+    vp?.setVerificationOverlays({ collisionPoints: point ? [point] : [] });
+    return () => vp?.setVerificationOverlays({});
+  }, [selectedPair, activeTab, pairAligned]);
 
   const [stats, setStats] = useState<ViewportStats>({
     rendererLabel: "Initializing...",
@@ -139,17 +218,62 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(id);
   }, [toast]);
 
-  const applySnapshotAndStreams = useCallback(async (next: EngineStateSnapshot, forceMeshes = false) => {
+  useEffect(() => {
+    setReadyMate(null);
+    if (!mate) return;
+    const vp = viewportRef.current;
+    let cancelled = false;
+    const fail = (reason: string) => {
+      if (!cancelled) { setMate(null); showNotice(reason, true); }
+    };
+    if (splitSources(project, mate.parent_instance_id, mate.child_instance_id)) {
+      fail("项目零件和示例不能跨组配合，请选择同一来源的零件。");
+      return;
+    }
+    client.rpc<{ candidates: Candidate[] }>("preview_snap", { ...mate }).then(({candidates}) => {
+      if (cancelled) return;
+      const transform = mateTransform(mate, candidates);
+      if (!transform) return fail("这两个接口未通过内核配对，请选择其他接口。");
+      vp?.previewMate(mate.child_instance_id, transform);
+      setReadyMate(mate);
+    }).catch(e => fail(String(e)));
+    return () => { cancelled = true; vp?.clearMatePreview(); };
+  }, [mate, project, showNotice]);
+
+  const invalidatePoseChecks = useCallback(() => {
+    setStaticReport(null);
+    setCorridorReport(null);
+    setSelectedPair(null);
+    viewportRef.current?.setVerificationOverlays({});
+  }, []);
+
+  const recordSolve = useCallback((solve: MechanismSolveResult) => {
+    invalidatePoseChecks();
+    setLastSolve(solve);
+    setLastSweep(null);
+    setSweptReport(null);
+    const fraction = driveFraction(Object.values(documentRef.current?.kinematic_joints ?? {}), solve.joint_coordinates);
+    if (fraction !== null) setSweepFraction(fraction);
+  }, [invalidatePoseChecks]);
+
+  const applySnapshotAndStreams = useCallback(async (next: EngineStateSnapshot, forceMeshes = false, reconnect = false) => {
+    const previous = documentRef.current;
+    const openingProject = !previous || reconnect ? projectSubset(next.document) : null;
     setPreview(false);
+    setMate(null);
+    setSelectedPair(null);
+    setIsolated(openingProject ? Object.keys(openingProject.instances) : null);
+    setActionsOpen(false);
+    setSelectedPortUuid(null);
     const vp = viewportRef.current;
 
     // Clear stale L2/L3/L4 UI reports & 3D overlays whenever the STM document revision changes!
-    const nextDocRev = next.document.revision;
-    if (lastDocRevRef.current !== -1 && nextDocRev !== lastDocRevRef.current) {
+    if (reconnect || previous?.document_id !== next.document.document_id || previous.revision !== next.document.revision) {
       setSweepPlaying(false);
       setDynamicsPlaying(false);
       setLastSolve(null);
       setLastSweep(null);
+      setSweepFraction(0);
       setStaticReport(null);
       setSweptReport(null);
       setCorridorReport(null);
@@ -159,7 +283,7 @@ export const App: React.FC = () => {
       vp?.setVerificationOverlays({});
       vp?.setReactionForceVectors(null);
     }
-    lastDocRevRef.current = nextDocRev;
+    documentRef.current = next.document;
 
     if (!vp) return;
 
@@ -181,16 +305,16 @@ export const App: React.FC = () => {
 
     setSnapshot(next);
     setSelectedInstanceId((prev) => {
-      if (prev && next.document.instances[prev]) return prev;
-      return Object.keys(next.document.instances)[0] ?? null;
+      const instances = openingProject?.instances ?? next.document.instances;
+      return prev && instances[prev] ? prev : Object.keys(instances)[0] ?? null;
     });
-  }, []);
+  }, [setIsolated]);
 
-  const refreshPosesOnly = useCallback(async (poseTag?: string) => {
+  const refreshPosesOnly = useCallback(async (poseTag?: string, dynamics = false) => {
     const vp = viewportRef.current;
     if (!vp) return;
     const poses = await client.fetchPoseStream(poseTag);
-    vp.applyPoseStream(poses);
+    vp.applyPoseStream(poses, dynamics);
     lastPoseRevRef.current = poses.revision;
   }, []);
 
@@ -202,17 +326,17 @@ export const App: React.FC = () => {
       onProjection: (view) => guidesRef.current?.(view),
       onHover: (target) => setHoverTarget(target),
       onSelect: (target) => {
+        if (target.instanceId && inspectFromViewport.current(target.instanceId)) return;
         setPickedTarget(target);
-        if (target.instanceId) {
-          setSelectedInstanceId(target.instanceId);
-          setSelectedPortUuid(null);
-          if (target.kind === "port" && target.portUuid) {
-            setSelectedPortUuid(target.portUuid);
-            setActiveTab("ports");
-          } else if (target.kind === "face" || target.kind === "edge") {
-            setActiveTab("edit");
-          }
-        }
+        setActionsOpen(!!target.instanceId);
+        setMate(null);
+        setSelectedPair(null);
+        setSelectedInstanceId(target.instanceId);
+        setSelectedPortUuid(target.portUuid ?? null);
+      },
+      onPreviewSnap: async (child, port) => {
+        try { return await getTargets(child, port); }
+        catch (error) { showNotice("无法确认吸附目标，已取消移动", true); throw error; }
       },
       onDragMove: (instanceId, targetPos) => {
         if (dragInFlightRef.current) return;
@@ -220,7 +344,7 @@ export const App: React.FC = () => {
         client
           .dragKinematics(instanceId, targetPos)
           .then(async (res) => {
-            setLastSolve(res.drag.solve);
+            recordSolve(res.drag.solve);
             await refreshPosesOnly(res.shm.pose_tag);
           })
           .catch(() => {})
@@ -229,20 +353,14 @@ export const App: React.FC = () => {
           });
       },
       onFreeSnapDrop: (cand) => {
-        client
-          .snapMate({
-            parent_instance_id: cand.parentInstanceId,
-            parent_port_uuid: cand.parentPortUuid,
-            child_instance_id: cand.childInstanceId,
-            child_port_uuid: cand.childPortUuid,
-          })
-          .then(async (res) => {
-            await applySnapshotAndStreams(res.snapshot, false);
-            showNotice(
-              `已磁吸配合，捕获距离 ${cand.distanceMm.toFixed(1)} mm`
-            );
-          })
-          .catch((err) => showNotice(err instanceof Error ? err.message : String(err), true));
+        setPickedTarget(null);
+        setSelectedInstanceId(cand.childInstanceId);
+        setMate({
+          parent_instance_id: cand.parentInstanceId,
+          parent_port_uuid: cand.parentPortUuid,
+          child_instance_id: cand.childInstanceId,
+          child_port_uuid: cand.childPortUuid,
+        });
       },
       onFreeMoveDrop: (instanceId, translation, quaternion) => {
         client
@@ -262,17 +380,16 @@ export const App: React.FC = () => {
       vp.dispose();
       viewportRef.current = null;
     };
-  }, [applySnapshotAndStreams, refreshPosesOnly, showNotice]);
+  }, [applySnapshotAndStreams, refreshPosesOnly, showNotice, recordSolve]);
 
   const seekDynamicsFrame = useCallback(
     async (idx: number, resultOverride?: L4ADynamicsResult | null) => {
       const dyn = resultOverride ?? dynamicsResult;
       if (!dyn || dyn.frames.length === 0) return;
       const clamped = Math.max(0, Math.min(dyn.frames.length - 1, idx));
-      setDynamicsFrameIdx(clamped);
       const res = await client.applyDynamicsFrame(clamped);
-      await refreshPosesOnly(res.shm.pose_tag);
-      viewportRef.current?.setReactionForceVectors(res.frame.bushing.reactions);
+      await refreshPosesOnly(res.shm.pose_tag, true);
+      setDynamicsFrameIdx(res.frame.frame_index);
     },
     [dynamicsResult, refreshPosesOnly]
   );
@@ -368,7 +485,7 @@ export const App: React.FC = () => {
           const restarted = lastPid !== null;
           const st = await client.getState();
           if (cancelled) return;
-          await applySnapshotAndStreams(st, true);
+          await applySnapshotAndStreams(st, true, restarted);
           lastPid = h.pid;
           client.getComputeCapabilities().then((caps) => !cancelled && setComputeCaps(caps)).catch(() => {});
           if (restarted) {
@@ -409,26 +526,98 @@ export const App: React.FC = () => {
 
   // Action wrapper
   const runAction = useCallback(
-    async (fn: () => Promise<void>) => {
-      setBusy(true);
+    async (fn: () => Promise<void>, task = "正在处理") => {
+      setPending(task);
       try {
         await fn();
       } catch (err) {
         showNotice(err instanceof Error ? err.message : String(err), true);
       } finally {
-        setBusy(false);
+        setPending(null);
       }
     },
     [showNotice]
   );
 
   const importStep = async (path: string) => {
+    setPending("正在导入 STEP 装配");
     const res = await client.importStep(path.trim());
     await applySnapshotAndStreams(res.snapshot, true);
     viewportRef.current?.setCameraPreset("fit");
     selectInstance(res.instance_id);
-    showNotice("已导入 STEP 文件");
+    openTool("snap");
+    const subset = projectSubset(res.snapshot.document);
+    if (subset) setIsolated(Object.keys(subset.instances));
+    showNotice(subset ? "已聚焦项目零件。当前总装仍含示例，复核和总装导出包含示例。" : "已导入 STEP 文件");
   };
+
+  const startMate = (request: MateRequest) => {
+    setDragMode(false);
+    setPickedTarget(null);
+    viewportRef.current?.setSelection(request.child_instance_id);
+    setSelectedInstanceId(request.child_instance_id);
+    if (isolated && (!isolated.includes(request.child_instance_id) || !isolated.includes(request.parent_instance_id))) {
+      setIsolated(null);
+    }
+    setMate(request);
+    if (compact) setShowRight(false);
+  };
+  const flipPreview = () => setMate(m => m && { ...m, flipped: !m.flipped });
+  const rotatePreview = () => setMate(m => m && { ...m, step_rotation_deg: ((m.step_rotation_deg ?? 0) + 90) % 360 });
+  const applyMate = (request: MateRequest) => runAction(async () => {
+    if (splitSources(project, request.parent_instance_id, request.child_instance_id)) {
+      throw new Error("请选择同一来源的零件进行配合");
+    }
+    const res = await client.snapMate(request);
+    await applySnapshotAndStreams(res.snapshot);
+    setSelectedInstanceId(request.child_instance_id);
+    setDragMode(false);
+    showNotice("已完成配合。可在「编辑」中投影孔系。");
+  });
+  const seekSweep = async (idx: number) => {
+    const res = await client.applySweepFrame(idx);
+    await refreshPosesOnly(res.shm.pose_tag);
+    setSweepFraction(res.frame.fraction);
+  };
+
+  const inspectPair = (pair: NarrowphasePairResult) => runAction(async () => {
+    setSweepPlaying(false);
+    setDynamicsPlaying(false);
+    setSelectedPair(null);
+    setActionsOpen(false);
+    setPickedTarget(null);
+    if (compact) setShowRight(false);
+    setSelectedInstanceId(pair.instance_a_id);
+    viewportRef.current?.setSelection(pair.instance_a_id);
+    const ids = [pair.instance_a_id, pair.instance_b_id];
+    if (isolated) setIsolated(ids);
+    if (pair.fraction != null) {
+      const idx = exactFrame(lastSweep?.frames ?? [], pair.fraction);
+      if (idx != null) await seekSweep(idx);
+      else showNotice("报告位置在两帧之间，内核未返回该子步位姿。当前画面保留原位置。");
+    }
+    setSelectedPair(pair);
+    if (!isolated) viewportRef.current?.focusInstances(ids);
+  });
+
+  useEffect(() => {
+    inspectFromViewport.current = id => {
+      if (activeTab !== "l3" || busy || !health?.ok) return false;
+      const matches = (sweptReport ?? staticReport)?.pairs.filter(p => p.is_failure &&
+        (p.instance_a_id === id || p.instance_b_id === id));
+      if (!matches?.length) return false;
+      const current = selectedPair ? matches.indexOf(selectedPair) : -1;
+      void inspectPair(matches[(current + 1) % matches.length]);
+      return true;
+    };
+  });
+
+  const exportSelection = (path: string) => runAction(async () => {
+    if (!selection) return;
+    const res = await client.exportStepAp242(path, selection.instance_id);
+    setPartPath(null);
+    showNotice("已导出选中零件 → " + res.output_path);
+  });
 
   // Global CAD Keyboard Shortcuts (Ctrl+Z Undo, Ctrl+Y Redo, F Flip latest mate, R Rotate 90°)
   useEffect(() => {
@@ -438,7 +627,12 @@ export const App: React.FC = () => {
 
       if (document.querySelector("dialog[open]")) return;
       if (ev.key === "Escape") {
+        if (mate) { setMate(null); return; }
+        if (isolated) { setIsolated(isolation?.previous ?? null); return; }
+        if (selectedPair) { setSelectedPair(null); return; }
         setFocus(false);
+        setDragMode(false);
+        setActionsOpen(false);
         if (compact) {
           setShowLeft(false);
           setShowRight(false);
@@ -446,6 +640,17 @@ export const App: React.FC = () => {
       }
       if (ev.key === "Home") viewportRef.current?.setCameraPreset("fit");
       if (busy || !health?.ok || !snapshot || ev.repeat) return;
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        const key = ev.key.toLowerCase();
+        if (mate) {
+          if (key === "f") flipPreview();
+          if (key === "r") rotatePreview();
+          if (key === "enter" && readyMate === mate) { ev.preventDefault(); applyMate(mate); }
+          return;
+        }
+        if (key === "d") fitSelection();
+        if (key === "i") toggleIsolation();
+      }
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") {
         ev.preventDefault();
         if (!snapshot.history.can_undo) return;
@@ -491,10 +696,10 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [applySnapshotAndStreams, runAction, selectedInstanceId, showNotice, snapshot, busy, health?.ok, compact]);
+  });
 
   return (
-    <div className="workbench-root">
+    <div className="workbench-root" data-mode={mode}>
       <TopToolbar
         doc={snapshot?.document ?? null}
         activeTab={activeTab}
@@ -515,7 +720,15 @@ export const App: React.FC = () => {
         sidecarStatus={sidecarStatus}
         history={snapshot?.history ?? null}
         busy={busy}
-        dragMode={dragMode}
+        selectedName={selection && doc ? instanceName(doc, selection) : undefined}
+        projectCount={Object.keys(project?.instances ?? {}).length}
+        isolated={!!isolated}
+        onExportSelection={async () => {
+          if (!client.isTauri) return setPartPath("");
+          const path = await client.pickSaveFile("导出选中零件", "part_rev" + doc?.revision + ".step", "step",
+            [{ name: "STEP AP242", extensions: ["step", "stp"] }]);
+          if (path) await exportSelection(path);
+        }}
         onLoadDemo={() =>
           runAction(async () => {
             setSweepPlaying(false);
@@ -532,6 +745,7 @@ export const App: React.FC = () => {
             await applySnapshotAndStreams(st, true);
             viewportRef.current?.setCameraPreset("fit");
             openTool("snap");
+            setDragMode(false);
             showNotice("已加载执行器驱动总成示例");
           })
         }
@@ -558,11 +772,6 @@ export const App: React.FC = () => {
             );
           })
         }
-        onToggleDragMode={() => {
-          const next = !dragMode;
-          setDragMode(next);
-          showNotice(next ? "已开启拖动，可移动未固定零件" : "已切换到选择模式");
-        }}
         onImportStep={() => {
           if (!client.isTauri) return setImportPath("");
           runAction(async () => {
@@ -574,9 +783,11 @@ export const App: React.FC = () => {
         }}
         onHotReload={() =>
           runAction(async () => {
-            const res = await client.hotReload(undefined, true);
+            const res = await client.hotReload(undefined, false);
+            if (!res.reloaded.length) return showNotice("外部 STEP 文件没有变化");
             await applySnapshotAndStreams(res.snapshot, true);
-            showNotice(`已重新加载 ${res.reloaded.length} 个外部 STEP 零件`);
+            const warnings = res.reloaded.filter(item => item.status !== "reloaded").length;
+            showNotice(`检查了 ${res.reloaded.length} 个零件定义，${warnings} 项需确认`, warnings > 0);
           })
         }
         onUndo={() =>
@@ -664,9 +875,8 @@ export const App: React.FC = () => {
               outPath = picked;
             }
             const res = await client.exportVerificationReport(outPath);
-            showNotice(
-              `已导出验真账单（${res.overall_status === "passed" ? "已通过" : res.overall_status === "failed" ? "未通过" : "检查未完成"}）→ ${res.output_path}`
-            );
+            if (res.bill) setExported({ bill: res.bill, path: res.output_path });
+            else showNotice("已导出验真账单 → " + res.output_path);
           })
         }
         onSimulateCrash={() =>
@@ -686,6 +896,17 @@ export const App: React.FC = () => {
 
       {preview && project && bundleRef.current &&
         <ProjectPreview doc={project} bundle={bundleRef.current} onClose={() => setPreview(false)}/>}
+      {exported && <BillDialog {...exported} mixed={!!project} onClose={() => setExported(null)} onOpen={openTool}/>}
+      {partPath !== null && <Modal title="导出选中零件" onClose={() => setPartPath(null)}>
+        <form onSubmit={e => { e.preventDefault(); void exportSelection(partPath.trim()); }}>
+          <label className="field">STEP 另存路径<input autoFocus value={partPath} placeholder="输入新的 .step 文件完整路径"
+            onChange={e => setPartPath(e.target.value.replace(/^"|"$/g, ""))}/></label>
+          <p className="muted">仅导出选中零件的局部几何。请使用新路径，避免覆盖原文件。</p>
+          <div className="modal-actions"><button className="btn" type="button" onClick={() => setPartPath(null)}>取消</button>
+            <button disabled={busy || !/\.ste?p$/i.test(partPath.trim())} className="btn btn-primary">导出零件</button>
+          </div>
+        </form>
+      </Modal>}
       {importPath !== null && <Modal title="导入 STEP" onClose={() => setImportPath(null)}>
         <form onSubmit={event => {
           event.preventDefault();
@@ -712,10 +933,15 @@ export const App: React.FC = () => {
           busy={busy || !health?.ok}
           onClose={() => setShowLeft(false)}
           onSelectInstance={selectInstance}
+          onFocusInstances={ids => {
+            setIsolated(null);
+            if (compact) setShowLeft(false);
+            requestAnimationFrame(() => viewportRef.current?.focusInstances(ids));
+          }}
           onSelectPort={(instId, portUuid) => {
             selectInstance(instId);
             setSelectedPortUuid(portUuid);
-            openTool("ports");
+            openTool(activeTab === "l4b" ? "l4b" : "ports");
           }}
           onVisibility={inst => runAction(async () => {
             const st = await client.toggleInstanceVisibility(inst.instance_id, !inst.visible);
@@ -735,10 +961,19 @@ export const App: React.FC = () => {
           }
         />
 
+        <div className="scene-lane">
         <section className="viewport-stage">
           <div ref={viewportHostRef} className="viewport-canvas-host" />
           <ViewportHud
             ref={guidesRef}
+            dragMode={dragMode && activeTab !== "l4a" && !sweepPlaying}
+            canDrag={mode !== "review" && activeTab !== "l4a" && !sweepPlaying && !busy && !mate && !!health?.ok}
+            onDragMode={setDragMode}
+            isolated={!!isolated}
+            onRestore={() => setIsolated(null)}
+            mode={mode}
+            witness={selectedPair?.is_failure && pairAligned ? selectedPair : null}
+            activeActions={!!mate || !!selectedPair || (actionsOpen && mode === "assembly" && !!selection?.visible)}
             onPreview={project && !busy ? () => {
               setSweepPlaying(false);
               setDynamicsPlaying(false);
@@ -776,7 +1011,18 @@ export const App: React.FC = () => {
             }}
             onCameraPreset={(preset) => viewportRef.current?.setCameraPreset(preset)}
           />
-          {toast && (
+          {doc && (mate || selectedPair || (actionsOpen && mode === "assembly")) && <ViewportActions
+            doc={doc} selected={selectedInstanceId} activeTab={activeTab} mate={mate} ready={mate === readyMate}
+            pair={selectedPair} aligned={pairAligned} busy={busy || !health?.ok} isolated={targetIsolated}
+            onFlip={flipPreview} onRotate={rotatePreview} onChangeTab={openTool}
+            onConfirm={() => mate && applyMate(mate)}
+            onFit={fitSelection} onIsolate={toggleIsolation} onCancel={() => {
+              setMate(null);
+              setActionsOpen(false);
+              if (selectedPair) setIsolated(null);
+              setSelectedPair(null);
+            }}/>}
+          {pending ? <ProgressNotice key={pending} task={pending}/> : toast && (
             <div role="status" className={`toast-banner ${toast.isError ? "error" : ""}`}>
               {toast.isError ? <AlertCircle size={17}/> : <Info size={17}/>}
               <span>{toast.text}</span>
@@ -784,15 +1030,58 @@ export const App: React.FC = () => {
             </div>
           )}
         </section>
+        {doc && lastSweep && (activeTab === "l2" || (activeTab === "l3" && sweptReport)) &&
+          <SweepTimeline doc={doc} sweep={lastSweep} fraction={sweepFraction} playing={sweepPlaying}
+            pairs={sweptReport?.pairs ?? []} selected={selectedPair} busy={busy || !health?.ok}
+            onInspect={inspectPair}
+            onPlay={() => {
+              if (!sweepPlaying) {
+                setStaticReport(null);
+                setCorridorReport(null);
+                setDragMode(false);
+                if (!selectedPair) viewportRef.current?.setVerificationOverlays({});
+              }
+              setSweepPlaying(!sweepPlaying);
+            }}
+            onSeek={idx => runAction(async () => {
+              setSweepPlaying(false);
+              setStaticReport(null);
+              setCorridorReport(null);
+              if (!selectedPair) viewportRef.current?.setVerificationOverlays({});
+              await seekSweep(idx);
+            })}/>}
+        </div>
 
         <InspectorPanel
           snapshot={snapshot}
+          onChangeTab={openTool}
+          onFocusInstances={ids => {
+            setIsolated(null);
+            if (compact) setShowRight(false);
+            requestAnimationFrame(() => viewportRef.current?.focusInstances(ids));
+          }}
+          onPreviewMate={startMate}
+          onTargets={getTargets}
+          onAddJoint={async joint => {
+            let added = false;
+            await runAction(async () => {
+              const result = await client.rpc<{ snapshot: EngineStateSnapshot }>("add_kinematic_joint",
+                { joint: { ...joint, joint_id: "jnt-" + crypto.randomUUID() } });
+              await applySnapshotAndStreams(result.snapshot);
+              added = true;
+              showNotice("已建立" + joint.label + "，可求解自由度");
+            });
+            return added;
+          }}
+          driveType={driveType}
+          selectedPair={selectedPair}
+          sweepConverged={activeTab === "l2" || sweptReport ? lastSweep?.all_converged ?? null : null}
           activeTab={activeTab}
           onClose={() => setShowRight(false)}
           selectedInstanceId={selectedInstanceId}
           selectedPortUuid={selectedPortUuid}
           pickedTarget={pickedTarget}
-          busy={busy || !health?.ok}
+          busy={busy || !health?.ok || !!mate}
           lastSolve={lastSolve}
           sweepPlaying={sweepPlaying}
           sweepFraction={sweepFraction}
@@ -804,13 +1093,7 @@ export const App: React.FC = () => {
           computeCaps={computeCaps}
           l4bInsertion={l4bInsertion}
           l4bMonteCarlo={l4bMonteCarlo}
-          onSnapMate={(params) =>
-            runAction(async () => {
-              const res = await client.snapMate(params);
-              await applySnapshotAndStreams(res.snapshot);
-              showNotice("已完成配合。可在「在位编辑」中投影孔系。");
-            })
-          }
+          onSnapMate={applyMate}
           onProjectHolesAndFasteners={(params) =>
             runAction(async () => {
               const res = await client.projectHolesAndFasteners(params);
@@ -876,7 +1159,7 @@ export const App: React.FC = () => {
               setSweepPlaying(false);
               setDynamicsPlaying(false);
               const res = await client.solveKinematics(driveTargets);
-              setLastSolve(res.solve);
+              recordSolve(res.solve);
               await refreshPosesOnly(res.shm.pose_tag);
               showNotice(
                 `运动求解${res.solve.converged ? "已收敛" : "未收敛"}，${res.solve.reduction.actual_dof} 个自由度，消除 ${res.solve.reduction.virtual_redundant_count} 个虚约束`, !res.solve.converged
@@ -893,12 +1176,17 @@ export const App: React.FC = () => {
               }
               const res = await client.sweepKinematics(driveJointId, 25);
               setLastSweep(res.sweep);
+              setLastSolve(null);
+              invalidatePoseChecks();
+              await seekSweep(0);
               showNotice(`已计算 ${res.sweep.steps} 帧，可播放全行程`);
-            })
+            }, "正在计算全行程运动")
           }
           onScrubDrive={(jointId, value, fraction) => {
             setSweepPlaying(false);
             setDynamicsPlaying(false);
+            invalidatePoseChecks();
+            setSweptReport(null);
             setSweepFraction(fraction);
             pendingScrubRef.current = { jointId, value };
             if (scrubInFlightRef.current) return;
@@ -914,6 +1202,7 @@ export const App: React.FC = () => {
                 }
               } catch {
                 pendingScrubRef.current = null;
+                showNotice("驱动位置更新失败，请重新求解。", true);
               } finally {
                 scrubInFlightRef.current = false;
               }
@@ -926,6 +1215,8 @@ export const App: React.FC = () => {
               setSweepPlaying(false);
               return;
             }
+            invalidatePoseChecks();
+            setLastSolve(null);
             if (!lastSweep) {
               runAction(async () => {
                 const res = await client.sweepKinematics(undefined, 25);
@@ -946,9 +1237,13 @@ export const App: React.FC = () => {
           }
           onVerifyL3Static={() =>
             runAction(async () => {
+              setSweepPlaying(false);
+              setSelectedPair(null);
+              setIsolated(null);
               setSweptReport(null);
               const res = await client.verifyL3Static();
               setStaticReport(res.static_report);
+              setSelectedPair(res.static_report.pairs.find(p => p.is_failure) ?? null);
               const pts = res.static_report.pairs
                 .filter((p) => p.is_failure && p.witness_point_a_mm)
                 .map((p) => p.witness_point_a_mm!);
@@ -958,84 +1253,75 @@ export const App: React.FC = () => {
                   ? `静态检查通过，${res.static_report.whitelisted_count} 对豁免`
                   : `静态检查未通过，发现 ${res.static_report.interference_count} 处干涉`, !res.static_report.passed
               );
-            })
+            }, "正在检查静态干涉")
           }
           onVerifyL3Swept={() =>
             runAction(async () => {
               setStaticReport(null);
               setSweepPlaying(false);
               setDynamicsPlaying(false);
-              const res = await client.verifyL3Swept(undefined, 17);
-              setLastSweep(res.sweep);
-              setSweptReport(res.swept_report);
-              const pts = res.swept_report.pairs
-                .filter((p) => p.is_failure && p.witness_point_a_mm)
-                .map((p) => p.witness_point_a_mm!);
-              viewportRef.current?.setVerificationOverlays({ collisionPoints: pts });
-              showNotice(
-                res.swept_report.passed
-                  ? `全行程检查通过，${res.swept_report.whitelisted_count} 对豁免`
-                  : `全行程检查未通过，发现 ${res.swept_report.interference_count} 处干涉`, !res.swept_report.passed
-              );
-            })
+              invalidatePoseChecks();
+              setSweptReport(null);
+              setIsolated(null);
+              const { sweep, swept_report: report } = await client.verifyL3Swept(undefined, 17);
+              setLastSolve(null);
+              setLastSweep(sweep);
+              setSweptReport(report);
+              const first = report.pairs.find(p => p.is_failure && exactFrame(sweep.frames, p.fraction) !== null);
+              const idx = first ? exactFrame(sweep.frames, first.fraction) : null;
+              await seekSweep(idx ?? 0);
+              if (first) setSelectedPair(first);
+              const verdict = reviewVerdict(report, sweep.all_converged);
+              showNotice(verdict === "clear" ? `全行程采样未检出干涉，${report.whitelisted_count} 对豁免`
+                : verdict === "failed" ? `发现 ${report.interference_count} 对干涉，可选中零件对查看`
+                : "部分位置未确认收敛，本次扫掠无法判定通过", verdict !== "clear");
+            }, "正在检查全行程干涉")
           }
           onVerifyL3Corridor={(instanceId, axis, distMm) =>
             runAction(async () => {
+              setSweepPlaying(false);
+              setSelectedPair(null);
               const res = await client.verifyL3Corridor(instanceId, axis, distMm);
               setCorridorReport(res.corridor_report);
-              const inst = snapshot?.document.instances[instanceId];
-              const origin: [number, number, number] = inst
-                ? [
-                    inst.transform.translation_mm[0],
-                    inst.transform.translation_mm[1],
-                    inst.transform.translation_mm[2] + 35,
-                  ]
-                : [0, 0, 35];
+              // The shared stream can still contain temporary L4 deflections.
+              const state = await client.getState();
+              const origin = state.document.instances[instanceId]?.transform.translation_mm;
               const hitPts = res.corridor_report.obstructions
                 .filter((o) => o.witness_point_mm)
                 .map((o) => o.witness_point_mm!);
               viewportRef.current?.setVerificationOverlays({
                 collisionPoints: hitPts,
-                corridor: {
+                corridor: origin ? {
                   origin,
                   axis,
                   distance: distMm,
                   insertable: res.corridor_report.insertable,
-                },
+                } : null,
               });
               showNotice(
                 res.corridor_report.insertable
                   ? `插装走廊畅通，检查距离 ${distMm} mm`
                   : `插装走廊受阻，发现 ${res.corridor_report.obstructions.length} 处阻挡`, !res.corridor_report.insertable
               );
-            })
+            }, "正在检查插装走廊")
           }
-          onJumpToCollisionFrame={(stepIndex) =>
-            runAction(async () => {
-              setSweepPlaying(false);
-              setDynamicsPlaying(false);
-              const res = await client.applySweepFrame(stepIndex);
-              setSweepFraction(res.frame.fraction);
-              await refreshPosesOnly(res.shm.pose_tag);
-              showNotice(`已定位干涉帧 #${stepIndex}（行程 ${Math.round(res.frame.fraction * 100)}%）`);
-            })
-          }
+          onInspectPair={inspectPair}
           onRunL4ADynamics={(cfg) =>
             runAction(async () => {
               setSweepPlaying(false);
               setDynamicsPlaying(false);
+              invalidatePoseChecks();
+              setL4bInsertion(null);
+              setL4bMonteCarlo(null);
               const res = await client.runL4ASimulation(cfg);
               setDynamicsResult(res.dynamics);
               setDynamicsFrameIdx(0);
-              await refreshPosesOnly(res.shm.pose_tag);
-              if (res.dynamics.frames[0]) {
-                viewportRef.current?.setReactionForceVectors(res.dynamics.frames[0].bushing.reactions);
-              }
+              if (res.dynamics.frames.length) await refreshPosesOnly(res.shm.pose_tag, true);
               const env = res.dynamics.motor_envelope;
               showNotice(
                 `电机校核${{pass:"通过",warning:"警告",fail:"未通过"}[env.status]} · 有效扭矩 ${env.rms_torque_nm.toFixed(3)} N·m · 末端偏移 ${res.dynamics.max_tip_deflection_um.toFixed(2)} µm`, env.status !== "pass"
               );
-            })
+            }, "正在计算整机动力学")
           }
           onRunL4BInsertion={(params) =>
             runAction(async () => {
@@ -1044,7 +1330,7 @@ export const App: React.FC = () => {
               showNotice(
                 `插装${res.insertion.passed ? "通过" : "未通过"} · 峰值 ${res.insertion.peak_insertion_force_n.toFixed(1)} N · ${res.insertion.elapsed_ms.toFixed(1)} ms`, !res.insertion.passed
               );
-            })
+            }, "正在计算插装力")
           }
           onRunL4BMonteCarlo={(params) =>
             runAction(async () => {
@@ -1053,7 +1339,7 @@ export const App: React.FC = () => {
               showNotice(
                 `蒙特卡洛分析 · ${res.monte_carlo.num_trials} 次抽样 · 良率 ${res.monte_carlo.yield_pct.toFixed(1)}% (${res.monte_carlo.elapsed_ms.toFixed(1)} ms)`
               );
-            })
+            }, "正在进行蒙特卡洛抽样")
           }
           onConfigureRemoteOffload={(url, enabled, authToken) =>
             runAction(async () => {
@@ -1069,8 +1355,9 @@ export const App: React.FC = () => {
         />
       </main>
 
-      {dynamicsResult && (
+      {dynamicsResult && activeTab === "l4a" && (
         <TimelineScrubber
+          driveType={driveType}
           dynamics={dynamicsResult}
           frameIndex={dynamicsFrameIdx}
           playing={dynamicsPlaying}
@@ -1091,7 +1378,7 @@ export const App: React.FC = () => {
           ? "项目 " + Object.keys(project.instances).length + " 件 · 示例 " + (Object.keys(snapshot.document.instances).length - Object.keys(project.instances).length) + " 件"
           : snapshot ? Object.keys(snapshot.document.instances).length + " 个零件" : "等待连接"}</span>
         {snapshot && <span>修订 {snapshot.document.revision}</span>}
-        <span className="mouse-help"><Mouse size={15}/>{dragMode ? "左键拖动零件" : "左键旋转"}　右键平移　滚轮缩放</span>
+        <span className="mouse-help"><Mouse size={15}/>{dragMode && activeTab !== "l4a" && !sweepPlaying ? "左键拖动零件" : "左键旋转"}　右键平移　滚轮缩放</span>
         <span className="grow" />
         <span>单位 mm</span>
         <span title={stats.rendererLabel + " · " + stats.instancedGroups + " 组实例 · " + stats.triangles + " 三角面 · " + stats.drawCalls + " 次绘制"}>

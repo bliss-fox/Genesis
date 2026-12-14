@@ -417,6 +417,7 @@ export interface DynamicsFrameSummary {
 
 export interface L4ADynamicsResult {
   backend: string;
+  drive_joint_type?: string;
   drive_joint_id: string;
   moving_body_id: string;
   total_duration_s: number;
@@ -557,6 +558,16 @@ export interface EngineStateSnapshot {
   history: HistoryInfo;
   recommendations: SnapRecommendation[];
   shm: ShmMetadata;
+}
+
+export interface VerificationBill {
+  document: { name: string; revision: number; instance_count: number };
+  summary: {
+    overall_status: "passed" | "incomplete" | "failed";
+    checks: Record<string, boolean | null>;
+    required_checks: string[];
+    stale_checks: string[];
+  };
 }
 
 export interface PickedTarget {

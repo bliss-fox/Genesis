@@ -1,6 +1,8 @@
+import { activeDrive, driveRange } from "../workflow";
 import React, { useState } from "react";
-import { AlertTriangle, ArrowUpFromLine, Pause, Play, ScanLine, SlidersHorizontal } from "lucide-react";
+import { AlertTriangle, ArrowUpFromLine, LocateFixed, Pause, Play, ScanLine, SlidersHorizontal } from "lucide-react";
 import "../simulation.css";
+import { describeDrive, groupPairs, pairMeasure, reviewVerdict } from "../review";
 import { instanceName } from "../parts";
 import type {
   AssemblyDocument,
@@ -31,7 +33,9 @@ interface L2L3VerificationTabsProps {
   onVerifyL3Static: () => void;
   onVerifyL3Swept: () => void;
   onVerifyL3Corridor: (instanceId: string, axis: [number, number, number], distanceMm: number) => void;
-  onJumpToCollisionFrame: (stepIndex: number) => void;
+  selectedPair: NarrowphasePairResult | null;
+  sweepConverged: boolean | null;
+  onInspectPair: (pair: NarrowphasePairResult) => void;
 }
 
 const axes: Record<string, [number, number, number]> = {
@@ -50,6 +54,10 @@ const pairLabels: Record<NarrowphasePairResult["status"], string> = {
   whitelisted_thread: "螺纹豁免",
   whitelisted_press_fit: "压配豁免",
 };
+
+function percent(fraction: number) {
+  return `${(fraction * 100).toFixed(2)}%`;
+}
 
 const solveLabels: Record<string, string> = {
   solved: "已收敛",
@@ -77,27 +85,29 @@ export const L2L3VerificationTabs: React.FC<L2L3VerificationTabsProps> = ({
   onVerifyL3Static,
   onVerifyL3Swept,
   onVerifyL3Corridor,
-  onJumpToCollisionFrame,
+  selectedPair,
+  sweepConverged,
+  onInspectPair,
 }) => {
   const [corridorAxisKey, setCorridorAxisKey] = useState("+Z");
   const [corridorDistMm, setCorridorDistMm] = useState(80);
-
+  const report = sweptReport ?? staticReport;
+  const reviewSection = React.useRef<HTMLElement>(null);
+  React.useEffect(() => {
+    if (report) reviewSection.current?.scrollIntoView({ block: "start" });
+  }, [report]);
 
   if (!tab) return null;
   const joints = Object.values(doc.kinematic_joints);
-  const drive =
-    joints.find((j) => j.is_driven && j.enabled) ??
-    joints.find((j) => j.enabled && (j.joint_type === "prismatic" || j.joint_type === "revolute"));
+  const drive = activeDrive(joints);
   const obstacle = doc.instances["inst-obstacle"];
   const couplings = Object.values(doc.couplings);
   const reduction = lastSolve?.reduction;
 
   if (tab === "l2") {
     // Match the engine's sweep defaults for joints without explicit limits.
-    const rotating = drive?.joint_type === "revolute";
-    const lo = drive?.limit_min ?? 0;
-    const hi = drive?.limit_max ?? (rotating ? 360 : 100);
-    const unit = rotating ? "°" : "mm";
+    const { lo, hi } = driveRange(drive);
+    const { name, unit, coordinate } = describeDrive(drive?.joint_type);
     const driveValue = lo + (hi - lo) * sweepFraction;
 
     return (
@@ -144,13 +154,14 @@ export const L2L3VerificationTabs: React.FC<L2L3VerificationTabsProps> = ({
         {drive ? (
           <section className="card">
             <div className="card-title">
-              <span>驱动行程</span>
-              <span className="chip chip-accent">{Math.round(sweepFraction * 100)}%</span>
+              <span>{name}</span>
+              <span className="chip chip-accent">{percent(sweepFraction)}</span>
             </div>
             <div className="muted">{drive.label || drive.joint_id}</div>
             <input
               type="range"
-              aria-label="驱动行程"
+              aria-label={coordinate}
+              aria-valuetext={`${driveValue.toFixed(2)} ${unit}`}
               min={lo}
               max={hi}
               step={(hi - lo) / 100}
@@ -162,13 +173,15 @@ export const L2L3VerificationTabs: React.FC<L2L3VerificationTabsProps> = ({
               }}
             />
             <div className="sim-row">
-              <span><strong>{driveValue.toFixed(1)} {unit}</strong> <span className="muted">({lo} – {hi})</span></span>
+              <span>指令 <strong>{driveValue.toFixed(2)} {unit}</strong> <span className="muted">({lo} – {hi})</span></span>
               <button className="btn btn-xs" disabled={busy && !sweepPlaying} onClick={onToggleSweepPlay}>
                 {sweepPlaying ? <Pause size={13} /> : <Play size={13} />}
                 {sweepPlaying ? "暂停" : "播放行程"}
               </button>
             </div>
 
+            {sweepConverged === false && <p className="sim-warning">部分采样帧未收敛，请检查限位和约束冲突。</p>}
+            {sweepConverged && <p className="sim-note">本轮扫掠的运动学求解已全部收敛。</p>}
             {lastSolve && Object.keys(lastSolve.joint_coordinates).length > 0 && (
               <details className="sim-details">
                 <summary>上次求解的运动副坐标</summary>
@@ -189,7 +202,7 @@ export const L2L3VerificationTabs: React.FC<L2L3VerificationTabsProps> = ({
         ) : (
           <section className="card">
             <div className="card-title">驱动行程</div>
-            <p className="muted">未找到可用的驱动副。可打开双导轨龙门示例，拖动滑块或播放全行程。</p>
+            <p className="muted">请在上方「建立运动副」中添加平移副或旋转副，并勾选「设为驱动副」。</p>
           </section>
         )}
 
@@ -217,67 +230,127 @@ export const L2L3VerificationTabs: React.FC<L2L3VerificationTabsProps> = ({
     );
   }
 
-  const report = sweptReport ?? staticReport;
+  const verdict = reviewVerdict(report, sweepConverged);
+  const { failures, exempt, other } = groupPairs(report?.pairs ?? []);
+  const current = selectedPair && report?.pairs.includes(selectedPair) ? selectedPair : null;
+  const measure = current && pairMeasure(current);
   const reportAxis = corridorReport && Object.keys(axes).find((name) =>
     axes[name].every((v, i) => v === corridorReport.axis_world[i])
   );
   const partName = (id: string) => doc.instances[id] ? instanceName(doc, doc.instances[id]) : id;
 
+  function pairList(pairs: NarrowphasePairResult[]) {
+    return (
+      <div className="sim-pair-list">
+        {pairs.map((pair, index) => {
+          const { label, value, unit } = pairMeasure(pair);
+          return (
+            <button
+              key={`${pair.instance_a_id}/${pair.instance_b_id}`}
+              className="sim-pair"
+              aria-pressed={current === pair}
+              title={`${pair.instance_a_id} × ${pair.instance_b_id}`}
+              disabled={busy}
+              onClick={() => onInspectPair(pair)}
+            >
+              <span className="sim-row">
+                <strong>{partName(pair.instance_a_id)} × {partName(pair.instance_b_id)}</strong>
+                <span className="mono">{String(index + 1).padStart(2, "0")}</span>
+              </span>
+              <span>
+                {!pair.is_failure && `${pairLabels[pair.status]} · `}
+                {pair.fraction !== null && `行程 ${percent(pair.fraction)} · `}
+                {label} {value} {unit}
+              </span>
+              {!pair.is_failure && pair.whitelist_reason && <span>{pair.whitelist_reason}</span>}
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  const reviewActions = (
+    <div className="field-grid">
+      <button className={report ? "btn" : "btn btn-primary"} disabled={busy} onClick={onVerifyL3Static}>
+        静态干涉
+      </button>
+      <button className="btn" disabled={busy || !drive} onClick={onVerifyL3Swept}>全行程干涉</button>
+    </div>
+  );
+
   return (
     <>
-      <section className="card">
-        <div className="card-title">
-          <span className="sim-title"><ScanLine size={15} />干涉检查</span>
-          {!report && <span className="chip">未检查</span>}
-        </div>
-        <div className="field-grid">
-          <button className="btn btn-primary" disabled={busy} onClick={onVerifyL3Static}>静态干涉</button>
-          <button className="btn" disabled={busy || !drive} onClick={onVerifyL3Swept}>全行程干涉</button>
-        </div>
-        {!drive && <p className="muted">全行程检查需要可用的驱动副。</p>}
-
-        {report && (
+      <section className="card sim-review" ref={reviewSection}>
+        {report ? (
           <>
-            <div className="sim-row">
-              <strong>{sweptReport ? `全行程 · ${sweptReport.frames_checked} 帧` : "静态检查"}</strong>
-              <span className={`chip ${report.passed ? "chip-ok" : "chip-err"}`}>
-                {report.passed ? "通过" : `未通过 · ${report.interference_count} 处干涉`}
-              </span>
+            <div className="sim-review-header" role="status">
+              <div className="muted">
+                {sweptReport ? `全行程 · ${sweptReport.frames_checked} 帧离散采样` : "静态检查"}
+              </div>
+              <h2>
+                {verdict === "failed"
+                  ? report.interference_count > 0 ? <>发现 <em>{report.interference_count}</em> 对干涉</> : "检查未通过"
+                  : verdict === "clear" ? "未检出干涉" : "结果待确认"}
+              </h2>
+              {sweptReport && (!sweepConverged || !sweptReport.frames_checked) && (
+                <p className="sim-warning">
+                  {!sweptReport.frames_checked ? "无有效采样帧" : sweepConverged === false ? "部分帧未收敛" : "缺少本轮收敛信息"}，请检查运动约束并重新扫掠。
+                </p>
+              )}
+              {failures.length > 0 && <p className="muted">选择零件对，在视图中查看相对位置。</p>}
             </div>
-            <p className="muted">
-              {report.broadphase_candidate_count} 对候选 · {report.whitelisted_count} 对豁免 · {report.elapsed_ms.toFixed(1)} ms
-            </p>
-            {report.pairs.map((pair, index) => {
-              const frame = pair.frame_index;
-              const content = (
-                <>
-                  <span className="sim-row">
-                    <span>{partName(pair.instance_a_id)} ↔ {partName(pair.instance_b_id)}</span>
-                    <span className={`chip ${pair.is_failure ? "chip-err" : pair.status.startsWith("whitelisted") ? "chip-accent" : ""}`}>
-                      {pairLabels[pair.status] ?? pair.status}
-                    </span>
-                  </span>
-                  <span className="muted">
-                    {pair.interference_volume_mm3 > 0
-                      ? `体积 ${pair.interference_volume_mm3.toFixed(2)} mm³`
-                      : `间距 ${pair.min_distance_mm.toFixed(3)} mm`}
-                    {pair.fraction !== null && ` · 行程 ${Math.round(pair.fraction * 100)}%`}
-                    {frame !== null && <span className="sim-link"> 定位帧 ↗</span>}
-                  </span>
-                  {pair.whitelist_reason && <span className="muted">{pair.whitelist_reason}</span>}
-                </>
-              );
-              const title = `${pair.instance_a_id} ↔ ${pair.instance_b_id}`;
-              return frame === null ? (
-                <div key={index} className="sim-pair" title={title}>{content}</div>
-              ) : (
-                <button key={index} className="sim-pair" title={title} disabled={busy} onClick={() => onJumpToCollisionFrame(frame)}>
-                  {content}
+            {failures.length > 0 && pairList(failures)}
+            {current && measure && (
+              <div className="sim-selection">
+                <div className="sim-row">
+                  <span>所选零件对 · {measure.label}</span>
+                  <strong className="mono">{current.fraction !== null ? percent(current.fraction) : "静态"}</strong>
+                </div>
+                <div className="sim-measure">
+                  <strong>{measure.value}</strong> {measure.unit}
+                </div>
+                <p>{partName(current.instance_a_id)} × {partName(current.instance_b_id)} · {pairLabels[current.status]}</p>
+                {current.fraction !== null && current.fraction !== sweepFraction && (
+                  <p className="sim-warning">当前行程 {percent(sweepFraction)}，与报告记录的位置不同。</p>
+                )}
+                <button className="btn sim-locate" disabled={busy} onClick={() => onInspectPair(current)}>
+                  <LocateFixed size={15} />定位所选零件对
                 </button>
-              );
-            })}
+              </div>
+            )}
+            {exempt.length > 0 && (
+              <details className="sim-details">
+                <summary>配合豁免 · {exempt.length} 对</summary>
+                {pairList(exempt)}
+              </details>
+            )}
+            {other.length > 0 && (
+              <details className="sim-details">
+                <summary>接触与间距 · {other.length} 对</summary>
+                {pairList(other)}
+              </details>
+            )}
+            <p className="muted">
+              候选记录 {report.broadphase_candidate_count} 条 · 豁免 {report.whitelisted_count} 对 · {report.elapsed_ms.toFixed(1)} ms
+            </p>
+            {sweptReport && (
+              <p className="sim-note">
+                每对零件仅显示最严重的采样记录。采样点之间仍可能存在干涉。
+              </p>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="card-title">
+              <span className="sim-title"><ScanLine size={15} />干涉检查</span>
+              <span className="chip">未检查</span>
+            </div>
+            <p className="muted">检查当前姿态，或沿驱动行程采样。检出的零件对可在视图中定位。</p>
           </>
         )}
+        {reviewActions}
+        {!drive && <p className="muted">全行程检查需要先在「机构运动」中建立平移副或旋转副。</p>}
       </section>
 
       <section className="card">
@@ -316,7 +389,7 @@ export const L2L3VerificationTabs: React.FC<L2L3VerificationTabsProps> = ({
             <div className="sim-row">
               <span>上次检查</span>
               <span className={`chip ${corridorReport.insertable ? "chip-ok" : "chip-err"}`}>
-                {corridorReport.insertable ? "可插装" : `受阻 · ${corridorReport.obstructions.length} 处`}
+                {corridorReport.insertable ? "未检出阻挡" : `受阻 · ${corridorReport.obstructions.length} 处`}
               </span>
             </div>
             <p className="muted">

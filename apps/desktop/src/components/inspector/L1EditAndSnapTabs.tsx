@@ -1,7 +1,9 @@
 import React, { useId, useMemo, useState } from "react";
-import { Eye, EyeOff, Hammer, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, Eye, EyeOff, Focus, Hammer, Plus, Trash2 } from "lucide-react";
 import { instanceName } from "../parts";
 import { portLabel } from "../portLabel";
+import { projectionPairs } from "../assembly";
+import type { MateRequest } from "../workflow";
 import { SnapPanel } from "./SnapPanel";
 import type {
   EngineStateSnapshot,
@@ -19,14 +21,9 @@ interface L1EditAndSnapTabsProps {
   selectedPort: PortDatum | null;
   pickedTarget: PickedTarget | null;
   busy: boolean;
-  onSnapMate: (params: {
-    parent_instance_id: string;
-    parent_port_uuid: string;
-    child_instance_id: string;
-    child_port_uuid: string;
-    flipped?: boolean;
-    step_rotation_deg?: number;
-  }) => void;
+  onFocusInstances?: (ids: string[]) => void;
+  onPreviewMate?: (params: MateRequest) => void;
+  onSnapMate: (params: MateRequest) => void;
   onProjectHolesAndFasteners: (params: {
     source_instance_id: string;
     source_port_uuid: string;
@@ -58,12 +55,10 @@ const statusLabels = {
 
 function EditSection({ title, open, children }: { title: string; open?: boolean; children: React.ReactNode }) {
   return (
-    <section className="card">
+    <section className="card asm-edit">
       <details open={open}>
-        <summary style={{ cursor: "pointer" }}>
-          <span className="card-title" style={{ display: "inline-flex" }}>{title}</span>
-        </summary>
-        <div style={{ display: "grid", gap: 12, marginTop: 12 }}>{children}</div>
+        <summary className="card-title">{title}<ChevronDown size={16} /></summary>
+        <div className="asm-edit-fields">{children}</div>
       </details>
     </section>
   );
@@ -114,11 +109,11 @@ const dimensionLabels: Record<string, string> = {
 
 function Dimensions({ data }: { data: Record<string, unknown> }) {
   return (
-    <dl style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", gap: 8 }}>
+    <dl className="asm-dimensions">
       {Object.entries(data).map(([name, value]) => (
         <React.Fragment key={name}>
           <dt className="muted">{dimensionLabels[name] ?? name}</dt>
-          <dd className="mono" style={{ textAlign: "right", overflowWrap: "anywhere" }}>
+          <dd className="mono">
             {typeof value === "object" ? JSON.stringify(value) : String(value)}
           </dd>
         </React.Fragment>
@@ -136,6 +131,8 @@ export const L1EditAndSnapTabs: React.FC<L1EditAndSnapTabsProps> = ({
   pickedTarget,
   busy,
   onSnapMate,
+  onFocusInstances,
+  onPreviewMate,
   onProjectHolesAndFasteners,
   onAddModifier,
   onCreateStockBridge,
@@ -167,40 +164,16 @@ export const L1EditAndSnapTabs: React.FC<L1EditAndSnapTabsProps> = ({
 
   const [kScale, setKScale] = useState(1.0);
 
-  const projectableMate = useMemo(() => {
-    for (const mate of Object.values(doc.mates)) {
-      const pInst = doc.instances[mate.parent_instance_id];
-      const cInst = doc.instances[mate.child_instance_id];
-      if (!pInst || !cInst) continue;
-      const pPort = doc.definitions[pInst.definition_id]?.ports.find((p) => p.port_uuid === mate.parent_port_uuid);
-      const cPort = doc.definitions[cInst.definition_id]?.ports.find((p) => p.port_uuid === mate.child_port_uuid);
-      if (cPort?.pattern && pPort?.kind === "plane") {
-        return {
-          sourceInstanceId: cInst.instance_id,
-          sourceName: instanceName(doc, cInst),
-          sourcePort: cPort,
-          targetInstanceId: pInst.instance_id,
-          targetName: instanceName(doc, pInst),
-          targetPort: pPort,
-        };
-      }
-      if (pPort?.pattern && cPort?.kind === "plane") {
-        return {
-          sourceInstanceId: pInst.instance_id,
-          sourceName: instanceName(doc, pInst),
-          sourcePort: pPort,
-          targetInstanceId: cInst.instance_id,
-          targetName: instanceName(doc, cInst),
-          targetPort: cPort,
-        };
-      }
-    }
-    return null;
-  }, [doc]);
+  const selectedId = selectedInst?.instance_id ?? null;
+  const projections = useMemo(() => tab === "edit" ? projectionPairs(doc, selectedId) : [], [doc, selectedId, tab]);
+  const [choice, setChoice] = useState<{ selectedId: string | null; mateId: string } | null>(null);
+  const projectableMate = projections.find(p => choice?.selectedId === selectedId && p.id === choice.mateId) ??
+    projections.find(p => p.source.instance_id === selectedId || p.target.instance_id === selectedId);
 
   if (!tab) return null;
   if (tab === "snap") {
-    return <SnapPanel snapshot={snapshot} selectedInst={selectedInst} busy={busy} onSnapMate={onSnapMate} />;
+    return <SnapPanel key={doc.document_id} snapshot={snapshot} selectedInst={selectedInst} busy={busy} onSnapMate={onSnapMate}
+      onFocusInstances={onFocusInstances} onPreviewMate={onPreviewMate} />;
   }
 
   const target = pickedTarget && pickedTarget.definitionId === selectedDef?.definition_id &&
@@ -215,11 +188,28 @@ export const L1EditAndSnapTabs: React.FC<L1EditAndSnapTabsProps> = ({
     return (
       <React.Fragment key={target ? `${target.instanceId}-${target.kind}-${target.brepId}` : "tools"}>
         <EditSection title={operations.HolePatternOp} open={!!projectableMate && !target}>
+          {projections.length > 0 && (
+            <div className="field">
+              <label htmlFor="projection-pair">孔组来源 → 目标零件</label>
+              <select id="projection-pair" value={projectableMate?.id ?? ""}
+                onChange={event => setChoice({ selectedId, mateId: event.target.value })}>
+                {!projectableMate && <option value="">选择已配合的零件</option>}
+                {projections.map(pair => (
+                  <option key={pair.id} value={pair.id}>
+                    {instanceName(doc, pair.source)}{pair.sourcePort.anchor_face_id != null && ` #${pair.sourcePort.anchor_face_id}`}
+                    {" → "}{instanceName(doc, pair.target)}{pair.targetPort.anchor_face_id != null && ` #${pair.targetPort.anchor_face_id}`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           {projectableMate ? (
             <>
-              <p className="muted">
-                从 <b>{projectableMate.sourceName}</b> 投影到 <b>{projectableMate.targetName}</b>
-              </p>
+              {onFocusInstances && <button className="asm-focus-link"
+                disabled={!projectableMate.source.visible || !projectableMate.target.visible}
+                onClick={() => onFocusInstances([projectableMate.source.instance_id, projectableMate.target.instance_id])}>
+                <Focus size={15} />定位两件
+              </button>}
               <div className="field">
                 <label htmlFor="hole-kind">孔型</label>
                 <select id="hole-kind" value={holeKind} onChange={(e) => setHoleKind(e.target.value)}>
@@ -241,9 +231,9 @@ export const L1EditAndSnapTabs: React.FC<L1EditAndSnapTabsProps> = ({
               </div>
               <button className="btn btn-primary" disabled={busy} onClick={() =>
                 onProjectHolesAndFasteners({
-                  source_instance_id: projectableMate.sourceInstanceId,
+                  source_instance_id: projectableMate.source.instance_id,
                   source_port_uuid: projectableMate.sourcePort.port_uuid,
-                  target_instance_id: projectableMate.targetInstanceId,
+                  target_instance_id: projectableMate.target.instance_id,
                   target_port_uuid: projectableMate.targetPort.port_uuid,
                   hole_kind: holeKind,
                   auto_fasteners: autoFasteners,
@@ -252,7 +242,7 @@ export const L1EditAndSnapTabs: React.FC<L1EditAndSnapTabsProps> = ({
                 <Hammer size={15} /> {autoFasteners ? "投影孔组并配齐紧固件" : "投影孔组"}
               </button>
             </>
-          ) : (
+          ) : !projections.length && (
             <p className="muted">先在「配合」中将带孔法兰与底板对齐，再将孔组投影到底板上。</p>
           )}
         </EditSection>
@@ -381,10 +371,10 @@ export const L1EditAndSnapTabs: React.FC<L1EditAndSnapTabsProps> = ({
             <span className="chip">{selectedDef.modifiers.length} 项修改</span>
           </div>
           {!selectedDef.modifiers.length && (
-            <p className="muted">该零件尚未修改。在「在位编辑」中添加操作后，可在这里停用或移除。</p>
+            <p className="muted">该零件尚未修改。在「编辑」中添加操作后，可在这里停用或移除。</p>
           )}
           {selectedDef.modifiers.map((op, index) => (
-            <div key={op.op_id} style={{ display: "grid", gap: 8, overflowWrap: "anywhere" }}>
+            <div key={op.op_id} className="asm-operation">
               <div className="card-title">
                 <span title={op.op_type}>{index + 1} · {operations[op.op_type] ?? op.op_type}</span>
                 <span className={`chip ${!op.enabled ? "" : op.status === "applied" ? "chip-ok" : op.status === "failed" ? "chip-err" : "chip-warn"}`}>
@@ -417,7 +407,7 @@ export const L1EditAndSnapTabs: React.FC<L1EditAndSnapTabsProps> = ({
             <p className="muted">应用修改或重新加载 STEP 后，可查看接口基准面的变化。</p>
           )}
           {selectedDef.inheritance_log.slice(-12).reverse().map((entry, idx) => (
-            <div key={idx} style={{ display: "grid", gap: 5, overflowWrap: "anywhere" }}>
+            <div key={idx} className="asm-inheritance">
               <div className="card-title">
                 <span>面 #{entry.previous_face_id ?? "—"} → {entry.new_face_id != null ? `#${entry.new_face_id}` : "无关联面"}</span>
                 <span className={`chip ${entry.status === "broken" ? "chip-err" : ""}`}>{entry.strategy}</span>

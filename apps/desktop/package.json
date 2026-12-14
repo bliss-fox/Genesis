@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 1420",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/ipc/binaryProtocol.test.ts src/components/parts.test.ts src/viewport/framing.test.ts"
+    "test": "node --test \"src/**/*.test.ts\""
   },
   "dependencies": {
     "lucide-react": "^0.475.0",

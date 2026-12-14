@@ -420,6 +420,7 @@ export class EngineClient {
 
   exportVerificationReport(outputPath?: string): Promise<{
     output_path: string;
+    bill?: import("../types/engine").VerificationBill;
     format: string;
     overall_status: "passed" | "incomplete" | "failed";
     overall_passed: boolean;

@@ -1,5 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, X, type LucideIcon } from "lucide-react";
+import { ChevronDown, LoaderCircle, X, type LucideIcon } from "lucide-react";
+
+export function ProgressNotice({ task }: { task: string }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = performance.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  if (!seconds) return null;
+  return <div className="toast-banner progress-notice" role="status">
+    <LoaderCircle size={16} className="spin" />{task}<span className="mono" aria-hidden="true">{seconds} s</span>
+  </div>;
+}
 
 type ButtonProps = {
   label: string;

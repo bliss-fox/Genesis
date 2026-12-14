@@ -10,6 +10,7 @@ import type {
   PortDatum,
 } from "../../types/engine";
 import { InsertionForceChart, MonteCarloScatterChart } from "../InsertionForceChart";
+import { describeDrive, trialIssue } from "../review";
 import { MotorTorqueChart } from "../MotorTorqueChart";
 
 interface L4PhysicsTabsProps {
@@ -18,6 +19,7 @@ interface L4PhysicsTabsProps {
   selectedPort: PortDatum | null;
   busy: boolean;
   dynamicsResult: L4ADynamicsResult | null;
+  driveType?: string;
   dynamicsFrameIdx: number;
   computeCaps: ComputeCapabilities | null;
   l4bInsertion: L4BInsertionResult | null;
@@ -67,12 +69,23 @@ function NumberField({ label, value, onChange, ...limits }: NumberFieldProps) {
   );
 }
 
+function useRevealResult(result: L4ADynamicsResult | L4BInsertionResult | L4BMonteCarloResult | null) {
+  const section = React.useRef<HTMLElement>(null);
+  const previous = React.useRef(result);
+  React.useEffect(() => {
+    if (result && previous.current !== result) section.current?.scrollIntoView({ block: "start" });
+    previous.current = result;
+  }, [result]);
+  return section;
+}
+
 export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
   tab,
   selectedDef,
   selectedPort,
   busy,
   dynamicsResult,
+  driveType,
   dynamicsFrameIdx,
   computeCaps,
   l4bInsertion,
@@ -102,18 +115,24 @@ export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
   const [mcTrials, setMcTrials] = useState(512);
   const [lanUrl, setLanUrl] = useState<string | null>(null);
   const [lanToken, setLanToken] = useState("");
+  const dynamicsSection = useRevealResult(dynamicsResult);
+  const trialSection = useRevealResult(l4bInsertion);
+  const samplingSection = useRevealResult(l4bMonteCarlo);
 
   if (!tab) return null;
   if (tab === "l4a") {
+    const type = dynamicsResult?.drive_joint_type ?? driveType;
+    const drive = describeDrive(type);
     const env = dynamicsResult?.motor_envelope;
     const frame = dynamicsResult?.frames[dynamicsFrameIdx];
+    const invalidLoad = dynMoveTime < 0.05 || dynPayloadKg < 0;
 
     return (
       <>
         <section className="card">
           <div className="card-title">
             <span className="sim-title"><Zap size={15} />驱动与负载</span>
-            <span className="chip">平移驱动</span>
+            <span className="chip">{drive.name}</span>
           </div>
           <div className="field">
             <label htmlFor="servo-preset">伺服电机 · 额定 / 峰值扭矩</label>
@@ -132,7 +151,7 @@ export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
                 <option value="triangular">三角形</option>
               </select>
             </div>
-            <NumberField label="单程时间 (s)" step={0.01} min={0.08} value={dynMoveTime} onChange={setDynMoveTime} />
+            <NumberField label="单程时间 (s)" step={0.01} min={0.05} value={dynMoveTime} onChange={setDynMoveTime} />
             <NumberField label="负载质量 (kg)" step={0.5} min={0} value={dynPayloadKg} onChange={setDynPayloadKg} />
             <NumberField label="工艺阻力 (N)" step={5} value={dynProcessN} onChange={setDynProcessN} />
             <NumberField label="悬臂偏移 Y (mm)" step={10} value={dynPayloadY} onChange={setDynPayloadY} />
@@ -141,9 +160,10 @@ export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
               <input id="load-z" type="number" value={90} readOnly />
             </div>
           </div>
+          {invalidLoad && <p className="sim-warning">单程时间至少 0.05 s，负载质量不能为负数。</p>}
           <button
             className="btn btn-primary"
-            disabled={busy}
+            disabled={busy || invalidLoad}
             onClick={() =>
               onRunL4ADynamics({
                 motor_preset_id: motorPreset,
@@ -158,23 +178,25 @@ export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
           >
             运行动力学仿真
           </button>
-          {!env && <p className="muted">需要启用平移驱动副。可用双导轨龙门示例查看电机校核与支承反力。</p>}
+          {!type && <p className="sim-note">请在运动面板启用平移副或旋转副作为驱动。</p>}
+          {env && <p className="muted">以下为上次仿真结果，修改参数后请重新运行。</p>}
         </section>
 
         {dynamicsResult && env && (
-          <section className="card">
+          <section className="card" ref={dynamicsSection}>
             <div className="card-title">
               <span>电机扭矩包络</span>
               <span className={`chip ${env.status === "pass" ? "chip-ok" : env.status === "warning" ? "chip-warn" : "chip-err"}`}>
                 {{ pass: "通过", warning: "警告", fail: "未通过" }[env.status]} · RMS {env.rms_utilization_pct.toFixed(0)}%
               </span>
             </div>
+            <div className="muted">{env.motor.rated_power_w} W · {drive.name} · {dynamicsResult.total_duration_s.toFixed(2)} s</div>
             <MotorTorqueChart envelope={env} activeFrameIndex={dynamicsFrameIdx} />
             <dl className="sim-metrics">
               <dt>有效 / 峰值扭矩</dt><dd>{env.rms_torque_nm.toFixed(3)} / {env.peak_torque_nm.toFixed(3)} N·m</dd>
               <dt>最高转速</dt><dd>{env.peak_speed_rpm.toFixed(0)} rpm</dd>
               <dt>峰值功率</dt><dd>{env.peak_power_w.toFixed(1)} W</dd>
-              <dt>平移总质量</dt><dd>{dynamicsResult.total_translating_mass_kg.toFixed(2)} kg</dd>
+              <dt>运动总质量</dt><dd>{dynamicsResult.total_translating_mass_kg.toFixed(2)} kg</dd>
               <dt>折算到电机的惯量</dt><dd>{(dynamicsResult.equivalent_motor_inertia_kg_m2 * 1e4).toFixed(2)} kg·cm²</dd>
             </dl>
             {env.diagnostics.length > 0 && (
@@ -191,6 +213,10 @@ export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
               <span>支承反力</span>
               <span className="chip chip-accent">{frame.time_s.toFixed(3)} s</span>
             </div>
+            <div className="sim-row">
+              <span className="muted">{drive.coordinate}</span>
+              <strong className="mono">{frame.stroke_mm.toFixed(2)} {drive.unit}</strong>
+            </div>
             <div className="muted">Z 向反力 / 法向载荷</div>
             <dl className="sim-metrics">
               {frame.bushing.reactions.map((r) => (
@@ -205,7 +231,7 @@ export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
               <strong>{dynamicsResult.max_tip_deflection_um.toFixed(2)} µm</strong>
             </div>
             <details className="sim-details">
-              <summary>传给插装仿真的末端偏差</summary>
+              <summary>可用于插装试算的末端偏差</summary>
               <div className="muted mono">
                 Δx = [{dynamicsResult.l4b_handoff_deflection_mm.map((v) => (v * 1000).toFixed(2)).join(", ")}] µm<br />
                 Δθ = [{dynamicsResult.l4b_handoff_tilt_mrad.map((v) => v.toFixed(3)).join(", ")}] mrad
@@ -234,6 +260,8 @@ export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
       prefer_gpu: preferGpu,
     },
   };
+  const fitIssue = trialIssue(request.config);
+  const invalidCount = !Number.isInteger(mcTrials) || mcTrials < 16 || mcTrials > 4096;
   const enabled = computeCaps?.remote_offload_enabled;
   const endpoint = lanUrl ?? computeCaps?.remote_compute_url ?? "";
   const remoteStatus = computeCaps?.remote_status;
@@ -242,21 +270,25 @@ export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
     <>
       <section className="card">
         <div className="card-title">
-          <span className="sim-title"><Cpu size={15} />轴孔插装参数</span>
+          <span className="sim-title"><Cpu size={15} />轴孔插装试算</span>
           <span className="chip">{enabled ? "远程计算" : computeCaps?.local_device ?? "设备待确认"}</span>
         </div>
-        <p className="muted">{selectedPort?.name ?? "未选择接口"} · 以下为仿真输入值</p>
+        <p className="sim-note">
+          {selectedPort ? `所选接口为${selectedPort.name}。` : "未选择接口。"}
+          孔径、轴径与倒角使用下方输入值，默认值为示例，请按设计尺寸核对。
+        </p>
         <div className="field-grid">
-          <NumberField label="孔径 (mm)" step={0.005} value={holeDiamMm} onChange={setHoleDiamMm} />
-          <NumberField label="轴径 (mm)" step={0.005} value={pegDiamMm} onChange={setPegDiamMm} />
+          <NumberField label="孔径 (mm)" step={0.001} min={0.001} value={holeDiamMm} onChange={setHoleDiamMm} />
+          <NumberField label="轴径 (mm)" step={0.001} min={0.001} value={pegDiamMm} onChange={setPegDiamMm} />
           <NumberField label="孔口倒角 (mm)" step={0.1} min={0} value={holeChamferMm} onChange={setHoleChamferMm} />
           <NumberField label="轴端倒角 (mm)" step={0.1} min={0} value={pegChamferMm} onChange={setPegChamferMm} />
           <NumberField label="偏移 X (mm)" step={0.05} value={initOffX} onChange={setInitOffX} />
           <NumberField label="偏移 Y (mm)" step={0.05} value={initOffY} onChange={setInitOffY} />
           <NumberField label="倾角 X (mrad)" step={0.5} value={initTiltX} onChange={setInitTiltX} />
-          <NumberField label="摩擦系数 μ" step={0.02} value={contactMu} onChange={setContactMu} />
+          <NumberField label="摩擦系数 μ" step={0.01} min={0.01} value={contactMu} onChange={setContactMu} />
         </div>
         <p className="muted">Y 向倾角按 X 向的 50% 计算。</p>
+        {fitIssue && <p className="sim-warning">{fitIssue}</p>}
         <div className="sim-checks">
           <label>
             <input type="checkbox" checked={injectL4A} onChange={(e) => setInjectL4A(e.target.checked)} />
@@ -268,14 +300,15 @@ export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
           </label>
         </div>
         {injectL4A && !dynamicsResult && <p className="muted">如需引入偏差，请先运行动力学仿真。</p>}
-        <button className="btn btn-primary" disabled={busy} onClick={() => onRunL4BInsertion(request)}>
-          运行插装仿真
+        {injectL4A && dynamicsResult && !selectedPort && <p className="muted">未指定接口时，偏差按世界坐标 X、Y 方向引入。</p>}
+        <button className="btn btn-primary" disabled={busy || !!fitIssue} onClick={() => onRunL4BInsertion(request)}>
+          运行插装试算
         </button>
         <div className="field-grid" style={{ alignItems: "end" }}>
-          <NumberField label="抽样次数" step={64} min={64} max={4096} value={mcTrials} onChange={setMcTrials} />
+          <NumberField label="抽样次数" step={1} min={16} max={4096} value={mcTrials} onChange={setMcTrials} />
           <button
             className="btn"
-            disabled={busy}
+            disabled={busy || !!fitIssue || invalidCount}
             onClick={() =>
               onRunL4BMonteCarlo({
                 ...request,
@@ -288,16 +321,21 @@ export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
             蒙特卡洛分析
           </button>
         </div>
+        {invalidCount && <p className="sim-warning">抽样次数应为 16 至 4096 的整数。</p>}
+        <p className="muted">抽样标准差为偏移 0.22 mm、倾角 1.4 mrad。</p>
       </section>
 
       {l4bInsertion && (
-        <section className="card">
+        <section className="card" ref={trialSection}>
           <div className="card-title">
-            插装结果
+            上次插装试算
             <span className={`chip ${l4bInsertion.passed ? "chip-ok" : "chip-err"}`}>
               {outcomes[l4bInsertion.outcome] ?? l4bInsertion.outcome}
             </span>
           </div>
+          <span className="muted">
+            孔径 {l4bInsertion.config.hole_diameter_mm} mm · 轴径 {l4bInsertion.config.peg_diameter_mm} mm
+          </span>
           <InsertionForceChart result={l4bInsertion} />
           <dl className="sim-metrics">
             <dt>峰值插入力</dt><dd>{l4bInsertion.peak_insertion_force_n.toFixed(1)} N</dd>
@@ -317,9 +355,9 @@ export const L4PhysicsTabs: React.FC<L4PhysicsTabsProps> = ({
       )}
 
       {l4bMonteCarlo && (
-        <section className="card">
+        <section className="card" ref={samplingSection}>
           <div className="card-title">
-            良率分析 · {l4bMonteCarlo.num_trials} 次
+            上次抽样良率 · {l4bMonteCarlo.num_trials} 次
             <span className="chip chip-accent">{l4bMonteCarlo.yield_pct.toFixed(1)}%</span>
           </div>
           <MonteCarloScatterChart mc={l4bMonteCarlo} />

@@ -70,6 +70,9 @@ void main() {
 const INSTANCED_FACE_PICK_VERT_GLSL3 = /* glsl */ `
 in float aBrepId;
 in float aInstanceSlot;
+#ifndef USE_INSTANCING
+  in mat4 instanceMatrix;
+#endif
 uniform uint uTargetKind;
 flat out vec4 vEncodedRgba;
 
@@ -174,6 +177,7 @@ export class IdBufferPicker {
       const child = this.pickScene.children[0];
       this.pickScene.remove(child);
       const mesh = child as THREE.Mesh | THREE.LineSegments;
+      if (mesh instanceof THREE.InstancedMesh) mesh.dispose();
       if (mesh.userData?.ownsPickGeometry && mesh.geometry) {
         mesh.geometry.dispose();
       }
@@ -228,6 +232,23 @@ export class IdBufferPicker {
     this.pickScene.add(instMesh);
     this.dirty = true;
     return instMesh;
+  }
+
+  /** Instanced lines share the visible group's matrices and per-instance picking slots. */
+  addInstancedEdgePickLines(geometry: THREE.InstancedBufferGeometry): THREE.LineSegments {
+    const lines = new THREE.LineSegments(geometry, new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: INSTANCED_FACE_PICK_VERT_GLSL3,
+      fragmentShader: PICK_FRAG_GLSL3,
+      uniforms: { uTargetKind: { value: KIND_EDGE } },
+      blending: THREE.NoBlending,
+    }));
+    lines.frustumCulled = false;
+    lines.renderOrder = 5;
+    lines.userData.ownsPickGeometry = true;
+    this.pickScene.add(lines);
+    this.dirty = true;
+    return lines;
   }
 
   addFacePickMesh(

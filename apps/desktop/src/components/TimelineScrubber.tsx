@@ -1,10 +1,12 @@
 import React from "react";
 import { Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import "./simulation.css";
+import { describeDrive } from "./review";
 import type { L4ADynamicsResult } from "../types/engine";
 
 interface TimelineScrubberProps {
   dynamics: L4ADynamicsResult;
+  driveType?: string;
   frameIndex: number;
   playing: boolean;
   onSeek: (idx: number) => void;
@@ -13,11 +15,13 @@ interface TimelineScrubberProps {
 
 export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
   dynamics,
+  driveType,
   frameIndex,
   playing,
   onSeek,
   onTogglePlay,
 }) => {
+  const drive = describeDrive(dynamics.drive_joint_type ?? driveType);
   const frames = dynamics.frames;
   const clampedIdx = Math.max(0, Math.min(frames.length - 1, frameIndex));
   const cur = frames[clampedIdx];
@@ -78,10 +82,10 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
         <span className="mono">{cur.time_s.toFixed(3)} / {dynamics.total_duration_s.toFixed(2)} s</span>
       </div>
       <div className="sim-track">
-        <svg viewBox="0 0 100 28" preserveAspectRatio="none" role="img" aria-label="电机扭矩绝对值随时间变化">
+        <svg viewBox="0 0 100 28" preserveAspectRatio="none" role="img" aria-label="各帧电机扭矩绝对值">
           <path d={`${sparkPath} L 100 28 L 0 28 Z`} fill="var(--accent)" opacity=".1" />
           <path d={sparkPath} fill="none" stroke="var(--accent)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-          <line x1={cursorX} y1={0} x2={cursorX} y2={28} stroke="var(--text-1)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+          <line x1={cursorX} y1={0} x2={cursorX} y2={28} stroke="var(--text)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
         </svg>
         <input
           type="range"
@@ -94,7 +98,7 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
         />
       </div>
       <dl>
-        <dt>行程</dt><dd>{cur.stroke_mm.toFixed(1)} mm</dd>
+        <dt>{drive.coordinate}</dt><dd>{cur.stroke_mm.toFixed(2)} {drive.unit}</dd>
         <dt>电机转速</dt><dd>{cur.motor_speed_rpm.toFixed(0)} rpm</dd>
         <dt>电机扭矩</dt><dd>{cur.motor_torque_nm.toFixed(3)} N·m</dd>
         <dt>最大支承载荷</dt><dd>{cur.bushing.max_support_load_n.toFixed(1)} N</dd>

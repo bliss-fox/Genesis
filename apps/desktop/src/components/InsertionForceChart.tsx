@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useState } from "react";
+import { insertionAxis } from "./review";
 import type { L4BInsertionResult, L4BMonteCarloResult } from "../types/engine";
 
 const width = 296;
@@ -27,7 +28,7 @@ function ChartAxes({ xMin, xMax, yMax, xLabel, yLabel, yDigits }: ChartAxesProps
         const y = bottom - (bottom - top) * fraction;
         return (
           <g key={fraction}>
-            <line x1={left} y1={y} x2={right} y2={y} stroke="var(--border)" />
+            <line x1={left} y1={y} x2={right} y2={y} stroke="var(--line)" />
             <text x={left - 5} y={y + 4} textAnchor="end">{(yMax * fraction).toFixed(yDigits)}</text>
             <text x={x} y={bottom + 15} textAnchor="middle">{(xMin + (xMax - xMin) * fraction).toFixed(2)}</text>
           </g>
@@ -38,43 +39,55 @@ function ChartAxes({ xMin, xMax, yMax, xLabel, yLabel, yDigits }: ChartAxesProps
 }
 
 export const InsertionForceChart: React.FC<{ result: L4BInsertionResult }> = ({ result }) => {
-  const { trace, config, jam_depth_mm: jam } = result;
+  const [mode, setMode] = useState<"actual" | "command">("actual");
+  const { trace, config } = result;
   if (!trace.length) return <p className="muted">暂无插入力曲线。</p>;
 
-  const zMin = trace[0].z_cmd_mm;
-  const zMax = Math.max(config.target_depth_mm, trace[trace.length - 1].z_cmd_mm, 5);
+  const { depths, min: zMin, max: zMax, stall } = insertionAxis(trace, config.target_depth_mm, result.jam_depth_mm, mode);
+  const axisTitle = mode === "actual" ? "实际深度" : "指令深度";
   const fLimit = config.force_limit_n;
   const fMax = Math.max(fLimit * 1.15, result.peak_insertion_force_n * 1.15, 40);
 
   const sx = (z: number) => left + ((z - zMin) / Math.max(zMax - zMin, 1e-3)) * (right - left);
   const sy = (f: number) => bottom - (Math.min(f, fMax) / fMax) * (bottom - top);
   const forcePath = trace
-    .map((pt, i) => `${i === 0 ? "M" : "L"} ${sx(pt.z_cmd_mm).toFixed(1)} ${sy(pt.force_z_n).toFixed(1)}`)
+    .map((pt, i) => `${i === 0 ? "M" : "L"} ${sx(depths[i]).toFixed(1)} ${sy(pt.force_z_n).toFixed(1)}`)
     .join(" ");
 
   const entryStart = Math.max(left, sx(0));
   const entryEnd = Math.min(right, sx(config.hole_chamfer_mm + config.peg_chamfer_mm));
 
   return (
-    <svg width="100%" viewBox={`0 0 ${width} ${height}`} className="sim-chart" role="img" aria-label="插入力随指令深度变化">
-      <ChartAxes xMin={zMin} xMax={zMax} yMax={fMax} xLabel="指令深度 (mm)" yLabel="插入力 (N)" yDigits={0} />
-      <rect
-        x={entryStart}
-        y={top}
-        width={Math.max(0, entryEnd - entryStart)}
-        height={bottom - top}
-        fill="var(--accent)"
-        opacity=".08"
-      />
-      <text x={width - 12} y={19} textAnchor="end" fill="var(--err)">┄ 力上限 {fLimit} N</text>
-      <line x1={left} y1={sy(fLimit)} x2={right} y2={sy(fLimit)} stroke="var(--err)" strokeWidth="1.2" strokeDasharray="4 3" />
-      <path d={forcePath} fill="none" stroke="var(--accent)" strokeWidth="1.8" />
-      {jam !== null && (
-        <line x1={sx(jam)} y1={top} x2={sx(jam)} y2={bottom} stroke="var(--warn)" strokeWidth="1.3" strokeDasharray="3 2">
-          <title>{`卡阻深度 ${jam.toFixed(2)} mm`}</title>
-        </line>
-      )}
-    </svg>
+    <>
+      <div className="segment" role="group" aria-label="深度坐标">
+        <button type="button" aria-pressed={mode === "actual"} onClick={() => setMode("actual")}>实际深度</button>
+        <button type="button" aria-pressed={mode === "command"} onClick={() => setMode("command")}>指令深度</button>
+      </div>
+      <svg width="100%" viewBox={`0 0 ${width} ${height}`} className="sim-chart" role="img" aria-label={`插入力随${axisTitle}变化`}>
+        <ChartAxes xMin={zMin} xMax={zMax} yMax={fMax} xLabel={`${axisTitle} (mm)`} yLabel="插入力 (N)" yDigits={0} />
+        {mode === "actual" && (
+          <rect
+            x={entryStart}
+            y={top}
+            width={Math.max(0, entryEnd - entryStart)}
+            height={bottom - top}
+            fill="var(--accent)"
+            opacity=".08"
+          >
+            <title>倒角导入区</title>
+          </rect>
+        )}
+        <text x={width - 12} y={19} textAnchor="end" fill="var(--danger)">┄ 力上限 {fLimit} N</text>
+        <line x1={left} y1={sy(fLimit)} x2={right} y2={sy(fLimit)} stroke="var(--danger)" strokeWidth="1.2" strokeDasharray="4 3" />
+        <path d={forcePath} fill="none" stroke="var(--accent)" strokeWidth="1.8" />
+        {stall !== null && (
+          <line x1={sx(stall)} y1={top} x2={sx(stall)} y2={bottom} stroke="var(--warn)" strokeWidth="1.3" strokeDasharray="3 2">
+            <title>{`首次停滞深度 ${stall.toFixed(2)} mm`}</title>
+          </line>
+        )}
+      </svg>
+      {stall !== null && <p className="muted">首次停滞时的实际深度为 {stall.toFixed(2)} mm。</p>}
+    </>
   );
 };
 
@@ -88,7 +101,7 @@ export const MonteCarloScatterChart: React.FC<{ mc: L4BMonteCarloResult }> = ({ 
       <ChartAxes xMin={0} xMax={maxOff} yMax={maxTilt} xLabel="径向偏移 (mm)" yLabel="倾角 (mrad)" yDigits={1} />
       <text x={95} y={19} fill="var(--ok)">● 成功</text>
       <text x={145} y={19} fill="var(--warn)">● 超限</text>
-      <text x={195} y={19} fill="var(--err)">● 卡阻或未导入</text>
+      <text x={195} y={19} fill="var(--danger)">● 卡阻或未导入</text>
       {mc.scatter.map((pt, i) => (
         <circle
           key={i}
@@ -101,7 +114,7 @@ export const MonteCarloScatterChart: React.FC<{ mc: L4BMonteCarloResult }> = ({ 
               ? "var(--ok)"
               : pt.outcome === "force_exceeded"
               ? "var(--warn)"
-              : "var(--err)"
+              : "var(--danger)"
           }
         >
           <title>{`${pt.radial_offset_mm} mm · ${pt.tilt_mrad} mrad · ${pt.peak_force_n} N`}</title>

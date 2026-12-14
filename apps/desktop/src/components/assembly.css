@@ -1,0 +1,166 @@
+.asm-sidebar .search:focus-within { border-color: var(--accent); background: white; }
+.asm-sidebar .tree-folder[data-root=true] { font-size: 14px; margin-bottom: 4px; }
+.asm-sidebar .tree-branch { border-color: var(--line); }
+.asm-sidebar .tree-branch .tree-branch .tree-branch { margin-left: 8px; padding-left: 2px; }
+.asm-sidebar .tree-row.active { box-shadow: inset 3px 0 var(--accent); }
+.asm-sidebar .tree-row.active .tool, .asm-sidebar .tree-port[aria-pressed=true] svg { color: var(--accent); }
+.asm-sidebar .mate > div { min-width: 0; }
+.asm-sidebar .mate b { font-weight: 500; }
+.asm-sidebar .mate .tool { width: 25px; height: 27px; }
+.asm-sidebar .mate small.warning { padding: 0; }
+.asm-sidebar .part-info summary { padding-block: 11px; }
+.asm-sidebar .part-info dl {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 5px 12px;
+  padding: 10px 0 15px;
+}
+.asm-sidebar .part-info dd { font-variant-numeric: tabular-nums; }
+.asm-results, .asm-list > p { padding: 4px 6px; }
+.asm-list { font-variant-numeric: tabular-nums; }
+.asm-origin, .asm-list-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  color: var(--text);
+}
+.asm-origin { padding: 14px 5px 4px; font-size: 14px; }
+.asm-origin svg { color: var(--accent); }
+.asm-list-group {
+  background: var(--soft);
+  justify-content: space-between;
+  margin: 8px 0 3px;
+  border-radius: 6px;
+  padding: 7px 8px;
+}
+.asm-list-group small, .asm-list-row small { font-weight: 400; }
+.asm-sidebar .asm-list-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px 40px;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  text-align: right;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.asm-sidebar .asm-list-row.muted { padding-block: 5px; }
+.asm-sidebar .asm-list-row > span:first-child { text-align: left; }
+.asm-sidebar .asm-list-row small { display: block; margin-top: 2px; }
+.asm-list-row b { font-size: 13px; font-weight: 550; }
+.asm-list-row > b { display: flex; gap: 3px; align-items: center; justify-content: flex-end; }
+.asm-sidebar .asm-list-row > b svg:last-child { margin-left: 0; }
+.asm-sidebar summary.asm-list-row:hover { background: var(--soft); }
+.asm-sidebar .asm-occurrence { width: 100%; gap: 8px; justify-content: flex-start; padding: 6px 8px 6px 16px; }
+.asm-sidebar .asm-list-row[data-current=true], .asm-sidebar .asm-occurrence[aria-pressed=true] {
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.snap-panel, .snap-heading > span:first-child, .snap-body, .snap-endpoints, .snap-endpoint > div {
+  grid-template-columns: minmax(0, 1fr);
+}
+.snap-panel {
+  display: grid;
+  gap: 12px;
+  padding: 18px clamp(14px, 1.3vw, 22px) 24px;
+  color: var(--text);
+}
+
+.snap-filter {
+  display: flex;
+  padding: 3px;
+  background: var(--soft);
+  border-radius: 8px;
+}
+.snap-filter button { flex: 1; min-height: 31px; color: var(--muted); }
+.snap-filter button[aria-pressed=true] {
+  color: var(--text);
+  font-weight: 600;
+  background: white;
+  box-shadow: 0 1px 4px #162f3914;
+}
+.snap-summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+.snap-summary > span:first-child { flex: none; }
+.snap-summary > span:last-child:not(:first-child) { color: var(--accent); }
+.snap-pair {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  transition: border-color .15s;
+}
+.snap-pair:hover { border-color: color-mix(in srgb, var(--accent) 42%, var(--line)); }
+.snap-pair[data-open=true] { border-color: color-mix(in srgb, var(--accent) 72%, var(--line)); }
+.snap-pair .snap-heading {
+  width: 100%;
+  padding: 12px 13px;
+  text-align: left;
+  border-radius: 9px;
+  gap: 8px;
+  color: var(--text);
+}
+.snap-pair .snap-heading[aria-expanded=true] {
+  background: color-mix(in srgb, var(--accent) 7%, white);
+  border-radius: 9px 9px 0 0;
+}
+.snap-heading > span:first-child { flex: 1; display: grid; gap: 4px; min-width: 0; }
+.snap-heading b, .snap-endpoint > div > div { display: flex; align-items: center; gap: 6px; }
+.snap-heading b { font-size: 14px; min-width: 0; }
+.snap-heading svg { color: var(--muted); }
+.snap-heading[aria-expanded=true] > svg, .asm-edit details[open] summary svg { transform: rotate(180deg); }
+.snap-heading .snap-score { font: 600 13px var(--mono); color: var(--accent); text-align: right; }
+.snap-heading .snap-score small { display: block; font-size: 11px; font-weight: 400; margin-bottom: 3px; }
+.snap-body { display: grid; gap: 12px; padding: 15px 13px 14px; }
+.snap-endpoints { position: relative; display: grid; gap: 16px; }
+.snap-endpoints::before {
+  content: "";
+  position: absolute;
+  left: 18px;
+  top: 24px;
+  bottom: 24px;
+  border-left: 1px dashed color-mix(in srgb, var(--muted) 58%, white);
+}
+.snap-endpoint { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.snap-endpoint > div { display: grid; gap: 2px; min-width: 0; }
+.snap-endpoint > div > div { min-width: 0; }
+.snap-endpoint small { flex-shrink: 0; font-size: 11px; }
+.snap-endpoint .mono { white-space: nowrap; }
+.snap-cube {
+  width: 37px;
+  height: 37px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--soft);
+  border-radius: 8px;
+  position: relative;
+}
+.snap-options, .snap-actions { display: flex; gap: 7px; align-items: center; }
+.snap-options { padding-top: 10px; border-top: 1px solid var(--line); }
+.snap-options .tool { border: 1px solid var(--line); width: 26px; height: 26px; }
+.snap-options button:not(.tool), .asm-edit .asm-focus-link {
+  color: var(--accent);
+  font-size: 12px;
+  min-height: 25px;
+  justify-self: start;
+}
+.snap-actions .btn { flex: 1; padding-inline: 5px; white-space: nowrap; }
+.snap-options:has(.grow:only-child) { display: none; }
+.asm-edit summary { list-style: none; cursor: pointer; }
+.asm-edit summary svg { color: var(--muted); }
+.asm-edit-fields, .asm-operation, .asm-inheritance, .asm-dimensions { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.asm-edit-fields { margin-top: 14px; gap: 12px; }
+.asm-operation + .asm-operation, .asm-inheritance + .asm-inheritance { padding-top: 12px; border-top: 1px solid var(--line); }
+.asm-dimensions { grid-template-columns: auto minmax(0, 1fr); }
+.asm-dimensions .mono { text-align: right; }
