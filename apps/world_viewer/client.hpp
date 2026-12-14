@@ -13,6 +13,8 @@ struct Edit {
     bool numeric{}, replace{}, projectable = true;
     int field{};
     std::array<std::string, 2> buffer;
+    bool composing{};
+    std::array<bool, 2> unconfirmed{};
 };
 
 class Client final : public wi::Application {
@@ -55,7 +57,8 @@ class Client final : public wi::Application {
     void cancel_edit(HWND h, const char* reason);
     void reject_edit(const std::string& reason);
     void number_entry(HWND h, int field);
-    void edit_char(wchar_t c);
+    void edit_char(wchar_t c, unsigned count = 1);
+    void input_key(HWND h, WPARAM key, LPARAM flags);
     bool parse_entry(bool confirming = false);
     void apply_edit(HWND h);
     void navigate(bool undo);

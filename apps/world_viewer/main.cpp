@@ -3,6 +3,7 @@
 #include <windowsx.h>
 #include <shellapi.h>
 #include <mmsystem.h>
+#include <imm.h>
 #include <format>
 
 namespace genesis {
@@ -168,6 +169,7 @@ void Client::render_frame() {
             if (draft->numeric) {
                 data["field"] = draft->field;
                 data["buffer"] = draft->buffer;
+                data["composing"] = draft->composing;
             }
         }
         data["com_m"] = frame.com_m;
@@ -179,6 +181,9 @@ void Client::render_frame() {
 
 LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     const auto input = Clock::now();
+    if (trace && ready && (m == WM_CHAR || m == WM_IME_CHAR || m == WM_IME_STARTCOMPOSITION ||
+                           m == WM_IME_COMPOSITION || m == WM_IME_ENDCOMPOSITION))
+        record("text_message",{{"message",m},{"value",w},{"flags",p}});
     const POINT pos{GET_X_LPARAM(p),GET_Y_LPARAM(p)};
     switch (m) {
     case WM_CLOSE: case WM_DESTROY: quit = true; return 0;
@@ -246,13 +251,23 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
             apply_edit(h);
         }
         break;
-    case WM_CHAR:
-        if (draft && draft->numeric) edit_char(wchar_t(w));
+    case WM_IME_STARTCOMPOSITION: case WM_IME_COMPOSITION:
+        if (draft && draft->numeric) {
+            draft->composing = true;
+            draft->replace = false;
+            draft->unconfirmed[draft->field] = true;
+            parse_entry();
+        }
+        return 0;
+    case WM_IME_ENDCOMPOSITION:
+        if (draft) draft->composing = false;
+        return 0;
+    case WM_IME_CHAR: case WM_CHAR:
+        if (draft && draft->numeric) edit_char(wchar_t(w), LOWORD(p));
         return 0;
     case WM_KEYDOWN:
-        if (!ready || (p & (1LL << 30))) break;
-        key_down(h,w);
-        break;
+        if (ready) input_key(h,w,p);
+        return 0;
     case WM_KEYUP:
         if (w == VK_SPACE) release("space");
         break;
@@ -307,6 +322,10 @@ int Client::run(HINSTANCE instance) {
                            WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,
                            nullptr,nullptr,instance,nullptr);
     if (!h) throw std::runtime_error("Win32 CreateWindowW failed");
+    // This HWND accepts viewport commands and numeric literals only. Route
+    // the current layout directly here so an IME cannot turn an exponent
+    // and the next digit into a candidate selection. No global IME change.
+    ImmAssociateContext(h, nullptr);
     allow_hdr = false;
     // Wicked caches the launcher's working directory before wWinMain.
     wi::renderer::SetShaderPath("shaders/");
@@ -332,10 +351,16 @@ int Client::run(HINSTANCE instance) {
         MSG msg{};
         while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
             if (msg.message == WM_QUIT) quit = true;
-            // Translate only presses already owned by a text field. The E
-            // shortcut and its release must never enter the replacement text.
-            if (msg.message == WM_KEYDOWN && draft && draft->numeric &&
-                !(msg.wParam == 'E' && (msg.lParam & (1LL << 30)))) TranslateMessage(&msg);
+            if (trace && ready && msg.hwnd == h && (msg.message == WM_KEYDOWN || msg.message == WM_KEYUP))
+                record("key_message",{{"message",msg.message},{"vk",msg.wParam},
+                    {"scan",(msg.lParam >> 16) & 0xff},{"count",LOWORD(msg.lParam)},
+                    {"repeat",msg.message == WM_KEYDOWN && bool(msg.lParam & (1LL << 30))},
+                    {"ime_vk",msg.wParam == VK_PROCESSKEY ? ImmGetVirtualKey(h) : 0},
+                    {"layout",LOWORD(reinterpret_cast<uintptr_t>(GetKeyboardLayout(0)))}});
+            // Unicode packets carry UTF-16 through WM_CHAR. Physical keys
+            // are translated synchronously, in input order, by input_key.
+            if (msg.hwnd == h && msg.message == WM_KEYDOWN && msg.wParam == VK_PACKET &&
+                draft && draft->numeric) TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
         if (quit) break;

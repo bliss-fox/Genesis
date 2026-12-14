@@ -18,7 +18,7 @@ target_include_directories(Genesis SYSTEM PRIVATE
     "${repo}/build/world-deps/Library/include" "${wicked}/WickedEngine")
 target_link_libraries(Genesis PRIVATE
     "${wicked}/BUILD/x64/Release/WickedEngine_Windows.lib"
-    "${world}/world.lib" delayimp winmm shell32 dxgi)
+    "${world}/world.lib" delayimp winmm shell32 dxgi imm32)
 target_link_options(Genesis PRIVATE /DELAYLOAD:world.dll)
 
 # Fail the build if an expected runtime is absent. Emit the same inventory

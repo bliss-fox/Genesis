@@ -79,6 +79,7 @@ void Client::reject_edit(const std::string& reason) {
 
 void Client::number_entry(HWND h, int field) {
     if (!design || active || orbiting) return;
+    if (draft && draft->composing) return;
     if (!draft) {
         viewport.selected = viewport.hinge_id;
         draft = Edit{design,generation,++edit_serial,0,pivot};
@@ -99,11 +100,17 @@ bool Client::parse_entry(bool confirming) {
     auto point = pivot;
     for (int i = 0; i < 2; ++i) {
         const auto& text = draft->buffer[i];
+        const std::string axis = i ? "Y" : "X";
+        if (draft->unconfirmed[i]) {
+            edit_error = axis + " 输入未完成，请重新输入该坐标";
+            if (confirming) draft->field = i;
+            return false;
+        }
         auto first = text.data(), last = first + text.size();
         if (text.starts_with('+')) ++first;
         const auto [end, ec] = std::from_chars(first,last,point[i]);
         if (text.starts_with("+-") || ec != std::errc{} || end != last || !std::isfinite(point[i])) {
-            edit_error = std::string(i ? "Y" : "X") + " 需要有限数值，请修改后确认";
+            edit_error = axis + (text.empty() ? " 坐标不能为空" : " 需要完整的有限数值，请修改后确认");
             if (confirming) draft->field = i;
             return false;
         }
@@ -111,7 +118,7 @@ bool Client::parse_entry(bool confirming) {
     try {
         world::validate_pivot(draft->base,point);
     } catch (const std::invalid_argument&) {
-        edit_error = "坐标超出显示精度，请修改后确认";
+        edit_error = "X / Y 坐标超出显示精度，请修改后确认";
         return false;
     }
     draft->point = point;
@@ -119,21 +126,43 @@ bool Client::parse_entry(bool confirming) {
     return true;
 }
 
-void Client::edit_char(wchar_t c) {
+void Client::edit_char(wchar_t c, unsigned count) {
+    if (draft->composing) return;
+    if (!count) count = 1;
     auto& text = draft->buffer[draft->field];
+    if (draft->replace) {
+        text.clear();
+        draft->unconfirmed[draft->field] = false;
+    }
     if (c == VK_BACK) {
-        if (draft->replace) text.clear();
-        else if (!text.empty()) text.pop_back();
-    } else if (c > L' ' && c <= L'~') {
-        if (draft->replace) text.clear();
-        text += char(c);
-    } else return;
+        // The buffer is UTF-8. Delete a complete code point, including a
+        // rejected separator, without leaving an invalid JSON string.
+        for (unsigned i = 0; i < count && !text.empty(); ++i) {
+            size_t first = text.size() - 1;
+            while (first && (text[first] & 0xc0) == 0x80) --first;
+            text.erase(first);
+        }
+    } else {
+        if (c >= L'０' && c <= L'９') c = L'0' + (c - L'０');
+        if (c == L'．') c = L'.';
+        // Keep unsupported punctuation visible and unparseable. Never join
+        // adjacent digits across a character we cannot represent.
+        char bytes[4];
+        const int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, &c, 1, bytes, 4, nullptr, nullptr);
+        if (n && c >= L' ') {
+            for (unsigned i = 0; i < count; ++i) text.append(bytes,n);
+        } else text.append(count,'?');
+    }
     draft->replace = false;
     parse_entry();
 }
 
 void Client::apply_edit(HWND h) {
     if (!draft || active) return;
+    if (draft->composing) {
+        reject_edit(edit_error);
+        return;
+    }
     if (draft->base != design || draft->generation != generation) {
         cancel_edit(h,"stale");
         reject_edit("设计已变化，请重新选取支点");
@@ -188,6 +217,43 @@ void Client::changed(const char* action) {
     save(out/std::format("input-{}.json",revision),world::view_input(design));
     save(out/std::format("view-{}.json",revision),view);
     record("commit",{{"action",action},{"base_revision",base},{"draft_id",draft ? draft->id : 0}});
+}
+
+void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
+    const bool repeat = (flags & (1LL << 30)) != 0;
+    if (!draft || !draft->numeric) {
+        if (!repeat) key_down(h,key);
+        return;
+    }
+    if (key == VK_PACKET) return;
+    if (key == VK_BACK) { edit_char(VK_BACK,LOWORD(flags)); return; }
+    // A held E can open the editor. Its repeats still belong to that
+    // shortcut, whereas repeated digits are part of the numeric literal.
+    if (repeat && key == 'E' && draft->replace) return;
+    if (key == VK_ESCAPE || key == VK_RETURN || key == VK_TAB || key == VK_DELETE ||
+        (GetKeyState(VK_CONTROL) & 0x8000)) {
+        if (!repeat) key_down(h,key);
+        return;
+    }
+    // A deferred WM_CHAR could arrive after an already queued Tab or
+    // Enter. Resolve text using this message's keyboard state and layout.
+    BYTE state[256]{};
+    if (key == VK_PROCESSKEY || !GetKeyboardState(state)) {
+        draft->replace = false;
+        draft->unconfirmed[draft->field] = true;
+        parse_entry();
+        return;
+    }
+    wchar_t text[8];
+    const int n = ToUnicodeEx(UINT(key), UINT(flags >> 16) & 0xff, state, text, 8,
+                              4 /* leave keyboard state unchanged */, GetKeyboardLayout(0));
+    if (n < 0) edit_char(L'?');
+    else if (n == 1) edit_char(text[0],LOWORD(flags));
+    else if (n > 1) {
+        const auto count = std::max(1,int(LOWORD(flags)));
+        for (int k = 0; k < count; ++k)
+            for (int i = 0; i < n && i < 8; ++i) edit_char(text[i]);
+    }
 }
 
 void Client::key_down(HWND h, WPARAM key) {
