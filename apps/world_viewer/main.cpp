@@ -139,7 +139,9 @@ void Client::harvest(bool closing) {
 void Client::render_frame() {
     harvest(false);
     update_assist();
-    if (ghost) ghost->drawn = false;
+    layout = {};
+    layout_request = 0;
+    layout_ms = 0;
     if (active) active->read_latest(frame);
     if (design) {
         viewport.pose(frame);
@@ -163,7 +165,6 @@ void Client::render_frame() {
         data["suggestion_id"] = ghost && ghost->presented ? ghost->id : "";
         if (ghost && ghost->presented) {
             data["suggestion_mm"] = ghost->point;
-            data["suggestion_rect"] = ghost->label_px;
         }
         data["edit_mode"] = !draft ? "idle" : draft->numeric ? "numeric" : "drag";
         data["edit_error"] = edit_error;
@@ -172,6 +173,26 @@ void Client::render_frame() {
         data["seq"] = draft ? draft->seq : 0;
         if (draft) {
             data["draft_mm"] = draft->point;
+            if (!draft->numeric) {
+                const float px = canvas.GetDPIScaling()*ui_scale();
+                auto rect = [px](hud::Rect r) { return r.w ? json(r.pixels(px)) : json(nullptr); };
+                data["request_id"] = request ? request->id : 0;
+                data["received_moves"] = draft->received_moves;
+                data["free_marker_bounds"] = rect(layout.grip);
+                data["free_readout_rect"] = rect(layout.readout);
+                data["suggestion_rect"] = rect(layout.hint);
+                data["candidate_marker_bounds"] = rect(layout.marker);
+                if (layout.target)
+                    data["suggestion_px"] = {layout.target->x*px,layout.target->y*px};
+                data["origin_label_rect"] = rect(layout.origin_label);
+                for (auto r : layout.fixed) data["fixed_hud_rects"].push_back(rect(r));
+                data["layout_ms"] = layout_ms;
+                data["layout_avoided"] = layout.avoided();
+                data["candidate_visible"] = ghost && ghost->presented;
+                data["candidate_occluded"] = bool(layout.target) && !layout.show();
+                data["candidate_acceptable"] = acceptable();
+                data["suppression_reason"] = layout.reason;
+            }
             if (draft->projectable && edit_error.empty()) {
                 const auto pixel = viewport.project_mm(draft->point);
                 data["draft_px"] = {pixel.x,pixel.y};
@@ -207,6 +228,8 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         reinterpret_cast<MINMAXINFO*>(p)->ptMinTrackSize = {800,560};
         return 0;
     case WM_DPICHANGED: {
+        invalidate("dpi");
+        if (draft) draft->moved = input;
         auto& r = *reinterpret_cast<RECT*>(p);
         SetWindowPos(h,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOZORDER|SWP_NOACTIVATE);
         if (ready) SetWindow(h);
@@ -214,6 +237,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     }
     case WM_SIZE:
         invalidate("resize");
+        if (draft) draft->moved = input;
         if (ready && w != SIZE_MINIMIZED) SetWindow(h);
         if (w == SIZE_MINIMIZED) { cancel_edit(h,"minimize"); release("minimize"); }
         break;
@@ -234,7 +258,10 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     case WM_MOUSELEAVE: if (!grabbed && !orbiting) mouse = {-1,-1}; break;
     case WM_MOUSEMOVE:
         if (ready && orbiting) viewport.orbit(float(pos.x-mouse.x), float(pos.y-mouse.y));
-        else if (grabbed) pointer_move(pos,input);
+        else if (grabbed) {
+            ++draft->received_moves;
+            pointer_move(pos,input);
+        }
         // Leave tracking concerns the OS pointer. An injected or captured
         // move outside the client must not queue a spurious mouse-leave.
         POINT cursor;
@@ -265,6 +292,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         if (ready) pointer_down(h,pos);
         break;
     case WM_LBUTTONUP:
+        if (trace && ready) record("pointer_up",{{"x",pos.x},{"y",pos.y},{"grabbed",grabbed}});
         if (grabbed) {
             if (!orbiting) pointer_move(pos,input);
             apply_edit(h);

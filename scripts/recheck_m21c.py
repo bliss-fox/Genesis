@@ -20,7 +20,8 @@ from check_viewer import ROOT, digest, match_report, read, reference, require
 
 APP = ROOT / "build/world_viewer/Genesis.exe"
 CLI = ROOT / "build/world/world_release.exe"
-BASE = "e6bb1b27055c45c44c1f78462bd4aa73faeb391f"
+BASE = "fa2ab14ebfefb4322d65820fafdc3635139a76d8"
+PRODUCT = "Genesis M2.1c-fix"
 SCRIPT = Path(__file__).resolve()
 sys.path.insert(0, str(ROOT / "tests"))
 
@@ -39,9 +40,22 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True, cwd=ROOT).strip()
 
 
+def source_tree():
+    # The candidate is tested before committing. A clean checkout of the
+    # resulting commit must subsequently resolve to the identical tree.
+    if git("rev-parse", "HEAD") == BASE:
+        require(not git("diff", "--name-only") and not git("ls-files", "--others", "--exclude-standard"),
+                "stage the complete fix first")
+        tree = git("write-tree")
+        require(tree != git("rev-parse", "HEAD^{tree}"), "missing correction")
+        return tree
+    require(git("rev-parse", "HEAD^") == BASE and not git("status", "--porcelain"), "unexpected source")
+    return git("rev-parse", "HEAD^{tree}")
+
+
 def package(out, tested):
     """Only include files listed by the build, example inputs, notices and documentation."""
-    require(git("rev-parse", "HEAD^") == BASE and not git("status", "--porcelain"), "unexpected source")
+    tree = source_tree()
     require(read(tested / "binaries.json") == binaries(APP, CLI), "unverified binaries")
     passed = read(tested / "passed.json")["parts"]
     require({"a", "b", "keyboard", "gate", "headless"} <= set(passed), "missing regression")
@@ -64,31 +78,32 @@ def package(out, tested):
     require(digest(files["start.json"]) == digest(files["cases/start.json"]), "wrong default case")
     ready, = [e for e in rows(tested / "a/movie/events.jsonl") if e["event"] == "ready"]
     weights = sources / "intent_weights.hpp"
-    require(ready["assist_mode"] == "model" and f'"{ready["provider"]}"' in weights.read_text("utf-8"),
+    require(ready["assist_mode"] == "model" and f'"{ready["provider"]}"' in weights.read_text("utf-8")
+            and git("rev-parse", f"{BASE}:apps/world_viewer/intent_weights.hpp") ==
+            git("rev-parse", f"{tree}:apps/world_viewer/intent_weights.hpp"),
             "unexpected model version")
     version = {
-        "product": "Genesis M2.1c", "platform": "Windows x64 DX12", "parent": BASE,
-        "commit": git("rev-parse", "HEAD"), "source_tree": git("rev-parse", "HEAD^{tree}"),
+        "product": PRODUCT, "platform": "Windows x64 DX12", "parent": BASE, "source_tree": tree,
         "wicked": "0.72.156", "occt": "7.9.3", "chrono": "10.0.0",
         "embedded_model": ready["provider"], "weights_header_sha256": digest(weights),
         "sha256": {name: digest(file) for name, file in sorted(files.items())},
     }
     out.mkdir(exist_ok=True, parents=True)
     write(out / "version.json", version)
-    archive = out / "Genesis-M2.1c-x64.zip"
+    archive = out / "Genesis-M2.1c-fix-x64.zip"
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as bundle:
         for name, file in sorted(files.items()):
             bundle.write(file, "Genesis/" + name)
         bundle.write(out / "version.json", "Genesis/version.json")
-    print(version["commit"], len(files) + 1, archive, digest(archive))
+    print(tree, len(files) + 1, archive, digest(archive))
 
 
 def extract(archive, out):
     root = out / "Genesis"
     with zipfile.ZipFile(archive) as bundle:
         version = json.loads(bundle.read("Genesis/version.json"))
-        require(version["parent"] == BASE and version["commit"] == git("rev-parse", "HEAD")
-                and version["source_tree"] == git("rev-parse", "HEAD^{tree}"), "source/zip mismatch")
+        require(version["parent"] == BASE and version["product"] == PRODUCT
+                and version["source_tree"] == source_tree(), "source/zip mismatch")
         files = version["sha256"]
         require(sorted(bundle.namelist()) == sorted("Genesis/" + k for k in [*files, "version.json"]),
                 "unexpected archive members")
@@ -96,7 +111,7 @@ def extract(archive, out):
         bundle.extractall(out)
     for name, expected in files.items():
         require(digest(root / name) == expected, name)
-    print("Verified", version["commit"], len(files), "files in", digest(archive), flush=True)
+    print("Verified source tree", version["source_tree"], len(files), "files in", digest(archive), flush=True)
     return root / APP.name, root / CLI.name
 
 

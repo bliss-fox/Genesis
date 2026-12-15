@@ -118,7 +118,25 @@ def check_context(e, line, free, pivot, path_length, pref):
     return ids, positions
 
 
-def check_session(path, digest, weights, works):
+def check_layout(frame, ticket):
+    from assist_metrics import occlusion
+
+    require(frame["request_id"] == (ticket["request_id"] if ticket else 0), "layout ticket mismatch")
+    require(not occlusion(frame)["unsafe"], "unsafe Tab or annotation geometry")
+    target = frame.get("suggestion_px")
+    hidden = bool(frame["suppression_reason"])
+    require(hidden == frame["candidate_occluded"] and
+            bool(target) == (hidden or frame["candidate_visible"]), "missing suppression or marker")
+    if target:
+        require(ticket and len(frame["fixed_hud_rects"]) == 6, "missing HUD or active ticket")
+        x, y, w, h = frame["candidate_marker_bounds"]
+        require(math.dist(target, [x+w/2,y+h/2]) < .01 and w == h and w > 0,
+                "candidate footprint mismatch")
+        if frame["candidate_acceptable"]:
+            require(math.dist(target, frame["draft_px"]) >= 2, "indistinguishable candidate")
+
+
+def check_session(path, digest, weights, works, *, layout=False):
     trace = sha256(path.read_bytes()).hexdigest()
     folder = path.parent
     probes = folder / "probes.json"
@@ -245,6 +263,8 @@ def check_session(path, digest, weights, works):
                 visible = True
             elif event == "present" and rev:
                 require(e["assist_mode"] == mode and e["pivot_mm"] == view["pivot_mm"], "viewport state")
+                if layout and e["edit_mode"] == "drag" and not e["edit_error"]:
+                    check_layout(e, live)
                 if live:
                     require(e["edit_mode"] == "drag" and not running and e["selected"] == view["hinge_id"]
                             and e["draft_id"] == serial and e["seq"] == seq and e["draft_mm"] == free,
@@ -313,6 +333,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roots", type=Path, nargs="+")
     parser.add_argument("--out", type=Path, required=True, help="new report JSON")
+    parser.add_argument("--layout", action="store_true", help="also require post-P2 HUD geometry on each drag")
     parser.add_argument("--weights", type=Path,
                         default=Path(__file__).resolve().parents[1] / "apps/world_viewer/intent_weights.hpp")
     args = parser.parse_args()
@@ -323,7 +344,7 @@ def main():
         logs.update(found)
     digest, weights = load_weights(args.weights)
     works = set()
-    sessions = [check_session(p, digest, weights, works) for p in sorted(logs)]
+    sessions = [check_session(p, digest, weights, works, layout=args.layout) for p in sorted(logs)]
     records = [r for s in sessions for r in s["requests"]]
     counts = {name: aggregate([r for r in records if r["mode"] == name])
               for name in ("model","rule","test","recorded")}

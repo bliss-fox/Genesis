@@ -93,6 +93,19 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         box(x,y,w,h,color,r);
         viewport.overlay(area,x*px,y*px,w*px,h*px);
     };
+    const auto fixed = hud::panels(W,H);
+    auto fixed_panel = [&](int index, Overlay area=Overlay::block, Color color=ink, float radius=6) {
+        auto r = fixed[index];
+        panel(area,r.x,r.y,r.w,r.h,color,radius);
+    };
+    auto grip = [&](XMFLOAT2 q,Color axis,bool halo) {
+        if (halo) circle(q.x,q.y,17,{255,235,175,70});
+        circle(q.x,q.y,13,ink);
+        circle(q.x,q.y,11,axis);
+        circle(q.x,q.y,8,ink);
+        circle(q.x,q.y,3.5f,axis);
+    };
+    std::optional<XMFLOAT2> live_grip;
     auto hot = [&](float x,float y,float w,float h) {
         return mouse.x/px >= x && mouse.x/px < x+w && mouse.y/px >= y && mouse.y/px < y+h;
     };
@@ -115,11 +128,8 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             line(start,end,ink,4);
             line(start,end,axis,2);
             circle(end.x,end.y,3.3f,axis);
-            if (halo) circle(q.x,q.y,17,{255,235,175,70});
-            circle(q.x,q.y,13,ink);
-            circle(q.x,q.y,11,axis);
-            circle(q.x,q.y,8,ink);
-            circle(q.x,q.y,3.5f,axis);
+            if (draft && !numeric) live_grip = q;
+            else grip(q,axis,halo);
         };
         auto trace_pin = [&](XMFLOAT2 old,XMFLOAT2 moved) {
             if (!visible(old) || !visible(moved)) return;
@@ -135,9 +145,12 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                 circle(old.x+9*cosf(angle),old.y+9*sinf(angle),1.7f,ink);
                 circle(old.x+9*cosf(angle),old.y+9*sinf(angle),1.f,white);
             }
-            const float label_y = dy>12 && old.y>97 ? old.y-36 : old.y+15;
-            panel(Overlay::block,old.x-20,label_y,40,21,ink,4);
-            text(old.x,label_y+10,L"原位",14,muted,chinese,wi::font::WIFALIGN_CENTER);
+            hud::Rect label{old.x-20,dy>12 && old.y>97 ? old.y-36 : old.y+15,40,21};
+            if (draft && !numeric) label = layout.origin_label;
+            if (label.w) {
+                panel(Overlay::block,label.x,label.y,label.w,label.h,ink,4);
+                text(label.x+20,label.y+10,L"原位",14,muted,chinese,wi::font::WIFALIGN_CENTER);
+            }
         };
 
         if (selected && !active && !draft && visible(pin)) {
@@ -183,58 +196,56 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         if (draft && draft->projectable && edit_error.empty()) {
             const auto proposed = viewport.axis_points(&draft->point);
             const auto q = ui(proposed[0]);
+            if (!numeric) {
+                const auto begin = Clock::now();
+                auto pos = [](XMFLOAT2 p) { return hud::Point{p.x,p.y}; };
+                std::optional<hud::Point> candidate;
+                if (ghost && current_request()) candidate = pos(ui(viewport.project_mm(ghost->point)));
+                layout = hud::place(W,H,px,pos(pin),pos(q),pos(ui(proposed[1])),pos(ui(proposed[2])),
+                                    pos(c),pos(g),candidate,draft->readout_side);
+                draft->readout_side = layout.side;
+                layout_ms = std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+            }
             trace_pin(pin,q);
-            if (visible(q)) {
-                if (ghost && !numeric) {
-                    const auto target = ui(viewport.project_mm(ghost->point));
-                    const float dx = target.x-pin.x, dy = target.y-pin.y;
-                    const float length = hypotf(dx,dy);
-                    // Place the callout opposite the live readout. A clipped
-                    // or obscured candidate never becomes a Tab target.
-                    constexpr float width=264, height=40;
-                    const float left = std::clamp(target.x-width*.5f,12.f,W-width-12);
-                    const bool below = q.y > 170;
-                    const float top = below ? std::max(q.y,target.y)+60 :
-                                              std::min(q.y,target.y)-height-28;
-                    const bool clear = top>=65 && top+height<=H-56 &&
-                        !(left<252 && top<185) && !(left<235 && top+height>H-166) &&
-                        !(left+width>W-182 && top+height>H-122);
-                    if (visible(target) && clear && length>20 && target.x>18 && target.x<W-18 &&
-                        target.y>78 && target.y<H-68) {
-                        constexpr Color lilac(202,183,255);
-                        for (float i=14;i<length-16;i+=6)
-                            circle(pin.x+i*dx/length,pin.y+i*dy/length,1.1f,lilac);
-                        // Open diamond around the exact projected point, under
-                        // the user's solid grip even at a subpixel difference.
-                        const auto [tx,ty] = target;
-                        for (float sx : {-1.f,1.f}) for (float sy : {-1.f,1.f}) {
-                            line({tx+17*sx,ty},{tx,ty+17*sy},ink,4);
-                            line({tx+17*sx,ty},{tx,ty+17*sy},lilac,2);
-                        }
-                        line({tx,ty+(below ? 17 : -17)},{tx,below ? top : top+height},lilac,1.5f);
-                        box(left,top,width,height,ink,7);
-                        const auto label = assist_mode=="model" ? L"AI 建议" :
-                                           assist_mode=="rule" ? L"规则提示" : L"测试替身";
-                        text(left+12,top+20,std::wstring(label)+L" · 保持原高度",16,lilac);
-                        box(left+177,top+8,36,24,key,4);
-                        text(left+195,top+20,L"Tab",16,white,mono,wi::font::WIFALIGN_CENTER);
-                        text(left+219,top+20,L"采纳",16,white);
-                        ghost->label_px = {left*px,top*px,width*px,height*px};
-                        ghost->drawn = true;
-                    }
+            if (!numeric || visible(q)) mark(proposed,mint,true);
+            else if (visible(pin)) mark(points,amber,false);
+            if (layout.show()) {
+                constexpr Color lilac(202,183,255);
+                const auto [tx,ty] = *layout.target;
+                const auto [left,top,width,height] = layout.hint;
+                const float dx = tx-pin.x, dy = ty-pin.y, length = hypotf(dx,dy);
+                const float radius = layout.marker.w/2-2;
+                for (float i=14;i<length-radius;i+=6)
+                    circle(pin.x+i*dx/length,pin.y+i*dy/length,1.1f,lilac);
+                // The leader starts on the rim, not at the free grip.
+                const float lx = std::clamp(tx,left+6,left+width-6)-tx;
+                const float ly = std::clamp(ty,top+6,top+height-6)-ty;
+                const float t = radius/(std::abs(lx)+std::abs(ly));
+                line({tx+t*lx,ty+t*ly},{tx+lx,ty+ly},lilac,1.5f);
+                for (float sx : {-1.f,1.f}) for (float sy : {-1.f,1.f}) {
+                    line({tx+radius*sx,ty},{tx,ty+radius*sy},ink,4);
+                    line({tx+radius*sx,ty},{tx,ty+radius*sy},lilac,2);
                 }
-                mark(proposed,mint,true);
-                if (!numeric) {
-                    float w = 246, h = 56;
-                    float u = std::clamp(q.x-w*.5f,10.f,W-w-10);
-                    float v = q.y > 170 ? q.y-h-36 : q.y+36;
-                    box(u,v,w,h,ink,6);
-                    text(u+12,v+15,L"自由落点   /   世界坐标  mm",15,mint);
-                    text(u+12,v+38,std::format(L"X {:.3f}   Y {:.3f}",draft->point[0],draft->point[1]),
-                         16,white,mono);
+                if (hud::distance(*layout.target,{q.x,q.y})>21) {
+                    circle(tx,ty,4,ink);
+                    circle(tx,ty,2,lilac);
                 }
-            } else if (visible(pin)) {
-                mark(points,amber,false);
+                box(left,top,width,height,ink,7);
+                const auto label = assist_mode=="model" ? L"AI 建议" :
+                                   assist_mode=="rule" ? L"规则提示" : L"测试替身";
+                text(left+12,top+20,std::wstring(label)+L" · 保持原高度",16,lilac);
+                box(left+177,top+8,36,24,key,4);
+                text(left+195,top+20,L"Tab",16,white,mono,wi::font::WIFALIGN_CENTER);
+                text(left+219,top+20,L"采纳",16,white);
+                layout_request = request->id;
+            }
+            if (layout.readout.w) {
+                const auto [u,v,w,h] = layout.readout;
+                box(u,v,w,h,ink,6);
+                text(u+12,v+15,L"自由落点   /   世界坐标  mm",15,mint);
+                auto value = std::format(L"X {:.3f}   Y {:.3f}",draft->point[0],draft->point[1]);
+                if (value.size()>25) value = std::format(L"X {:.4g} Y {:.4g}",draft->point[0],draft->point[1]);
+                text(u+12,v+38,value,16,white,mono);
             }
         } else if (visible(pin)) {
             if (previous_pin && !active) trace_pin(ui(viewport.project_mm(*previous_pin)),pin);
@@ -242,7 +253,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         }
     }
 
-    panel(Overlay::block,0,0,W,60,ink,0);
+    fixed_panel(0,Overlay::block,ink,0);
     for (int i = 0; i < 3; ++i) box(23+i*7.f,22-i*3.f,4,22,mint,1);
     text(57,30,L"GENESIS",25,white,bold);
     box(163,18,1,24,{75,99,117});
@@ -273,7 +284,8 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                 active ? (state == "completed" ? L"步进完成" : active->primary_finished ? L"校核中" : L"试摆中") :
                 state == "design" ? L"设计初态" : L"已复位";
     Color accent = draft ? mint : error ? danger : active ? mint : white;
-    panel(Overlay::block,22,80,225,last_alpha && !draft ? 128.f : 98.f,ink,8);
+    if (last_alpha && !draft) panel(Overlay::block,22,80,225,128,ink,8);
+    else fixed_panel(2,Overlay::block,ink,8);
     circle(42,103,4,accent);
     text(54,103,mode,19,accent);
     text(227,103,draft ? L"DRAFT" : serial && state != "design" ? std::format(L"RUN {:02}",serial) : L"OCCT",
@@ -296,11 +308,11 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         const bool enabled = assist_mode!="off";
         const auto feature = enabled_mode=="rule" ? L"规则提示" :
                              enabled_mode=="test" ? L"测试替身" : L"AI 建议";
-        panel(Overlay::assist,22,H-160,168,35,hot(22,H-160,168,35) ? key : ink,6);
+        fixed_panel(3,Overlay::assist,hot(22,H-160,168,35) ? key : ink);
         text(36,H-143,std::wstring(feature)+(enabled ? L"  开" : L"  关"),16,enabled ? mint : muted);
         box(147,H-153,30,21,key,4);
         text(162,H-143,L"F8",15,white,mono,wi::font::WIFALIGN_CENTER);
-        panel(Overlay::block,22,H-115,205,48,ink);
+        fixed_panel(4);
         circle(42,H-91,6,amber);
         circle(42,H-91,4,ink);
         text(57,H-91,L"转轴",16,white);
@@ -313,14 +325,14 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         if (size*metric < 24) size *= 5;
         else if (size*metric < 52) size *= 2;
         float span = metric*size;
-        panel(Overlay::block,W-174,H-115,152,48,ink,6);
+        fixed_panel(5);
         text(W-98,H-100,std::format(L"{:.4g} mm",size*1000),16,white,mono,wi::font::WIFALIGN_CENTER);
         box(W-98-span*.5f,H-81,span,1.5f,white);
         for (int i=0;i<=4;++i)
             box(W-98-span*.5f+i*span/4,H-84,1.5f,i%2 ? 4.f : 8.f,white);
     }
 
-    panel(Overlay::block,0,H-50,W,50,ink,0);
+    fixed_panel(1,Overlay::block,ink,0);
     if (active) box(0,H-52,W*float(frame.time_ns*1e-9/end_s),2,mint);
     if (draft) {
         text(24,H-25,numeric ? L"输入绝对坐标" : L"移动理想转轴",18,mint);
@@ -380,6 +392,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         panel(Overlay::block,W*.5f-222,78,444,42,ink);
         text(W*.5f,99,wide(edit_error),16,danger,chinese,wi::font::WIFALIGN_CENTER);
     }
+    if (live_grip) grip(*live_grip,mint,true);
     if (trace && mouse.x >= 0 && mouse.y >= 0) {
         // Show the actual Win32 pointer in recordings even if the OS cursor is omitted.
         const bool pressed = Clock::now()-click < std::chrono::milliseconds(250);

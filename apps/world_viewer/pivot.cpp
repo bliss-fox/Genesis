@@ -193,7 +193,7 @@ void Client::apply_edit(HWND h, bool accept) {
         draft->replace = true;
         return;
     }
-    if (accept && (!ghost || !ghost->presented || !current_request())) return;
+    if (accept && !acceptable()) return;
     const auto point = accept ? ghost->point : draft->point;
     try {
         if (!history.move(draft->base,point)) {

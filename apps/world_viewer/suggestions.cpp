@@ -129,13 +129,19 @@ void Client::update_assist() {
     inference->submit(request);
 }
 
+bool Client::acceptable() const {
+    return ghost && ghost->presented && request && layout_request == request->id &&
+           layout.show() && current_request();
+}
+
 void Client::present_assist(Clock::time_point presented) {
     if (!ghost) return;
-    if (ghost->drawn && !ghost->presented)
+    const bool visible = request && layout_request == request->id && layout.show();
+    if (visible && !ghost->presented)
         record("assist_visible",{{"request_id",request->id},{"candidate_id",ghost->id},
                {"latency_ms",milliseconds(presented-request->moved)},
                {"request_to_present_ms",milliseconds(presented-request->sent)}},presented);
-    ghost->presented = ghost->drawn;
+    ghost->presented = visible;
 }
 
 } // namespace genesis

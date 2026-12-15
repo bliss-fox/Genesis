@@ -1,6 +1,7 @@
 #pragma once
 #include "viewport.hpp"
 #include "assist.hpp"
+#include "pivot_layout.hpp"
 
 namespace genesis {
 
@@ -19,13 +20,14 @@ struct Edit {
     double path_mm{};
     int preference{};
     Clock::time_point moved{};
+    int readout_side = -1;
+    uint64_t received_moves{};
 };
 
 struct Ghost {
     XYZ point;
     std::string id;
-    bool drawn{}, presented{};
-    std::array<float,4> label_px{};
+    bool presented{};
 };
 
 class Client final : public wi::Application {
@@ -43,6 +45,10 @@ class Client final : public wi::Application {
     int request_serial{};
     assist::Ticket request;
     std::optional<Ghost> ghost;
+    hud::Layout layout;
+    int layout_request{};
+    double layout_ms{};
+    bool acceptable() const;
     void update_assist();
     void invalidate(const char* reason);
     void toggle_assist();

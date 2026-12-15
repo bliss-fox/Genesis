@@ -1,6 +1,6 @@
 """M2.1c native acceptance. Run with a Chinese keyboard layout and an idle desktop.
 
-Mouse movements are Win32 messages. The demo and three comparison conditions use
+Mouse movements are Win32 messages. The demo and C6 comparison conditions use
 the same explicit, logged last drag sample in world mm, before candidate creation.
 Intent, stale-response, fault and performance sessions use pixel drags throughout.
 """
@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+import assist_metrics
 import check_pivot
 import exercise_keyboard as keys
 import exercise_pivot as p
@@ -42,7 +43,14 @@ def launch(*args, **kwargs):
         thread = USER.GetWindowThreadProcessId(w.hwnd, ct.byref(pid))
         require(thread and pid.value == w.proc.pid and w.proc.poll() is None, "wrong process")
         if USER.GetForegroundWindow() != w.hwnd:
-            USER.SetForegroundWindow(w.hwnd)
+            # Same initial activation as the keyboard suite, before any input.
+            # A later loss of focus always raises; never resume an interrupted gesture.
+            if not USER.SetForegroundWindow(w.hwnd):
+                subprocess.run([
+                    "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                    "Add-Type -AssemblyName Microsoft.VisualBasic; "
+                    f"[Microsoft.VisualBasic.Interaction]::AppActivate({w.proc.pid})",
+                ], creationflags=subprocess.CREATE_NO_WINDOW, timeout=8, check=True)
             until = time.monotonic() + 5
             while USER.GetForegroundWindow() != w.hwnd and time.monotonic() < until:
                 time.sleep(0.05)
@@ -84,11 +92,12 @@ def rows(w, kind):
     return [e for e in w.rows() if e["event"] == kind]
 
 
-def drag(s, delta, samples=1, exact=None, hint=None):
+def drag(s, delta, samples=1, exact=None, hint=None, resume=None):
     w = s.w
-    start = point(s.row["pin_px"])
+    start = resume or point(s.row["pin_px"])
     end = (start[0] + delta[0], start[1] + delta[1])
-    w.send(LEFT, 1, start)
+    if resume is None:
+        w.send(LEFT, 1, start)
     for i in range(1, samples + 1):
         if samples > 1:
             time.sleep(0.019)
@@ -378,48 +387,58 @@ def intent(s):
 
 
 def comparison(s, mode):
-    """Automation proxy only. Fixed waits and screen capture affect completion time."""
+    """Record every attempt, including intentionally wrong Tab and any failed final design."""
     w = s.w
+    tasks = assist_metrics.plans(mode)
+    save(w.folder / "plan.json", tasks)
     s.keys("1")
-    level = [120, 15, 0]
-    end, frame = precise_drop(s, [120, 18, 0], level, mode, "preview")
-    if mode == "off":
-        check(s.keys("E"), edit_mode="numeric")
-        s.type("120")
-        check(s.keys("Tab"), field=1)
-        s.type("15")
-        s.keys("Enter")
-    else:
-        s.keys("Tab")
-    w.send(LEFT + 1, 0, end)
-    after = check(s.observe("release"), revision=2, pivot_mm=level, edit_mode="idle")
-    s.history(["move"])
-    first = rows(w, "edit_begin")[0]["wall_ms"]
-    commit = rows(w, "commit")[0]
-    require(commit["source"] == ("numeric" if mode == "off" else mode), "wrong source")
-    down = [e["vk"] for e in rows(w, "key_message")
-            if e["wall_ms"] > first and e["message"] == win.DOWN and not e["repeat"]]
-    visible = rows(w, "assist_visible")
-    require(len(visible) == int(mode != "off"), "unexpected suggestion frequency")
-    overlap = clipped = None
-    if visible:
-        x, y, width, height = frame["suggestion_rect"]
-        px, py = frame["draft_px"]
-        overlap = x <= px <= x + width and y <= py <= y + height
-        clipped = x < 0 or y < 0 or x + width > frame["width"] or y + height > frame["height"]
-    metrics = {
-        "mode": mode, "subject": "automation", "human_evidence": False,
-        "drag_to_commit_ms_including_script_waits": commit["wall_ms"] - first,
-        "operations_drag_plus_keypresses": 1 + len(down), "virtual_keys": down,
-        "invalid_actions_rejected_by_editor": len(rows(w, "edit_reject")),
-        "wrong_accepts": int(commit["source"] in ("model", "rule") and after["pivot_mm"] != level),
-        "undo_count": sum(e["action"] == "undo" for e in rows(w, "commit")),
-        "first_suggestion_ms": visible[0]["latency_ms"] if visible else None,
-        "label_covers_free_point": overlap, "label_clipped": clipped,
-        "human_help_needed": None, "pivot_mm": after["pivot_mm"],
-    }
-    save(w.folder / "comparison.json", metrics)
-    print("C6 automation only", metrics)
+    origin = read(w.folder / "view.json")["geometry"]["origin_mm"]
+
+    def move(mm, tag, hint=None, resume=None):
+        target = win.project(s.row, np.array(mm)-origin)
+        delta = np.subtract(target, resume or point(s.row["pin_px"])).tolist()
+        end = drag(s, delta, 20, exact=mm, hint=hint, resume=resume)
+        preview = s.observe(tag, 0.45)
+        w.shot(tag)
+        return end, preview
+
+    for task in tasks:
+        check(s.row, edit_mode="idle", pivot_mm=task["start_mm"], assist_mode=task["mode"])
+        tag = task["task"]
+        s.log(begin_task=tag, intent=task["initial_intent"])
+        start = s.row["wall_ms"]
+        end = None
+        if task["first_drop_mm"]:
+            end, _ = move(task["first_drop_mm"], tag + "-before")
+            s.log(changed_to=task["intent"])
+        end, frame = move(task["drop_mm"], tag, task["hint"], end)
+        if task["inject_wrong_accept"]:
+            s.keys("Tab")
+            w.send(LEFT + 1, 0, end)
+            s.observe("deliberate wrong acceptance")
+            s.keys("Z")
+            end, _ = move(task["drop_mm"], tag + "-correction")
+        elif task["intent"] == "defer":
+            s.keys("Esc")
+        elif task["intent"] == "level":
+            if frame.get("candidate_acceptable"):
+                s.keys("Tab")
+            else:
+                x, y, _ = task["target_mm"]
+                s.keys("E")
+                s.type(str(x))
+                s.keys("Tab")
+                s.type(str(y))
+                s.keys("Enter")
+        w.send(LEFT + 1, 0, end)
+        after = s.observe("release")
+        events = [e for e in w.rows() if start < e["wall_ms"] <= after["wall_ms"]]
+        begin = next((i for i, e in enumerate(events) if e["event"] == "edit_begin"), 0)
+        result = assist_metrics.record_trial(w.folder, task, events[begin:])
+        print("C6 automation only", tag, "wrong accepts", result["wrong_accepts"], flush=True)
+        if task != tasks[-1] and after["pivot_mm"] != task["start_mm"]:
+            s.log(setup="undo to restore initial condition")
+            s.keys("Z")
 
 
 def performance(s, mode):
@@ -442,47 +461,12 @@ def performance(s, mode):
         w.send(LEFT + 1, 0, path[-1])
         check(s.observe("release"), edit_mode="idle", revision=i + 1)
     save(w.folder / "sent.json", paths)
-    s.history(["move"] * 3)
-    # Independently run the original B5 gate before adding provider statistics.
     events = w.rows()
-    check_pivot.latency(w.folder, events)
-    metrics = []
-    for path, edit in zip(paths, rows(w, "edit_begin"), strict=True):
-        draft = edit["draft_id"]
-        relevant = [e for e in events if e.get("draft_id") == draft]
-        previews = [e for e in relevant if e["event"] == "preview"]
-        shown = [e for e in relevant if e["event"] == "present"]
-        first = {}
-        for e in shown:
-            first.setdefault(e["seq"], e)
-        delays = [first[e["seq"]]["wall_ms"] - e["input_ms"] for e in previews if e["seq"] in first]
-        displayed = [first[e["seq"]]["wall_ms"] for e in previews if e["seq"] in first]
-        intervals = np.diff([e["wall_ms"] for e in shown if displayed[0] <= e["wall_ms"] <= displayed[-1]])
-        requests = {e["request_id"] for e in relevant if e["event"] == "assist_request"}
-        related = [e for e in events if e.get("request_id") in requests]
-        replies = [e for e in related if e["event"] == "assist_reply"]
-        statuses = Counter(e["status"] for e in replies)
-        suggestions = [e["latency_ms"] for e in related if e["event"] == "assist_visible"]
-        if mode == "off":
-            require(not requests, "inference despite off mode")
-        else:
-            require(2 <= len(requests) < 10, "not exercising request coalescing")
-            expected = {"slow": "timeout", "disconnect": "disconnect"}.get(mode, "level")
-            require(expected in statuses, (mode, statuses))
-        metrics.append({
-            "mode": mode, "draft_id": draft, "sent": len(path), "accepted": len(previews),
-            "presented": len(delays), "unaccepted": len(path) - len(previews),
-            "coalesced_not_presented": len(previews) - len(delays),
-            "present_hz": 1000 / np.mean(intervals), "max_frame_ms": max(intervals),
-            "p50_ms": np.percentile(delays, 50), "p95_ms": np.percentile(delays, 95),
-            "worst_ms": max(delays), "requests": len(requests), "status_counts": dict(statuses),
-            "first_suggestion_ms": suggestions[0] if suggestions else None,
-            "inference_ms": [e["inference_ms"] for e in replies if e.get("inference_ms") is not None],
-            "stale": statuses["stale"], "timeouts": statuses["timeout"],
-            "failures": statuses["disconnect"] + statuses["invalid"] + statuses["unavailable"],
-            "width": shown[0]["width"], "height": shown[0]["height"], "dpi": shown[0]["dpi"],
-        })
+    metrics = assist_metrics.performance_rows(mode, paths, events)
     save(w.folder / "metrics.json", metrics)
+    s.history(["move"] * 3)
+    check_pivot.latency(w.folder, events)
+    assist_metrics.check_performance(metrics)
 
 
 def scenarios(only, kit):
@@ -505,8 +489,9 @@ def scenarios(only, kit):
         yield "reopen", normal("model"), lambda s: check(
             s.keys("Tab", delay=0.6), revision=1, suggestion_id="", edit_mode="idle")
     if only in (None, "comparison"):
-        for mode in ("off", "rule", "model"):
-            yield "comparison-" + mode, normal(mode) + ["--test-drag"], lambda s, m=mode: comparison(s, m)
+        for mode in ("off", "rule", "model", "control"):
+            opt = normal("model" if mode == "control" else mode)
+            yield "comparison-" + mode, opt + ["--test-drag"], lambda s, m=mode: comparison(s, m)
     if only in (None, "performance"):
         for mode in ("off", "rule", "model", "slow", "disconnect"):
             opt = test(mode) if mode in ("slow", "disconnect") else normal(mode)
