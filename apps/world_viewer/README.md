@@ -301,3 +301,5 @@ Windows 11 专业版 26200，Intel Core Ultra 9 285K，RTX 5060 Ti，驱动 32.0
 **回归**　构建命令及上面的完整回归通过。启用真实窗口的 pytest 143 项通过，TypeScript 类型检查退出码 0，前端 32 项测试通过。Rust 壳未改动。
 
 **首次验收范围**　单示例件，无项目装配或 BOM。未验证跨显示器 DPI 切换、实物材质、接触、STEP 输入、多体、超长运行或其他显卡。试摆与校核彼此独立，所有显示数据只读。支点移动与撤销重做的后续结果见 [B 组实测](#pivot)。
+
+C 组的默认入口按原有 `--only demo/intent/isolation/comparison/performance` 五组顺序使用各自的 Python 进程。Windows Capture 2.0.1 在录像线程退出后调用下个窗口的 `start_free_threaded` 实测出现访问冲突。隔离各组的采集生命周期，仍逐组检查退出码和全部 17 个会话，故障时保留该次记录并停止。所有组均须独占交互桌面。

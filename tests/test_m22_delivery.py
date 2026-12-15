@@ -61,3 +61,18 @@ def test_d14_reject_duplicate_json_members_and_nonfinite():
     for raw in (b'{"a":1,"a":2}', b'{"id":NaN}', b'{"revision":1e309}', b'{"x":1e-999}'):
         with pytest.raises(ValueError):
             recheck_m22.decode(raw)
+
+
+def test_c_suite_isolates_recorder_but_runs_every_original_group(tmp_path, monkeypatch):
+    import exercise_assist as assist
+    calls = []
+    argv = [assist.__file__, str(tmp_path), "--kit", str(tmp_path / "kit"),
+            "--viewer", "frozen/Genesis.exe", "--exe", "frozen/world_release.exe"]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(assist, "read", lambda path: pytest.fail("coordinator entered a live scenario"))
+    monkeypatch.setattr(assist.subprocess, "run", lambda cmd, *, check: calls.append((cmd, check)))
+    assist.main()
+    assert [cmd[-1] for cmd, _ in calls] == ["demo", "intent", "isolation", "comparison", "performance"]
+    for cmd, checked in calls:
+        assert checked and cmd[:3] == [sys.executable, "-B", "-u"]
+        assert cmd[3:-2] == argv and cmd[-2] == "--only"

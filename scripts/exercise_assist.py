@@ -576,9 +576,19 @@ def main():
     parser.add_argument("--kit", required=True, type=Path, help="M2.1, containing check_headless.py")
     parser.add_argument("--viewer", type=Path, default=win.APP)
     parser.add_argument("--exe", type=Path, default=win.ROOT / "build/world/world_release.exe")
-    parser.add_argument("--only", choices=("demo", "intent", "isolation", "comparison", "performance"))
+    groups = ("demo", "intent", "isolation", "comparison", "performance")
+    parser.add_argument("--only", choices=groups)
     parser.add_argument("--no-movie", action="store_true", help="repeat demo without the recorder")
     args = parser.parse_args()
+    if args.only is None:
+        # WGC 2.0.1 can fault in start_free_threaded on the next HWND after
+        # the recording worker exits. End its process before the next group.
+        for group in groups:
+            cmd = [sys.executable, "-B", "-u", __file__, *sys.argv[1:], "--only", group]
+            print("Starting", time.strftime("%Y-%m-%dT%H:%M:%S%z"), subprocess.list2cmdline(cmd), flush=True)
+            subprocess.run(cmd, check=True)
+            print("Finished", group, time.strftime("%Y-%m-%dT%H:%M:%S%z"), "exit 0", flush=True)
+        return
     win.APP, win.CASES = args.viewer.resolve(), args.kit.resolve() / "cases"
     exe = args.exe.resolve()
     require(read(win.CASES / "start.json") == read(check_pivot.CASES / "start.json"),
