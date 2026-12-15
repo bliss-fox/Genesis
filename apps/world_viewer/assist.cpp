@@ -112,11 +112,16 @@ Dispatcher::Dispatcher(Backend provider) : backend(std::move(provider)) {
 }
 
 Dispatcher::~Dispatcher() {
+    shutdown();
+}
+
+void Dispatcher::shutdown() {
     cancel();
     for (auto& worker : workers) worker.request_stop();
     available.notify_all();
     // jthreads join before the mailbox is destroyed. All installed adapters
     // are bounded CPU calls or cancellable waits (late injection <=350 ms).
+    for (auto& worker : workers) if (worker.joinable()) worker.join();
 }
 
 void Dispatcher::submit(Ticket request) {

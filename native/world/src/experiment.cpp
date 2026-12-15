@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <bcrypt.h>
+#include <icu.h>
 
 #include "experiment.hpp"
 #include "trajectory.hpp"
@@ -38,15 +39,13 @@ void fields(const json& object, std::initializer_list<std::string_view> allowed)
             throw std::invalid_argument("unsupported field " + key);
 }
 
-bool is_unicode_blank_or_invisible(char32_t cp) {
-    if (cp == 0x0020 || cp == 0x00A0 || cp == 0x1680 || cp == 0x180E ||
-        cp == 0x034F || cp == 0x061C || cp == 0xFEFF)
-        return true;
-    if (cp >= 0x2000 && cp <= 0x200F) return true;
-    if (cp >= 0x2028 && cp <= 0x202F) return true;
-    if (cp >= 0x205F && cp <= 0x206F) return true;
-    if (cp == 0x3000) return true;
-    return false;
+bool visible_base(UChar32 cp) {
+    // Windows ICU. A combining mark, format control or modifier may accompany
+    // a label but cannot establish one. BRAILLE PATTERN BLANK is classified So.
+    constexpr auto bases = (U_GC_L_MASK | U_GC_N_MASK | U_GC_P_MASK | U_GC_S_MASK)
+                         & ~(U_GC_LM_MASK | U_GC_SK_MASK);
+    return (U_GET_GC_MASK(cp) & bases) != 0 && cp != 0x2800 &&
+           !u_hasBinaryProperty(cp, UCHAR_DEFAULT_IGNORABLE_CODE_POINT);
 }
 
 void validate_utf8_text(std::string_view value, const char* key) {
@@ -91,7 +90,7 @@ void validate_utf8_text(std::string_view value, const char* key) {
         i += len;
         if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp <= 0x9F))
             throw std::invalid_argument(std::string(key) + " must not contain control characters");
-        if (!is_unicode_blank_or_invisible(cp)) has_visible = true;
+        if (visible_base(cp)) has_visible = true;
     }
     if (!has_visible)
         throw std::invalid_argument(std::string(key) + " must not be blank");
@@ -854,12 +853,10 @@ std::string History::next_hinge_id() const {
 }
 
 struct PreparedPartCommit::Impl {
+    std::weak_ptr<History::State> owner;
     View base;
-    History::State::Entry entry;
     View view;
-    std::size_t next_rev = 0;
-    std::size_t next_geom_rev = 0;
-    std::string part_id;
+    std::shared_ptr<History::State> successor;
 };
 
 View PreparedPartCommit::view() const {
@@ -876,7 +873,6 @@ PreparedPartCommit History::prepare_part_commit(const View& base, const View& ca
         throw std::invalid_argument("new creation must use a fresh part id");
 
     const auto next_geom_rev = state->geom_serial + 1;
-    const auto next_rev = state->revision_serial + 1;
     auto compiled = std::make_shared<State::CompiledPart>();
     compiled->part = candidate->part;
     compiled->props = candidate->props;
@@ -897,41 +893,44 @@ PreparedPartCommit History::prepare_part_commit(const View& base, const View& ca
     compiled->mesh["geometry_key"] = geometry_key(key_probe);
     next.compiled = std::move(compiled);
 
-    View materialized = State::materialize(next, next_rev);
     auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->owner = state;
     impl->base = base;
-    impl->entry = std::move(next);
-    impl->view = std::move(materialized);
-    impl->next_rev = next_rev;
-    impl->next_geom_rev = next_geom_rev;
-    impl->part_id = part_id;
+    impl->successor = std::make_shared<State>(*state);
+    auto& after = *impl->successor;
+    after.issued_part_ids.insert(part_id);
+    after.future.clear();
+    after.commit_entry(std::move(next), after.past);
+    after.geom_serial = next_geom_rev;
+    ++after.part_serial;
+    impl->view = after.current;
     return PreparedPartCommit{std::move(impl)};
 }
 
+PreparedPartCommit History::prepare_navigation(bool undo) const {
+    if (undo ? !can_undo() : !can_redo()) return {};
+    auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->owner = state;
+    impl->base = state->current;
+    impl->successor = std::make_shared<State>(*state);
+    auto& after = *impl->successor;
+    auto& from = undo ? after.past : after.future;
+    after.commit_entry(std::move(from.back()), undo ? after.future : after.past);
+    from.pop_back();
+    impl->view = after.current;
+    return PreparedPartCommit{std::move(impl)};
+}
+
+bool History::try_publish(const PreparedPartCommit& prepared) noexcept {
+    const auto& p = prepared.impl;
+    if (!state || !p || p->owner.lock() != state || p->base != state->current) return false;
+    state = p->successor;
+    return true;
+}
+
 void History::publish_part_commit(const PreparedPartCommit& prepared) {
-    if (!state || !prepared || !prepared.impl)
-        throw std::invalid_argument("missing prepared part commit");
-    const auto& p = *prepared.impl;
-    if (!p.base || p.base != state->current ||
-        p.next_rev != state->revision_serial + 1 ||
-        p.next_geom_rev != state->geom_serial + 1 ||
-        state->issued_part_ids.contains(p.part_id)) {
-        throw std::invalid_argument("stale design base");
-    }
-    state->past.reserve(state->past.size() + 1);
-    auto inserted = state->issued_part_ids.insert(p.part_id);
-    try {
-        state->past.push_back(state->current_entry);
-        state->current_entry = p.entry;
-        state->current = p.view;
-        state->revision_serial = p.next_rev;
-        state->future.clear();
-        state->geom_serial = p.next_geom_rev;
-        ++state->part_serial;
-    } catch (...) {
-        if (inserted.second) state->issued_part_ids.erase(inserted.first);
-        throw;
-    }
+    if (!prepared) throw std::invalid_argument("missing prepared part commit");
+    if (!try_publish(prepared)) throw std::invalid_argument("stale design base");
 }
 
 void History::commit_part(const View& base, const View& candidate) {

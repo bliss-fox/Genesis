@@ -11,6 +11,15 @@ namespace {
 constexpr XYZ xy_origin{0.0, 0.0, 0.0};
 constexpr XYZ xy_normal{0.0, 0.0, 1.0};
 constexpr auto parallel_msg = "视线与 XY 创作面接近平行，请换视角后再落点";
+constexpr double max_thickness_mm = 1e6;
+
+constexpr double thickness_from_pixels(double start, double dy, double dpi, double minimum) {
+    return std::clamp(start + dy * (24.0 / dpi), minimum, max_thickness_mm);
+}
+static_assert(thickness_from_pixels(8, 40, 96, 1e-6) == 18);
+static_assert(thickness_from_pixels(8, -12, 144, 1e-6) == 6);
+static_assert(thickness_from_pixels(0.1, 0, 168, 1e-6) == 0.1);
+static_assert(thickness_from_pixels(8, -300, 192, 1e-6) == 1e-6);
 
 double pt_seg_dist(double px, double py, double ax, double ay, double bx, double by) {
     const double dx = bx - ax, dy = by - ay;
@@ -61,7 +70,7 @@ bool parse_finite_number(const std::string& text, bool unconfirmed, double& valu
     return true;
 }
 
-void edit_utf8_field(std::string& text, bool& replace, bool& unconfirmed, wchar_t c, unsigned count) {
+void edit_utf8_field(std::string& text, bool& replace, bool& unconfirmed, wchar_t c, unsigned count, bool normalize) {
     if (!count) count = 1;
     if (replace) {
         text.clear();
@@ -74,8 +83,8 @@ void edit_utf8_field(std::string& text, bool& replace, bool& unconfirmed, wchar_
             text.erase(first);
         }
     } else {
-        if (c >= L'０' && c <= L'９') c = L'0' + (c - L'０');
-        if (c == L'．') c = L'.';
+        if (normalize && c >= L'０' && c <= L'９') c = L'0' + (c - L'０');
+        if (normalize && c == L'．') c = L'.';
         char bytes[4];
         const int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, &c, 1, bytes, 4, nullptr, nullptr);
         if (n && c >= L' ') {
@@ -183,28 +192,48 @@ void Client::creation_begin_thickness_drag(HWND h, POINT anchor, bool by_key) {
     if (creation->thickness_dragging) return;
     creation->thickness_dragging = true;
     creation->thickness_drag_by_key = by_key;
+    creation->drag_owner = h;
+    ++creation->gesture;
+    creation->drag_dpi = canvas.GetDPI();
     creation->drag_anchor = anchor;
     creation->drag_start_thickness = creation->thickness_mm;
     creation->drag_start_thickness_raw = creation->thickness_raw;
+    creation->drag_start_source = creation->thickness_source;
+    creation->drag_start_typed = creation->thickness_typed;
     if (!by_key && h && GetCapture() != h) SetCapture(h);
+    if (!by_key && GetCapture() != h) {
+        creation_revert_thickness_drag(h, "capture_failed");
+        return;
+    }
+    record("thickness_drag_begin", {{"draft_id", creation->id}, {"gesture", creation->gesture},
+            {"by_key", by_key}, {"anchor_px", {anchor.x, anchor.y}}, {"dpi", creation->drag_dpi},
+            {"thickness_mm", creation->thickness_mm}, {"thickness_raw", creation->thickness_raw}});
 }
 
 void Client::creation_finish_thickness_drag(HWND h, bool by_key) {
     if (!creation || creation->stage != CreationStage::extrude || !creation->thickness_dragging) return;
-    if (creation->thickness_drag_by_key != by_key) return;
+    if (creation->thickness_drag_by_key != by_key || h != creation->drag_owner) return;
     // Clear flag BEFORE ReleaseCapture() because ReleaseCapture synchronously sends WM_CAPTURECHANGED.
     creation->thickness_dragging = false;
     creation->thickness_drag_by_key = false;
+    creation->drag_owner = nullptr;
+    record("thickness_drag_end", {{"draft_id", creation->id}, {"gesture", creation->gesture},
+            {"thickness_mm", creation->thickness_mm}, {"thickness_raw", creation->thickness_raw},
+            {"source", creation->thickness_source}});
     if (!by_key && h && !orbiting && !grabbed && GetCapture() == h) ReleaseCapture();
 }
 
-void Client::creation_revert_thickness_drag(HWND h, const char* reason) {
+void Client::creation_revert_thickness_drag(HWND, const char* reason) {
     if (!creation || !creation->thickness_dragging) return;
     const bool was_key = creation->thickness_drag_by_key;
+    HWND h = creation->drag_owner;
+    creation->drag_owner = nullptr;
     creation->thickness_dragging = false;
     creation->thickness_drag_by_key = false;
     creation->thickness_mm = creation->drag_start_thickness;
     creation->thickness_raw = creation->drag_start_thickness_raw;
+    creation->thickness_source = creation->drag_start_source;
+    creation->thickness_typed = creation->drag_start_typed;
     viewport.set_preview_thickness(creation->thickness_mm);
     if (!was_key && h && !orbiting && !grabbed && GetCapture() == h) ReleaseCapture();
     record("thickness_drag_revert", {{"draft_id", creation->id}, {"reason", reason},
@@ -216,9 +245,10 @@ void Client::revoke_active_build(const char* reason, bool return_to_extrude) {
         active_build->cancelled = true;
         active_build->cancel_reason = reason;
         active_build->worker.request_stop();
+        const int job_id = active_build->id;
         retired_builds.push_back(std::move(active_build));
         ++generation;
-        record("build_cancel", {{"draft_id", creation ? creation->id : 0}, {"reason", reason}});
+        record("build_cancel", {{"job_id", job_id}, {"draft_id", creation ? creation->id : 0}, {"reason", reason}});
     }
     if (return_to_extrude && creation && creation->stage == CreationStage::building) {
         creation->stage = CreationStage::extrude;
@@ -331,11 +361,15 @@ void Client::creation_pointer_move(POINT pos, Clock::time_point input) {
         if (!creation->thickness_dragging || creation->numeric) return;
         ++creation->received_moves;
         const double delta_px = double(creation->drag_anchor.y - pos.y);
-        const double mm_per_px = 0.25 / std::max(0.5, double(canvas.GetDPIScaling()));
-        const double next_t = std::clamp(creation->drag_start_thickness + delta_px * mm_per_px, 0.5, 5000.0);
+        const double next_t = thickness_from_pixels(creation->drag_start_thickness, delta_px,
+            creation->drag_dpi, world::geometry_limits().min_thickness_mm);
         if (next_t != creation->thickness_mm) {
             creation->thickness_mm = next_t;
-            creation->thickness_raw = std::format("{:.17g}", next_t);
+            const bool original = next_t == creation->drag_start_thickness;
+            creation->thickness_raw = original ? creation->drag_start_thickness_raw : std::format("{:.17g}", next_t);
+            creation->thickness_source = original ? creation->drag_start_source :
+                (creation->thickness_drag_by_key ? "D" : "pointer");
+            creation->thickness_typed = original ? creation->drag_start_typed : json(nullptr);
             creation->error.clear();
             edit_error.clear();
             viewport.set_preview_thickness(next_t);
@@ -481,8 +515,12 @@ bool Client::creation_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_p
             return true;
         }
         SketchPoint pt{(*plane)[0], (*plane)[1],
-                       std::format("{:.6f}", (*plane)[0]),
-                       std::format("{:.6f}", (*plane)[1]), "pointer"};
+                       std::format("{:.17g}", (*plane)[0]),
+                       std::format("{:.17g}", (*plane)[1]), "pointer"};
+        pt.provenance = {{"mouse_px", {pos.x, pos.y}}, {"plane", "XY@Z=0"},
+                         {"width", canvas.GetPhysicalWidth()}, {"height", canvas.GetPhysicalHeight()},
+                         {"dpi", canvas.GetDPI()}};
+        viewport.camera_info(pt.provenance);
         creation->points.push_back(pt);
         creation->error.clear();
         edit_error.clear();
@@ -493,7 +531,7 @@ bool Client::creation_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_p
                 {"projected_px", {proj.x, proj.y}}, {"raw", {pt.raw_x, pt.raw_y}},
                 {"source", "pointer"}, {"width", canvas.GetPhysicalWidth()},
                 {"height", canvas.GetPhysicalHeight()}, {"dpi", canvas.GetDPI()}};
-        viewport.camera_info(ev);
+        ev.update(pt.provenance);
         record("sketch_point", std::move(ev), input);
         return true;
     }
@@ -541,7 +579,10 @@ bool Client::creation_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_p
     return true;
 }
 
-void Client::creation_pointer_up(HWND h, POINT) {
+void Client::creation_pointer_up(HWND h, POINT pos) {
+    if (!creation || !creation->thickness_dragging || creation->thickness_drag_by_key ||
+        creation->drag_owner != h) return;
+    creation_pointer_move(pos, Clock::now());
     creation_finish_thickness_drag(h, false);
 }
 
@@ -553,6 +594,7 @@ void Client::creation_number_entry(int field) {
         creation->numeric = true;
         creation->unconfirmed = {false, false};
         creation->field_edited = {false, false};
+        creation->typed = {};
         creation->has_initial_numeric = {false, false};
         creation->initial_numeric_values = {0.0, 0.0};
         creation->initial_numeric_raw = {"", ""};
@@ -662,7 +704,7 @@ bool Client::creation_parse_entry(bool confirming) {
             creation->error = edit_error = err;
             return false;
         }
-        if (v0 < world::geometry_limits().min_thickness_mm || v0 > 1e6) {
+        if (v0 < world::geometry_limits().min_thickness_mm || v0 > max_thickness_mm) {
             if (confirming) creation->field = 0;
             creation->error = edit_error = "厚度必须为有限正数 (mm)";
             return false;
@@ -687,8 +729,10 @@ bool Client::creation_parse_entry(bool confirming) {
 void Client::creation_edit_char(wchar_t c, unsigned count) {
     if (!creation || !creation->numeric || creation->composing) return;
     creation->field_edited[creation->field] = true;
+    bool replace = creation->replace, unconfirmed = creation->unconfirmed[creation->field];
+    edit_utf8_field(creation->typed[creation->field], replace, unconfirmed, c, count, false);
     edit_utf8_field(creation->buffer[creation->field], creation->replace,
-                    creation->unconfirmed[creation->field], c, count);
+                    creation->unconfirmed[creation->field], c, count, true);
     creation_parse_entry(false);
 }
 
@@ -735,6 +779,8 @@ void Client::creation_confirm_numeric() {
 
     if (creation->stage == CreationStage::sketch) {
         SketchPoint pt{v0, v1, raw0, raw1, "numeric"};
+        pt.provenance["typed"] = {creation->field_edited[0] ? json(creation->typed[0]) : json(nullptr),
+                                  creation->field_edited[1] ? json(creation->typed[1]) : json(nullptr)};
         creation->points.push_back(pt);
         creation->numeric = false;
         creation->error.clear();
@@ -745,6 +791,7 @@ void Client::creation_confirm_numeric() {
                 {"point_mm", {pt.x_mm, pt.y_mm, 0.0}}, {"projected_px", {proj.x, proj.y}},
                 {"raw", {pt.raw_x, pt.raw_y}}, {"source", "numeric"}};
         viewport.camera_info(ev);
+        ev.update(pt.provenance);
         record("sketch_point", std::move(ev));
         return;
     }
@@ -753,12 +800,15 @@ void Client::creation_confirm_numeric() {
         if (creation->field_edited[0]) {
             creation->thickness_mm = v0;
             creation->thickness_raw = raw0;
+            creation->thickness_source = "numeric";
+            creation->thickness_typed = creation->typed[0];
             viewport.set_preview_thickness(v0);
         }
         if (creation->field_edited[1] || !creation->density_confirmed) {
             const bool density_changed = !creation->density_confirmed || raw1 != creation->density_raw;
             creation->density_kg_m3 = v1;
             creation->density_raw = raw1;
+            creation->density_typed = creation->typed[1];
             if (density_changed || creation->density_source.empty())
                 creation->density_source = "用户输入";
             creation->density_confirmed = true;
@@ -807,7 +857,7 @@ void Client::creation_close_contour() {
     viewport.set_preview_contour(outline_vec(creation->points), creation->thickness_mm);
     json raw_pts = json::array();
     for (const auto& p : creation->points)
-        raw_pts.push_back({{"x", p.raw_x}, {"y", p.raw_y}, {"source", p.source}});
+        raw_pts.push_back(p.evidence());
     record("sketch_closed", {{"draft_id", creation->id}, {"vertex_count", creation->points.size()},
                              {"outline_mm", outline_json(creation->points)}, {"raw_points", raw_pts}});
 }
@@ -837,6 +887,7 @@ void Client::creation_select_preset(double density, const std::string& source) {
     creation->density_kg_m3 = density;
     creation->density_raw = std::format("{:.6g}", density);
     creation->density_source = source;
+    creation->density_typed = nullptr;
     creation->density_confirmed = true;
     creation->error.clear();
     edit_error.clear();
@@ -847,6 +898,8 @@ void Client::creation_select_preset(double density, const std::string& source) {
 void Client::creation_begin_build() {
     if (!creation || creation->stage != CreationStage::extrude) return;
     if (active_build) return; // Double-click guard: strictly one build transaction at a time.
+    if (creation->thickness_dragging)
+        creation_finish_thickness_drag(creation->drag_owner, creation->thickness_drag_by_key);
     if (creation->base != design || creation->generation != generation) {
         cancel_creation("stale");
         reject_creation("设计已变化，请重新创作");
@@ -881,18 +934,21 @@ void Client::creation_begin_build() {
     };
     json raw_pts = json::array();
     for (const auto& p : creation->points)
-        raw_pts.push_back({{"x", p.raw_x}, {"y", p.raw_y}, {"source", p.source}});
+        raw_pts.push_back(p.evidence());
     json raw_input{
         {"part_id", part_id},
         {"outline_raw", raw_pts},
         {"thickness_raw", creation->thickness_raw},
         {"thickness_unit", "mm"},
+        {"thickness_source", creation->thickness_source},
+        {"thickness_typed", creation->thickness_typed},
+        {"density_typed", creation->density_typed},
         {"density_raw", creation->density_raw},
         {"density_unit", "kg/m^3"},
         {"density_source", creation->density_source}
     };
 
-    const bool fail_this = test_build_fail || test_build_fail_once;
+    const bool fail_this = test_build_fail || test_build_fail_once || build_serial + 1 == test_build_fail_at;
     test_build_fail_once = false;
     creation->stage = CreationStage::building;
     creation->thickness_dragging = false;
@@ -912,6 +968,10 @@ void Client::harvest_builds(bool closing) {
     auto finish_job = [&](BuildJob& job) {
         if (job.reported) return;
         job.reported = true;
+        record("build_delivery", {{"job_id", job.id}, {"draft_id", job.draft_id},
+               {"base_revision", world::view_data(job.base).at("revision")}, {"job_generation", job.generation},
+               {"part_id", job.part_design.at("id")}, {"candidate_ready", bool(job.candidate)},
+               {"submitted_ms", elapsed_ms(job.submitted_at)}});
         const bool is_active = active_build.get() == &job;
         const bool applicable = is_active && !closing && !closing_state && !job.cancelled.load() &&
             job.base == design && job.generation == generation &&
@@ -946,59 +1006,13 @@ void Client::harvest_builds(bool closing) {
             return;
         }
 
-        const bool fail_gpu_prep = (test_gpu_prep_fail_at > 0 && job.id == test_gpu_prep_fail_at);
-        if (fail_gpu_prep) test_gpu_prep_fail_at = 0;
-        PreparedPartGpu staged_gpu;
-        try {
-            staged_gpu = viewport.prepare_part_gpu(prepared_commit.view(), fail_gpu_prep);
-        } catch (const std::exception& ex) {
-            record("build_result", {{"job_id", job.id}, {"draft_id", job.draft_id},
-                                    {"applied", false}, {"reason", "gpu_prep_failed"},
-                                    {"diagnostic", ex.what()}});
-            creation->stage = CreationStage::extrude;
-            reject_creation(std::string("GPU 渲染资源准备失败：") + ex.what());
-            return;
-        }
-
-        const bool abort_publish = (test_publish_abort_at > 0 && job.id == test_publish_abort_at);
-        if (abort_publish) test_publish_abort_at = 0;
-        if (abort_publish || closing || closing_state || job.cancelled.load() ||
-            job.base != design || job.generation != generation) {
-            viewport.discard_prepared_part(staged_gpu, graphicsDevice.get());
-            const std::string err = abort_publish
-                ? "发布前一致性检查中止 (--test-publish-abort-once)"
-                : "发布前状态已变更，未提交本次建形";
-            record("build_result", {{"job_id", job.id}, {"draft_id", job.draft_id},
-                                    {"applied", false},
-                                    {"reason", abort_publish ? "publish_aborted" : "stale"},
-                                    {"diagnostic", err}});
-            creation->stage = CreationStage::extrude;
-            reject_creation(err);
-            return;
-        }
-
         double gpu_upload_ms = 0.0;
-        try {
-            history.publish_part_commit(prepared_commit);
-            gpu_upload_ms = viewport.activate_prepared_part(staged_gpu, history.current(), graphicsDevice.get());
-        } catch (const std::exception& ex) {
-            viewport.discard_prepared_part(staged_gpu, graphicsDevice.get());
-            record("build_result", {{"job_id", job.id}, {"draft_id", job.draft_id},
-                                    {"applied", false}, {"reason", "publish_failed"},
-                                    {"diagnostic", ex.what()}});
-            creation->stage = CreationStage::extrude;
-            reject_creation(ex.what());
-            return;
-        }
-
-        const auto part_id = job.part_design.at("id").get<std::string>();
-        part_raw_inputs[part_id] = job.raw_input;
-        viewport.clear_preview(graphicsDevice.get());
+        if (!publish_geometry(prepared_commit, "create_part", &job, gpu_upload_ms)) return;
+        const auto& part_id = viewport.part_id;
         const double commit_ms = std::chrono::duration<double, std::milli>(
             Clock::now() - job.submitted_at).count();
         const bool cold = (++completed_builds == 1);
         const int draft_id = creation->id;
-        changed("create_part", "creation", &job.raw_input);
         const size_t rev = world::view_data(design).at("revision").get<size_t>();
         record("build_result", {{"job_id", job.id}, {"draft_id", draft_id}, {"applied", true},
                                 {"revision", rev}, {"part_id", part_id}, {"cold_build", cold},
@@ -1015,12 +1029,22 @@ void Client::harvest_builds(bool closing) {
         creation.reset();
     };
 
+    // Hold only the completed CPU candidate, never the OCCT thread. A retry
+    // goes through the normal publication path before the retired delivery.
+    if (test_hold_first_build && !closing && active_build && active_build->id == 1 && active_build->done) {
+        if (!build_held) {
+            build_held = true;
+            record("build_held", {{"job_id", 1}, {"candidate_ready", bool(active_build->candidate)}});
+        }
+        return;
+    }
     if (active_build && (active_build->done || closing)) {
         if (closing) active_build->worker.join();
         finish_job(*active_build);
         active_build.reset();
     }
     std::erase_if(retired_builds, [&](auto& job) {
+        if (!closing && test_hold_first_build && job->id == 1 && !completed_builds) return false;
         if (closing) job->worker.join();
         if (!job->done) return false;
         finish_job(*job);
@@ -1110,7 +1134,6 @@ bool Client::creation_key_down(HWND h, WPARAM key, bool repeat) {
             creation_revert_thickness_drag(h, "back");
             creation_back_to_sketch();
         } else if (key == VK_RETURN) {
-            creation_finish_thickness_drag(h, true);
             creation_begin_build();
         }
         return true;

@@ -11,4 +11,21 @@
       <ProcessorNumber>$(GenesisJobs)</ProcessorNumber>
     </ClCompile>
   </ItemDefinitionGroup>
+  <!-- Compile a checked copy of the pinned mesh implementation. Keep the
+       upstream checkout pristine and refuse an unrecognized implementation. -->
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'WickedEngine_Windows'">
+    <GenesisAdapter>$(MSBuildThisFileDirectory)checked_mesh.ps1</GenesisAdapter>
+    <GenesisMeshSource>$(MSBuildProjectDirectory)\wiScene_Components.cpp</GenesisMeshSource>
+    <GenesisCheckedMesh>$(MSBuildThisFileDirectory)..\..\build\viewer-deps\genesis\wiScene_Components.cpp</GenesisCheckedMesh>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'WickedEngine_Windows'">
+    <ClCompile Remove="$(GenesisMeshSource)" />
+    <ClCompile Include="$(GenesisCheckedMesh)">
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemGroup>
+  <Target Name="GenerateGenesisMesh" BeforeTargets="PrepareForBuild"
+          Condition="'$(MSBuildProjectName)' == 'WickedEngine_Windows'">
+    <Exec Command="pwsh.exe -NoProfile -File &quot;$(GenesisAdapter)&quot; -Source &quot;$(GenesisMeshSource)&quot; -Destination &quot;$(GenesisCheckedMesh)&quot;" />
+  </Target>
 </Project>

@@ -32,7 +32,7 @@ void Client::invalidate(const char* reason) {
 }
 
 bool Client::eligible() const {
-    if (assist_mode == "off" || !design || !world::view_has_hinge(design) || creation ||
+    if (closing_state || assist_mode == "off" || !design || !world::view_has_hinge(design) || creation ||
         !grabbed || orbiting || active || !draft || draft->numeric ||
         draft->base != design || draft->generation != generation || !draft->seq ||
         !draft->projectable || !edit_error.empty() || viewport.selected != viewport.hinge_id)
@@ -89,7 +89,17 @@ void Client::update_assist() {
         record("assist_reply",{{"request_id",request->id},{"status","timeout"},{"raw",""},
                                {"inference_ms",nullptr},{"elapsed_ms",milliseconds(now-request->sent)}});
     }
-    for (const auto& reply : inference->poll()) {
+    auto replies = inference->poll();
+    if (held_reply && (!test_hold_first_reply || closing_state)) {
+        replies.push_back(std::move(*held_reply));
+        held_reply.reset();
+    }
+    for (auto& reply : replies) {
+        if (test_hold_first_reply && !closing_state && reply.ticket->id == 1) {
+            held_reply = std::move(reply);
+            record("assist_held", {{"request_id", 1}});
+            continue;
+        }
         // The same coordinates in another window, version or gesture cannot
         // satisfy this identity check. Only one terminal reply per ticket.
         std::string status = "stale";
@@ -108,7 +118,7 @@ void Client::update_assist() {
             {"provider",inference->name()},{"raw",reply.answer.raw},{"model_intent",reply.answer.model_intent},
             {"inference_ms",reply.inference_ms},{"elapsed_ms",milliseconds(now-reply.ticket->sent)}});
     }
-    if (request || !draft || !draft->seq || draft->numeric || orbiting || assist_mode=="off" ||
+    if (closing_state || request || !draft || !draft->seq || draft->numeric || orbiting || assist_mode=="off" ||
         now-draft->moved < assist::stable || !eligible()) return;
     auto input = context();
     if (!std::isfinite(input.distance_px)) return;

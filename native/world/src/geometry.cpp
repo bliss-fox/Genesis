@@ -3,6 +3,7 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
@@ -152,11 +153,24 @@ GProp_GProps measure(const TopoDS_Shape& shape, const std::string& field) {
 
 // Per-face nodes keep the sharp sides of extrusions separate. Apply OCCT's
 // locations before exporting outward CCW triangles in the sketch's local mm.
-Mesh triangulate(const TopoDS_Shape& solid) {
-    BRepMesh_IncrementalMesh mesher(solid, 0.01, false, 0.25, false);
+Mesh triangulate(const TopoDS_Shape& solid, double thickness_mm) {
+    // OCCT can omit narrow side faces below the display deflection. Mesh
+    // a uniformly scaled copy of that exact solid in those cases. Powers
+    // of two preserve binary coordinates on the return to local mm. The
+    // B-Rep used for integration, booleans and validity is never rescaled.
+    constexpr double deflection_mm = 0.01;
+    const double scale = thickness_mm < deflection_mm
+        ? std::ldexp(1., std::ilogb(deflection_mm / thickness_mm) + 1) : 1.;
+    TopoDS_Shape display = solid;
+    if (scale > 1.) {
+        gp_Trsf grow;
+        grow.SetScale(gp_Pnt(), scale);
+        display = BRepBuilderAPI_Transform(solid, grow, true).Shape();
+    }
+    BRepMesh_IncrementalMesh mesher(display, deflection_mm, false, 0.25, false);
     if (!mesher.IsDone()) throw std::runtime_error("OCCT display meshing failed");
     Mesh mesh;
-    for (TopExp_Explorer faces(solid, TopAbs_FACE); faces.More(); faces.Next()) {
+    for (TopExp_Explorer faces(display, TopAbs_FACE); faces.More(); faces.Next()) {
         const auto& face = TopoDS::Face(faces.Current());
         TopLoc_Location location;
         const auto& poly = BRep_Tool::Triangulation(face, location);
@@ -166,7 +180,7 @@ Mesh triangulate(const TopoDS_Shape& solid) {
         const auto& transform = location.Transformation();
         for (int i = 1; i <= poly->NbNodes(); ++i) {
             const auto p = poly->Node(i).Transformed(transform);
-            mesh.vertices_mm.push_back({p.X(), p.Y(), p.Z()});
+            mesh.vertices_mm.push_back({p.X() / scale, p.Y() / scale, p.Z() / scale});
         }
         for (int i = 1; i <= poly->NbTriangles(); ++i) {
             int a, b, c;
@@ -362,7 +376,7 @@ MassProperties compile_geometry(const Part& part, Mesh* mesh, GeometryTimings* t
         const auto t1 = Clock::now();
         if (timings) timings->occt_build_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         if (mesh) {
-            *mesh = triangulate(shape);
+            *mesh = triangulate(shape, part.thickness_mm);
             const auto t2 = Clock::now();
             if (timings) timings->occt_mesh_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
         }

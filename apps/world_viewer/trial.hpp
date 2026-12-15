@@ -34,6 +34,8 @@ public:
     std::string status, evaluation, trajectory, diagnostic; // read only after done
     size_t shown = 0, skipped = 0; // UI only
     bool reported = false;
+    std::string revoked; // UI thread only, including the interval after normal release
+    bool held = false;
     Clock::time_point deliver_after{}; // optional test-only delay on the UI thread
     std::jthread worker; // joined before destroying slots
 

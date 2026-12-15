@@ -36,6 +36,7 @@ double Client::elapsed_ms(Clock::time_point time) const {
 }
 
 void Client::record(const char* kind, json data, Clock::time_point time) {
+    data["event_number"] = ++event_number;
     data["event"] = kind;
     data["run"] = active ? active->id : 0;
     data["generation"] = generation;
@@ -162,7 +163,25 @@ void Client::start() {
     record("start", {{"source", "Chrono"}, {"run_id", session + "-" + std::to_string(serial)}});
 }
 
+void Client::begin_close(const char* reason) {
+    if (closing_state) return;
+    closing_state = quit = true;
+    ++generation;
+    record("closing_begin", {{"reason", reason}});
+}
+
 void Client::release(const char* reason) {
+    const bool abnormal = std::string_view(reason) != "space";
+    auto revoke = [&](Trial& run) {
+        if (run.reported || !run.revoked.empty() || run.id != serial || run.source != design) return;
+        run.revoked = reason;
+        record("result_revoke", {{"result_run", run.id}, {"result_generation", run.generation}, {"reason", reason}});
+        state = "design";
+    };
+    if (abnormal) {
+        for (auto& run : retired) revoke(*run);
+        if (active) revoke(*active);
+    }
     if (!active) return;
     record("release", {{"reason", reason}, {"done", active->done.load()},
                        {"time_us", frame.time_ns / 1000}, {"skipped", active->skipped}});
@@ -170,7 +189,7 @@ void Client::release(const char* reason) {
     active->deliver_after = Clock::now() + std::chrono::milliseconds(delay_result_ms);
     if (!active->done) {
         active->worker.request_stop();
-        state = "stopping";
+        if (!abnormal) state = "stopping";
     }
     retired.push_back(std::move(active));
     frame = initial;
@@ -182,15 +201,21 @@ void Client::harvest(bool closing) {
         run.reported = true;
         // A release may still receive its own final verdict while the window stays open.
         // Closing or any revision/generation advance strictly revokes application rights.
-        const bool applicable = !closing && !closing_state &&
+        const bool applicable = !closing && !closing_state && run.revoked.empty() &&
             run.source == design && run.id == serial &&
             generation == run.generation + (active.get() == &run ? 0 : 1);
+        const auto& source = world::view_data(run.source);
         json ev{{"result_run", run.id}, {"status", run.status}, {"diagnostic", run.diagnostic},
+                {"run_id", session + "-" + std::to_string(run.id)}, {"work_id", "work-" + session},
+                {"result_part_id", source.at("design").at("part").at("id")},
+                {"result_geometry_revision", source.at("geometry").at("revision")},
+                {"result_geometry_key", source.at("mesh").at("geometry_key")},
+                {"result_experiment_fingerprint", source.at("experiment_fingerprint")},
                 {"result_revision", world::view_data(run.source).at("revision")},
                 {"result_generation", run.generation}, {"applied", applicable},
                 {"evaluation", run.evaluation}, {"trajectory", run.trajectory}};
         if (!applicable) {
-            ev["reason"] = (closing || closing_state) ? "close" : "stale";
+            ev["reason"] = (closing || closing_state) ? "close" : run.revoked.empty() ? "stale" : run.revoked;
         }
         record("result", std::move(ev));
         if (applicable) {
@@ -201,10 +226,16 @@ void Client::harvest(bool closing) {
             diagnostic = run.diagnostic;
         }
     };
-    if (active && active->done && !delay_result_ms) finish(*active);
+    if (active && active->done && !delay_result_ms && !(test_hold_first_result && active->id == 1))
+        finish(*active);
     std::erase_if(retired, [&](auto& run) {
         if (closing) run->worker.join();
         if (!run->done || (!closing && Clock::now() < run->deliver_after)) return false;
+        if (!closing && test_hold_first_result && run->id == 1) {
+            if (!run->held) record("result_held", {{"result_run", run->id}});
+            run->held = true;
+            return false;
+        }
         finish(*run);
         return true;
     });
@@ -350,6 +381,7 @@ void Client::render_frame() {
 }
 
 LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
+    if (closing_state) return DefWindowProcW(h, m, w, p);
     const auto input = Clock::now();
     if (trace && ready && (m == WM_CHAR || m == WM_IME_CHAR || m == WM_IME_STARTCOMPOSITION ||
                            m == WM_IME_COMPOSITION || m == WM_IME_ENDCOMPOSITION))
@@ -362,9 +394,11 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         if (ready && test_drag && grabbed && !orbiting)
             preview({int32_t(w) * .001, int32_t(p) * .001, pivot[2]}, input, true);
         return 0;
+    case WM_APP + 22:
+        if (trace && ready) test_hold_first_reply = test_hold_first_result = false;
+        return 0;
     case WM_CLOSE: case WM_DESTROY:
-        closing_state = true;
-        quit = true;
+        begin_close(m == WM_CLOSE ? "close" : "destroy");
         return 0;
     case WM_GETMINMAXINFO:
         reinterpret_cast<MINMAXINFO*>(p)->ptMinTrackSize = {800, 560};
@@ -402,6 +436,8 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         orbiting = false;
         cancel_edit(h, "cancelmode");
         creation_revert_thickness_drag(h, "cancelmode");
+        revoke_active_build("cancelmode", true);
+        release("cancelmode");
         break;
     case WM_CAPTURECHANGED:
         orbiting = false;
@@ -509,9 +545,15 @@ int Client::run(HINSTANCE instance) {
         else if (arg == L"--assist" && i + 1 < argc) assist_mode = fs::path(argv[++i]).string();
         else if (arg == L"--test-assist" && i + 1 < argc) fault = fs::path(argv[++i]).string();
         else if (arg == L"--test-drag") test_drag = true;
+        else if (arg == L"--test-hold-first-build") test_hold_first_build = true;
+        else if (arg == L"--test-hold-first-reply") test_hold_first_reply = true;
+        else if (arg == L"--test-hold-first-result") test_hold_first_result = true;
         else if (arg == L"--test-build-delay-ms" && i + 1 < argc) test_build_delay_ms = std::stoi(argv[++i]);
         else if (arg == L"--test-build-fail") test_build_fail = true;
         else if (arg == L"--test-build-fail-once") test_build_fail_once = true;
+        else if (arg == L"--test-build-fail-at" && i + 1 < argc) test_build_fail_at = std::stoi(argv[++i]);
+        else if (arg == L"--test-gpu-partial-fail-at" && i + 1 < argc) test_gpu_partial_fail_at = std::stoi(argv[++i]);
+        else if (arg == L"--test-history-partial-fail") test_undo_partial = test_redo_partial = true;
         else if (arg == L"--test-gpu-prep-fail-once") test_gpu_prep_fail_at = 1;
         else if (arg == L"--test-gpu-prep-fail-at" && i + 1 < argc) test_gpu_prep_fail_at = std::stoi(argv[++i]);
         else if (arg == L"--test-publish-abort-once") test_publish_abort_at = 1;
@@ -522,6 +564,8 @@ int Client::run(HINSTANCE instance) {
     }
     LocalFree(argv);
     if (!trace && (!fault.empty() || test_drag || test_build_delay_ms || test_build_fail || test_build_fail_once ||
+                   test_hold_first_build || test_hold_first_reply || test_hold_first_result ||
+                   test_build_fail_at || test_gpu_partial_fail_at || test_undo_partial ||
                    test_gpu_prep_fail_at || test_publish_abort_at || test_persist_notice))
         throw std::invalid_argument("test inputs require --out");
     if (test_build_delay_ms < 0 || test_build_delay_ms > 60000)
@@ -587,8 +631,9 @@ int Client::run(HINSTANCE instance) {
     int warmup = 0;
     while (!quit) {
         MSG msg{};
-        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) quit = true;
+        while (!quit && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (quit) break; // PeekMessage can dispatch a synchronous close.
+            if (msg.message == WM_QUIT) { begin_close("quit"); break; }
             if (trace && ready && msg.hwnd == h && (msg.message == WM_KEYDOWN || msg.message == WM_KEYUP))
                 record("key_message", {{"message", msg.message}, {"vk", msg.wParam},
                     {"scan", (msg.lParam >> 16) & 0xff}, {"count", LOWORD(msg.lParam)},
@@ -623,9 +668,11 @@ int Client::run(HINSTANCE instance) {
         next = std::max(next + period, Clock::now() - period);
         wait_until(next);
     }
-    closing_state = true;
+    begin_close("shutdown");
     cancel_edit(h, "close");
     cancel_creation("close");
+    inference->shutdown();
+    update_assist(); // drain replies for the archive only
     inference.reset();
     release("close");
     harvest(true);

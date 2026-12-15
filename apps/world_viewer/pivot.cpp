@@ -2,6 +2,7 @@
 #include <charconv>
 #include <cmath>
 #include <format>
+#include <utility>
 
 namespace genesis {
 namespace {
@@ -216,39 +217,156 @@ void Client::apply_edit(HWND h, bool accept) {
 
 void Client::navigate(bool undo) {
     if (active || draft || creation || orbiting) return;
-    auto action = undo ? "undo" : "redo";
-    world::View target = undo ? history.peek_undo() : history.peek_redo();
-    if (!target) return;
-    PreparedPartGpu staged;
-    if (viewport.needs_part_gpu_rebuild(target)) {
-        try {
-            staged = viewport.prepare_part_gpu(target, false);
-        } catch (const std::exception& ex) {
-            reject_edit(std::string("切换历史几何失败：") + ex.what());
-            return;
-        }
-    }
-    const bool ok = undo ? history.undo() : history.redo();
-    if (!ok) {
-        viewport.discard_prepared_part(staged, graphicsDevice.get());
+    world::PreparedPartCommit prepared;
+    try {
+        prepared = history.prepare_navigation(undo);
+    } catch (const std::exception& ex) {
+        reject_edit(ex.what());
         return;
     }
-    if (staged.valid()) {
-        viewport.activate_prepared_part(staged, history.current(), graphicsDevice.get());
+    if (!prepared) return;
+    double upload_ms = 0;
+    publish_geometry(prepared, undo ? "undo" : "redo", nullptr, upload_ms);
+}
+
+bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const char* action,
+                              BuildJob* job, double& gpu_upload_ms) {
+    const auto base = design;
+    const int stamp = generation;
+    const int job_id = job ? job->id : 0;
+    auto target = prepared.view();
+    PreparedPartGpu staged;
+    auto retire = [&](const char* role) {
+        if (staged.entity == wi::ecs::INVALID_ENTITY) return;
+        auto event = viewport.retire_part_gpu(staged, trace);
+        if (trace) {
+            event.update({{"action", action}, {"job_id", job_id}, {"role", role}});
+            record("gpu_retire", std::move(event));
+        }
+    };
+    auto reject = [&](const char* reason, const char* error) {
+        retire("candidate");
+        if (!job) {
+            reject_edit(std::string("切换历史几何失败：") + error);
+        } else {
+            record("build_result", {{"job_id", job_id}, {"draft_id", job->draft_id},
+                                    {"applied", false}, {"reason", reason}, {"diagnostic", error}});
+            if (creation && creation->id == job->draft_id && active_build.get() == job &&
+                !closing_state && !job->cancelled.load()) {
+                creation->stage = CreationStage::extrude;
+                reject_creation(error);
+            }
+        }
+        return false;
+    };
+
+    // Materialize every throwing operation, including JSON conversion, raw
+    // input ownership and the exact undo/redo target, before authorization.
+    size_t base_revision{};
+    std::optional<decltype(part_raw_inputs)> inputs;
+    XYZ next_pivot{};
+    world::Frame rest{0, {}, {1, 0, 0, 0}};
+    bool outside = false;
+    int next_step{};
+    double duration{};
+    std::string next_state;
+    const auto start = Clock::now();
+    try {
+        base_revision = world::view_data(base).at("revision").get<size_t>();
+        const auto& data = world::view_data(target);
+        const auto& sim = data.at("simulation");
+        next_step = sim.at("step_us").get<int>();
+        duration = next_step * 1e-6 * sim.at("steps").get<int>();
+        next_state = "empty";
+        if (world::view_has_part(target)) {
+            rest.com_m = data.at("geometry").at("com_m").get<XYZ>();
+            next_state = "part_only";
+        }
+        if (world::view_has_hinge(target)) {
+            next_pivot = data.at("design").at("hinge").at("pivot_mm").get<XYZ>();
+            outside = !world::point_in_part_interior(target, next_pivot[0], next_pivot[1]);
+            next_state = "design";
+        }
+        if (job) {
+            const auto& id = job->part_design.at("id").get_ref<const std::string&>();
+            if (data.at("mesh").at("part_id") != id || job->raw_input.at("part_id") != id)
+                throw std::invalid_argument("raw input identity mismatch");
+            inputs.emplace(part_raw_inputs);
+            if (!inputs->emplace(id, job->raw_input).second)
+                throw std::invalid_argument("reissued part identity");
+            if (job_id == test_gpu_prep_fail_at)
+                throw std::runtime_error("simulated GPU preparation failure before allocation");
+        }
+        bool partial = job && job_id == test_gpu_partial_fail_at;
+        if (!job && viewport.needs_part_gpu_rebuild(target)) {
+            bool& trigger = std::string_view(action) == "undo" ? test_undo_partial : test_redo_partial;
+            partial = std::exchange(trigger, false);
+        }
+        viewport.prepare_part_gpu(staged, target, partial);
+        if (trace && staged.entity != wi::ecs::INVALID_ENTITY) {
+            auto evidence = viewport.stage_evidence(staged);
+            evidence.update({{"action", action}, {"job_id", job_id}});
+            record("gpu_stage", std::move(evidence));
+        }
+        if (partial)
+            throw std::runtime_error("simulated failure after mesh buffer and SRVs, before material");
+        viewport.validate_prepared_part(staged, target);
+    } catch (const std::exception& ex) {
+        return reject("gpu_prep_failed", ex.what());
     }
-    changed(action,action);
+
+    if (job && job_id == test_publish_abort_at)
+        return reject("publish_aborted", "发布前一致性检查中止（测试注入）");
+    const bool authorized = !closing_state && !quit && !active && !draft && !request &&
+        design == base && generation == stamp &&
+        (job ? active_build.get() == job && !job->cancelled.load() && job->base == base &&
+               job->generation == stamp && creation && creation->base == base &&
+               creation->generation == stamp && creation->id == job->draft_id &&
+               creation->stage == CreationStage::building
+             : !creation && !orbiting);
+    if (!authorized || !history.try_publish(prepared))
+        return reject("stale", "发布前授权或基版已变化");
+
+    // The single render-thread publication contains only checked pointers,
+    // swaps and scalar writes. Neither event delivery nor drawing runs here.
+    viewport.activate_prepared_part(staged);
+    design.swap(target);
+    static_assert(noexcept(part_raw_inputs.swap(*inputs)));
+    if (inputs) part_raw_inputs.swap(*inputs);
+    state.swap(next_state);
+    pivot = next_pivot;
+    previous_pin.reset();
+    hinge_outside_part = outside;
+    frame = initial = rest;
+    step_us = next_step;
+    end_s = duration;
+    edit_error.clear();
+    diagnostic.clear();
+    evaluation.clear();
+    trajectory.clear();
+    last_alpha.reset();
+    ++generation;
+
+    // Cleanup and observability are outside the publication and outside its
+    // rejection handler. A retired object is already hidden and unpickable.
+    retire("previous");
+    viewport.clear_preview(graphicsDevice.get());
+    viewport.clearance();
+    clear_notice();
+    gpu_upload_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    record_change(action, job ? "creation" : action, base_revision, 0, job ? &job->raw_input : nullptr);
+    return true;
 }
 
 void Client::changed(const char* action, const std::string& source, const json* raw_override) {
     clear_notice();
-    const auto base = world::view_data(design).at("revision");
+    const auto base = world::view_data(design).at("revision").get<size_t>();
     const bool had_hinge = world::view_has_hinge(design);
     const auto old_pivot = pivot;
     const int request_id = request ? request->id : 0;
     invalidate(source == "manual" ? "release" : "commit");
     design = history.current();
     const auto& view = world::view_data(design);
-    const auto revision = view.at("revision").get<size_t>();
     const auto dstate = world::view_state(design);
     ++generation;
 
@@ -289,6 +407,14 @@ void Client::changed(const char* action, const std::string& source, const json* 
     trajectory.clear();
     last_alpha.reset();
 
+    record_change(action, source, base, request_id, raw_override);
+}
+
+void Client::record_change(const char* action, const std::string& source, size_t base,
+                           int request_id, const json* raw_override) {
+    const auto& view = world::view_data(design);
+    const auto revision = view.at("revision").get<size_t>();
+    const auto dstate = world::view_state(design);
     save_design_artifact(revision, design, raw_override);
     save(out/std::format("view-{}.json",revision), view);
     if (dstate == world::DesignState::hinged)
@@ -382,7 +508,7 @@ void Client::key_down(HWND h, WPARAM key) {
         return;
     }
     switch (key) {
-    case VK_ESCAPE: quit = true; break;
+    case VK_ESCAPE: begin_close("escape"); break;
     case VK_HOME: case '1': viewport.reset(key == '1'); edit_error.clear(); break;
     case 'F': viewport.fit_part(); edit_error.clear(); break;
     case VK_SPACE:

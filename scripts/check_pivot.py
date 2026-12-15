@@ -8,7 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
-from check_viewer import CASES, ROOT, digest, projection_errors, read, require
+from check_viewer import CASES, ROOT, check_shutdown, digest, projection_errors, read, require
 
 SESSIONS = ("history", "precision", "gestures", "delayed", "performance", "movie")
 
@@ -160,12 +160,13 @@ def audit(folder, exe, hashes):
     actions, past, future = [], [], []
     revision, active, verdict = 1, 0, ("", "")
     generation, draft, draft_serial = 0, 0, 0
+    check_shutdown(events)
     live = set()
     errors = []
     draft_errors = []
     for e in events:
         kind = e["event"]
-        if kind in ("start", "commit"):
+        if kind in ("start", "commit", "closing_begin"):
             generation += 1
         require(e["generation"] == generation, "unrelated interaction generation")
         if kind == "edit_begin":

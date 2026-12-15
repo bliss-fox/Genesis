@@ -4,19 +4,19 @@ import argparse
 from contextlib import contextmanager
 import ctypes as ct
 from ctypes.wintypes import POINT, RECT
-from fractions import Fraction
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import time
 
 import numpy as np
-from PIL import Image, ImageGrab
+from capture_m22 import developer_movie, screenshot
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = ROOT / "build/world_viewer/Genesis.exe"
+APP = Path(os.environ.get("GENESIS_VIEWER_DIR", ROOT / "build/world_viewer")) / "Genesis.exe"
 CASES = ROOT / "apps/world_viewer/cases"
 USER = ct.windll.user32
 USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
@@ -31,9 +31,16 @@ def require(condition, reason):
 
 class Window:
     def __init__(self, folder, proc):
+        from record_m22_session import _loaded
+        from recheck_m22 import digest
         self.folder, self.proc = folder, proc
         self.log = folder / "events.jsonl"
         self.hwnd = self.wait("ready", timeout=60)["hwnd"]
+        self.check_owner()
+        paths = _loaded(proc, Path(proc.args[0]).parent, {"Genesis.exe", "world.dll"})
+        with (folder / "runtime.json").open("x", encoding="utf-8") as output:
+            json.dump(dict(hwnd=self.hwnd, pid=proc.pid, paths=paths,
+                           sha256={k: digest(Path(v)) for k, v in paths.items()}), output, indent=2)
         # Keep only this test window above the desktop during the capture.
         require(USER.SetWindowPos(self.hwnd, ct.c_void_p(-1), 40, 40, 0, 0, 0x11), "SetWindowPos")
         time.sleep(.3)
@@ -54,7 +61,13 @@ class Window:
             time.sleep(.02)
         raise TimeoutError((self.folder, event, fields))
 
+    def check_owner(self):
+        pid = ct.c_ulong()
+        require(self.proc.poll() is None and USER.GetWindowThreadProcessId(ct.c_void_p(self.hwnd), ct.byref(pid))
+                and pid.value == self.proc.pid, "lost test HWND")
+
     def send(self, msg, key=0, point=None):
+        self.check_owner()
         param = 1 if point is None else point[0] | (point[1] << 16)
         require(USER.PostMessageW(self.hwnd, msg, key, param), f"Win32 message {msg}")
 
@@ -65,13 +78,7 @@ class Window:
         for x in (2, rect.right // 2, rect.right - 2):
             for y in (2, rect.bottom // 2, rect.bottom - 2):
                 require(USER.WindowFromPoint(POINT(origin.x+x, origin.y+y)) == self.hwnd, "window obscured")
-        # A window DC can contain a stale bitmap with flip-model DX12.
-        # Capture the verified visible client rectangle from the desktop.
-        bounds = (origin.x, origin.y, origin.x+rect.right, origin.y+rect.bottom)
-        if recorder is None:
-            return ImageGrab.grab(bbox=bounds)
-        shot = recorder.grab(bounds)
-        return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        return screenshot(self.hwnd, self.proc) if recorder is None else recorder.grab()
 
     def shot(self, name):
         self.capture().save(self.folder / (name+".png"))
@@ -164,8 +171,6 @@ def picking(w):
 
 
 def record(w):
-    import av
-    from mss import MSS
     h = w.wait("present")
     part, pin, clear = [project(h, p) for p in ((35,6,5),(-20,-15,0),(-117,-50,5))]
     # Time only the inputs and screen grabs. The simulation has its own time base.
@@ -179,34 +184,13 @@ def record(w):
         (6.06, w.send, (RIGHT+1,)), (6.45, w.send, (DOWN,SPACE)), (7.98,w.send,(UP,SPACE)),
         (8.5, w.send, (DOWN,36)), (8.53, w.send, (UP,36)),
     ]
-    frames = []
-    with MSS() as recorder:
-        start = time.perf_counter()
-        while (elapsed := time.perf_counter() - start) < 9.1:
-            while actions and actions[0][0] <= elapsed:
-                _, callback, args = actions.pop(0)
-                callback(*args)
-            image = w.capture(recorder)
-            frames.append((elapsed, image))
-            time.sleep(max(0, start + elapsed + 1/30 - time.perf_counter()))
-    for filename, t in [("initial",.3),("middle",3.13),("restored",4.9),("selected",2.15)]:
-        min(frames, key=lambda item: abs(item[0]-t))[1].save(w.folder/(filename+".png"))
+    stills = {"initial": 300, "middle": 3130, "restored": 4900, "selected": 2150}
+    with developer_movie(w, stills=stills) as movie:
+        for offset, callback, args in actions:
+            movie.wait(offset - (time.perf_counter_ns() - movie.origin_ns) / 1e9)
+            callback(*args)
+        movie.wait(9.1 - (time.perf_counter_ns() - movie.origin_ns) / 1e9)
     require(len({p.read_bytes() for p in w.folder.glob("*.png")}) == 4, "frozen window capture")
-    print("Captured",len(frames),"frames",flush=True)
-    with av.open(str(w.folder/"operation.mp4"),"w") as out:
-        stream = out.add_stream("h264_mf",rate=30)
-        stream.codec_context.width, stream.codec_context.height = frames[0][1].size
-        stream.codec_context.pix_fmt = "yuv420p"
-        stream.codec_context.bit_rate = 8_000_000
-        stream.codec_context.time_base = Fraction(1,1000)
-        for elapsed, image in frames:
-            frame = av.VideoFrame.from_image(image)
-            frame.pts = round(1000*elapsed)
-            frame.time_base = Fraction(1,1000)
-            out.mux(stream.encode(frame))
-        out.mux(stream.encode())
-    with av.open(str(w.folder/"operation.mp4")) as movie:
-        require(sum(1 for _ in movie.decode(video=0)) == len(frames), "recording truncated")
     require(sum(r["event"] == "result" and r["status"] == "completed" for r in w.rows()) == 2,
             "recording did not include two complete runs")
 

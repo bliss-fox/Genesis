@@ -84,6 +84,10 @@ public:
     WORLD_API std::string next_part_id() const;
     WORLD_API std::string next_hinge_id() const;
     WORLD_API PreparedPartCommit prepare_part_commit(const View& base, const View& candidate) const;
+    // Stage the entire successor, including both stacks and issued identities.
+    // A prepared view is private until its owner accepts it exactly once.
+    WORLD_API PreparedPartCommit prepare_navigation(bool undo) const;
+    WORLD_API bool try_publish(const PreparedPartCommit& prepared) noexcept;
     WORLD_API void publish_part_commit(const PreparedPartCommit& prepared);
     WORLD_API void commit_part(const View& base, const View& candidate);
     WORLD_API void create_part(const View& base, const nlohmann::json& part_design,

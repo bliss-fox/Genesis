@@ -24,17 +24,25 @@ struct FaceHit {
 };
 
 struct PreparedPartGpu {
+    world::View target;
+    // Owns a hidden staging entity until publication. It then owns the
+    // hidden previous body until deferred reclamation on this render thread.
     wi::ecs::Entity entity = wi::ecs::INVALID_ENTITY;
+    wi::scene::ObjectComponent *incoming = nullptr, *outgoing = nullptr, *preview = nullptr;
+    wi::scene::LayerComponent *incoming_layer = nullptr, *outgoing_layer = nullptr;
     std::string geometry_key;
-    std::string part_id;
+    std::string part_id, hinge_id;
+    DirectX::XMFLOAT3 pin{}, axis{0.f, 0.f, -1.f};
     XYZ part_origin_mm{};
     double part_thickness_mm = 0.0;
     DirectX::XMFLOAT3 rest_com{};
     DirectX::XMFLOAT3 gravity{};
     size_t vertex = 0;
     float sweep = 0.145f;
-    double gpu_upload_ms = 0.0;
-    bool valid() const { return entity != wi::ecs::INVALID_ENTITY; }
+    bool material_ready = false, reuse_body = false;
+    PreparedPartGpu() = default;
+    PreparedPartGpu(const PreparedPartGpu&) = delete;
+    PreparedPartGpu& operator=(const PreparedPartGpu&) = delete;
 };
 
 class Viewport {
@@ -60,10 +68,10 @@ class Viewport {
     bool sample_camera = false;
     void studio();
     void look();
-    void clearance();
     Point local(const XYZ& point_mm) const;
     void destroy_body(wi::graphics::GraphicsDevice* gpu);
 public:
+    void clearance();
     std::string part_id, hinge_id, hover, selected;
     DirectX::XMFLOAT2 screen(Point p) const;
     std::array<DirectX::XMFLOAT2, 3> axis_points(const XYZ* proposed_mm = nullptr) const;
@@ -77,9 +85,11 @@ public:
     Overlay overlay_at(float x, float y) const;
     void initialize(wi::RenderPath3D& path, const world::View& view, bool sample_mode = true);
     bool needs_part_gpu_rebuild(const world::View& view) const;
-    PreparedPartGpu prepare_part_gpu(const world::View& view, bool fail_for_test = false);
-    double activate_prepared_part(PreparedPartGpu& staged, const world::View& view, wi::graphics::GraphicsDevice* gpu);
-    void discard_prepared_part(PreparedPartGpu& staged, wi::graphics::GraphicsDevice* gpu);
+    void prepare_part_gpu(PreparedPartGpu& staged, const world::View& view, bool stop_after_mesh);
+    void validate_prepared_part(PreparedPartGpu& staged, const world::View& view) const;
+    json stage_evidence(const PreparedPartGpu& staged) const;
+    void activate_prepared_part(PreparedPartGpu& staged) noexcept;
+    json retire_part_gpu(PreparedPartGpu& staged, bool trace);
     double sync_view(const world::View& view, wi::graphics::GraphicsDevice* gpu);
     void set_preview_contour(const std::vector<std::array<double, 2>>& outline_mm, double thickness_mm);
     void set_preview_thickness(double thickness_mm);

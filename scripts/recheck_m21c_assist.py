@@ -147,6 +147,7 @@ def check_session(path, digest, weights, works, *, layout=False):
     mode = provider = ""
     visible = False
     prev = before = {}
+    closing = False
     model = "PivotIntent-MLP-4x8x3-v1-" + digest[:12]
     sources = Counter()
     for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
@@ -169,7 +170,13 @@ def check_session(path, digest, weights, works, *, layout=False):
                 rev, mode, provider = e["revision"], e["assist_mode"], e["provider"]
                 if rev:
                     view = binding(folder, rev)
-            if event in ("start", "commit"):
+            if closing:
+                require(event in ("edit_cancel", "assist_invalidate", "assist_reply", "result_revoke",
+                                  "release", "result", "close"), "business event after close")
+            if event == "closing_begin":
+                require(e["event_number"] == n, "close sequence mismatch")
+                closing = True
+            if event in ("start", "commit", "closing_begin"):
                 gen += 1
             if event == "start":
                 require(not running and not draft and not live, "trial during edit")
@@ -318,6 +325,7 @@ def check_session(path, digest, weights, works, *, layout=False):
                 gen += 1
                 running = 0
             elif event == "close":
+                require(closing or "event_number" not in e, "missing closing_begin")
                 require(not live and not draft and not running, "live state at shutdown")
             before, prev = prev, e
         except (KeyError, TypeError, ValueError, IndexError, ArithmeticError) as err:

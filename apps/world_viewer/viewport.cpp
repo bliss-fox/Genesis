@@ -4,6 +4,9 @@
 #include <limits>
 #include <numeric>
 
+// Defined by the pinned Release-checked Wicked compilation unit.
+void GenesisCreateMeshRenderData(wi::scene::MeshComponent& mesh);
+
 using namespace DirectX;
 using namespace wi::scene;
 
@@ -25,6 +28,26 @@ XMFLOAT3 render(const XYZ& p, double scale = 1, const XYZ& subtract = {}) {
 }
 
 json vector3(XMFLOAT3 p) { return {p.x, p.y, p.z}; }
+
+void check_buffer(const MeshComponent& mesh) {
+    const auto& buffer = mesh.generalBuffer;
+    if (!buffer.IsValid() || !buffer.IsBuffer() || !buffer.GetDesc().size)
+        throw std::runtime_error("Wicked mesh has no usable GPU buffer");
+    auto* gpu = wi::graphics::GetDevice();
+    const auto bytes = buffer.GetDesc().size;
+    for (const auto* view : {&mesh.ib_reorder, &mesh.ib, &mesh.vb_pos_wind, &mesh.vb_nor,
+                             &mesh.vb_clu, &mesh.vb_bou, &mesh.vb_lod}) {
+        if ((view == &mesh.vb_clu || view == &mesh.vb_bou || view == &mesh.vb_lod) && !view->IsValid())
+            continue;
+        // DX12 may return -1 as the subresource for the primary SRV. Its
+        // actual descriptor must still exist and match the shader binding.
+        if (!view->IsValid() || !view->size || view->offset > bytes || view->size > bytes - view->offset ||
+            view->descriptor_srv < 0 ||
+            gpu->GetDescriptorIndex(&buffer, wi::graphics::SubresourceType::SRV, view->subresource_srv)
+                != view->descriptor_srv)
+            throw std::runtime_error("Wicked mesh SRV missing or outside its buffer");
+    }
+}
 
 void finish(wi::ecs::Entity e, XMFLOAT3 color, float metal, float roughness, float alpha = 1.f) {
     auto& mat = *GetScene().materials.GetComponent(e);
@@ -168,18 +191,15 @@ bool Viewport::needs_part_gpu_rebuild(const world::View& view) const {
     return !has_part_entity || loaded_geometry_key != new_key || part_id != new_part_id;
 }
 
-PreparedPartGpu Viewport::prepare_part_gpu(const world::View& view, bool fail_for_test) {
-    const auto t0 = Clock::now();
-    if (!view || !world::view_has_part(view))
-        throw std::invalid_argument("cannot stage GPU resources for an empty view");
-    if (fail_for_test)
-        throw std::runtime_error("simulated GPU render resource staging failure (--test-gpu-prep-fail-once)");
-
+void Viewport::prepare_part_gpu(PreparedPartGpu& staged, const world::View& view, bool stop_after_mesh) {
+    if (!view) throw std::invalid_argument("missing target view");
+    staged.target = view;
+    staged.pin = sample_camera ? pin : bench;
+    if (!world::view_has_part(view)) return; // undo to blank
     const auto& data = world::view_data(view);
     const auto& geo = data.at("geometry");
     const auto& shape = data.at("mesh");
 
-    PreparedPartGpu staged;
     staged.geometry_key = shape.at("geometry_key").get<std::string>();
     staged.part_id = shape.at("part_id").get<std::string>();
     staged.part_origin_mm = geo.at("origin_mm").get<XYZ>();
@@ -198,133 +218,215 @@ PreparedPartGpu Viewport::prepare_part_gpu(const world::View& view, bool fail_fo
     const auto world_com = geo.at("com_m").get<XYZ>();
     staged.rest_com = render(world_com, 1.0, scene_origin);
 
-    auto& scene = GetScene();
-    wi::ecs::Entity e = scene.Entity_CreateObject(staged.part_id);
-    try {
-        // Keep staged entity invisible and unpickable until atomic publish.
-        auto* obj = scene.objects.GetComponent(e);
-        if (!obj) throw std::runtime_error("failed to create Wicked ObjectComponent");
-        obj->SetRenderable(false);
-        obj->SetCastShadow(false);
-        if (auto* layer = scene.layers.GetComponent(e)) layer->layerMask = 0;
-
-        auto& mesh = scene.meshes.Create(e);
-        obj->meshID = e;
-        scene.materials.Create(e);
-        finish(e, {.54f, .63f, .71f}, .74f, .29f);
-
-        float max_r = 0.0f;
-        const auto ref_pt = sample_camera && world::view_has_hinge(view)
-            ? local(data.at("design").at("hinge").at("pivot_mm").get<XYZ>())
-            : staged.rest_com;
-        for (const auto& point : shape.at("vertices_mm")) {
-            auto loc = point.get<XYZ>();
-            XYZ world_mm{staged.part_origin_mm[0] + loc[0],
-                         staged.part_origin_mm[1] + loc[1],
-                         staged.part_origin_mm[2] + loc[2]};
-            auto pos = local(world_mm);
-            float r = XMVectorGetX(XMVector3Length(XMLoadFloat3(&pos) - XMLoadFloat3(&ref_pt)));
-            if (r > max_r) {
-                staged.vertex = mesh.vertex_positions.size();
-                max_r = r;
-            }
-            mesh.vertex_positions.push_back(render(loc, .001, local_com));
-            mesh.vertex_normals.emplace_back(0.f, 0.f, 0.f);
-        }
-        if (mesh.vertex_positions.empty())
-            throw std::runtime_error("OCCT mesh produced zero vertices");
-        for (auto i : shape.at("indices")) mesh.indices.push_back(i.get<uint32_t>());
-        if (mesh.indices.size() < 3 || (mesh.indices.size() % 3) != 0)
-            throw std::runtime_error("OCCT mesh produced invalid triangle indices");
-        for (size_t i = 0; i < mesh.indices.size(); i += 3) {
-            auto v = [&](int j) { return XMLoadFloat3(&mesh.vertex_positions[mesh.indices[i + j]]); };
-            auto normal = xyz(XMVector3Normalize(XMVector3Cross(v(2) - v(0), v(1) - v(0))));
-            for (int j = 0; j < 3; ++j) mesh.vertex_normals[mesh.indices[i + j]] = normal;
-        }
-        auto& subset = mesh.subsets.emplace_back();
-        subset.materialID = e;
-        subset.indexCount = uint32_t(mesh.indices.size());
-        mesh.SetQuantizedPositionsDisabled(true);
-        mesh.CreateRenderData();
-        auto* mat = scene.materials.GetComponent(e);
-        if (!mat) throw std::runtime_error("failed to create Wicked MaterialComponent");
-        mat->CreateRenderData();
-
-        staged.entity = e;
-        staged.sweep = sample_camera ? max_r : sweep;
-        staged.gpu_upload_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-        return staged;
-    } catch (...) {
-        scene.Entity_Remove(e);
-        throw;
-    }
-}
-
-void Viewport::discard_prepared_part(PreparedPartGpu& staged, wi::graphics::GraphicsDevice* gpu) {
-    if (staged.entity != wi::ecs::INVALID_ENTITY) {
-        if (gpu) gpu->WaitForGPU();
-        GetScene().Entity_Remove(staged.entity);
-    }
-    staged = {};
-}
-
-double Viewport::activate_prepared_part(PreparedPartGpu& staged, const world::View& view, wi::graphics::GraphicsDevice* gpu) {
-    const auto t0 = Clock::now();
-    if (!staged.valid() || !view || !world::view_has_part(view))
-        throw std::invalid_argument("cannot activate invalid staged GPU part");
-    auto& scene = GetScene();
-    const Entity old_body = body;
-
-    // Single atomic swap: publish the already-built entity before reclaiming old_body.
-    body = staged.entity;
-    staged.entity = wi::ecs::INVALID_ENTITY;
-    if (auto* obj = scene.objects.GetComponent(body)) {
-        obj->SetRenderable(true);
-        obj->SetCastShadow(true);
-    }
-    if (auto* layer = scene.layers.GetComponent(body)) layer->layerMask = ~0u;
-
-    has_part_entity = true;
-    loaded_geometry_key = staged.geometry_key;
-    part_id = staged.part_id;
-    part_origin_mm = staged.part_origin_mm;
-    part_thickness_mm = staged.part_thickness_mm;
-    rest_com = staged.rest_com;
-    gravity = staged.gravity;
-    vertex = staged.vertex;
-    if (sample_camera) sweep = staged.sweep;
-    selected.clear();
-    hover.clear();
-
-    const auto& data = world::view_data(view);
-    const auto world_com = data.at("geometry").at("com_m").get<XYZ>();
     if (world::view_has_hinge(view)) {
         const auto& hinge = data.at("design").at("hinge");
-        hinge_id = hinge.at("id");
-        has_hinge_entity = true;
-        auto n = hinge.at("axis").get<XYZ>();
-        const double len = std::hypot(n[0], n[1], n[2]);
-        for (double& value : n) value /= len;
-        auto dir = render(n);
-        axis = xyz(XMVector3Normalize(XMLoadFloat3(&dir)));
-        set_pivot(hinge.at("pivot_mm").get<XYZ>());
+        staged.hinge_id = hinge.at("id").get<std::string>();
+        staged.pin = local(hinge.at("pivot_mm").get<XYZ>());
+        const auto dir = render(hinge.at("axis").get<XYZ>());
+        staged.axis = xyz(XMVector3Normalize(XMLoadFloat3(&dir)));
+    }
+
+    auto& scene = GetScene();
+    staged.reuse_body = !needs_part_gpu_rebuild(view);
+    if (staged.reuse_body) {
+        staged.vertex = vertex;
+        staged.sweep = sweep;
+        staged.material_ready = true;
+        return;
+    }
+
+    // Acquire ownership before creating even the first component, so every
+    // partially constructed candidate is reclaimable by the caller.
+    const auto e = staged.entity = wi::ecs::CreateEntity();
+    scene.layers.Create(e).layerMask = 0;
+    auto& obj = scene.objects.Create(e);
+    obj.SetRenderable(false);
+    obj.SetCastShadow(false);
+    obj.meshID = e;
+    scene.names.Create(e) = staged.part_id;
+    auto& transform = scene.transforms.Create(e);
+    transform.translation_local = staged.rest_com;
+    transform.SetDirty();
+    transform.UpdateTransform();
+    auto& mesh = scene.meshes.Create(e);
+    float max_r = 0.0f;
+    const auto ref_pt = sample_camera && world::view_has_hinge(view)
+        ? local(data.at("design").at("hinge").at("pivot_mm").get<XYZ>())
+        : staged.rest_com;
+    for (const auto& point : shape.at("vertices_mm")) {
+        auto loc = point.get<XYZ>();
+        XYZ world_mm{staged.part_origin_mm[0] + loc[0],
+                     staged.part_origin_mm[1] + loc[1],
+                     staged.part_origin_mm[2] + loc[2]};
+        auto pos = local(world_mm);
+        float r = XMVectorGetX(XMVector3Length(XMLoadFloat3(&pos) - XMLoadFloat3(&ref_pt)));
+        if (r > max_r) {
+            staged.vertex = mesh.vertex_positions.size();
+            max_r = r;
+        }
+        mesh.vertex_positions.push_back(render(loc, .001, local_com));
+        mesh.vertex_normals.emplace_back(0.f, 0.f, 0.f);
+    }
+    if (mesh.vertex_positions.empty())
+        throw std::runtime_error("OCCT mesh produced zero vertices");
+    for (const auto& i : shape.at("indices")) {
+        const auto index = i.get<uint32_t>();
+        if (index >= mesh.vertex_positions.size())
+            throw std::runtime_error("OCCT mesh index outside vertex buffer");
+        mesh.indices.push_back(index);
+    }
+    if (mesh.indices.size() < 3 || (mesh.indices.size() % 3) != 0)
+        throw std::runtime_error("OCCT mesh produced invalid triangle indices");
+    for (size_t i = 0; i < mesh.indices.size(); i += 3) {
+        auto v = [&](int j) { return XMLoadFloat3(&mesh.vertex_positions[mesh.indices[i + j]]); };
+        auto normal = xyz(XMVector3Normalize(XMVector3Cross(v(2) - v(0), v(1) - v(0))));
+        for (int j = 0; j < 3; ++j) mesh.vertex_normals[mesh.indices[i + j]] = normal;
+    }
+    auto& subset = mesh.subsets.emplace_back();
+    subset.materialID = e;
+    subset.indexCount = uint32_t(mesh.indices.size());
+    mesh.SetQuantizedPositionsDisabled(true);
+    GenesisCreateMeshRenderData(mesh);
+    check_buffer(mesh);
+    staged.sweep = sample_camera ? max_r : sweep;
+    if (stop_after_mesh) return;
+
+    auto& mat = scene.materials.Create(e);
+    finish(e, {.54f, .63f, .71f}, .74f, .29f);
+    mat.CreateRenderData();
+    staged.material_ready = true;
+}
+
+void Viewport::validate_prepared_part(PreparedPartGpu& staged, const world::View& view) const {
+    if (!view || view != staged.target)
+        throw std::invalid_argument("wrong viewport publication target");
+    auto& scene = GetScene();
+    // Resolve ECS pointers only after all component vector growth is over.
+    if (has_part_entity && !staged.reuse_body) {
+        staged.outgoing = scene.objects.GetComponent(body);
+        staged.outgoing_layer = scene.layers.GetComponent(body);
+        if (!staged.outgoing || !staged.outgoing_layer)
+            throw std::runtime_error("missing previous Wicked entity");
+    }
+    if (preview_body != wi::ecs::INVALID_ENTITY) {
+        staged.preview = scene.objects.GetComponent(preview_body);
+        if (!staged.preview) throw std::runtime_error("missing preview");
+    }
+    if (!world::view_has_part(view)) {
+        if (staged.entity != wi::ecs::INVALID_ENTITY || staged.reuse_body)
+            throw std::runtime_error("blank view cannot own a body");
+        return;
+    }
+    const auto e = staged.reuse_body ? body : staged.entity;
+    const auto& data = world::view_data(view);
+    const auto& shape = data.at("mesh");
+    const auto* name = scene.names.GetComponent(e);
+    auto* obj = scene.objects.GetComponent(e);
+    auto* layer = scene.layers.GetComponent(e);
+    const auto* mesh = scene.meshes.GetComponent(e);
+    const auto* mat = scene.materials.GetComponent(e);
+    if (!name || name->name != staged.part_id || shape.at("part_id") != staged.part_id ||
+        data.at("design").at("part").at("id") != staged.part_id ||
+        shape.at("geometry_key") != staged.geometry_key || !obj || obj->meshID != e ||
+        !layer || !scene.transforms.GetComponent(e) || !mesh || !mesh->IsRenderable() ||
+        mesh->vertex_positions.size() != shape.at("vertices_mm").size() ||
+        mesh->indices.size() != shape.at("indices").size() || mesh->subsets.size() != 1 ||
+        mesh->subsets.front().materialID != e || mesh->subsets.front().indexCount != mesh->indices.size())
+        throw std::runtime_error("wrong or incomplete Wicked mesh identity");
+    check_buffer(*mesh);
+    // These parts have a constant, untextured PBR material. Wicked allocates
+    // no per-material texture descriptors here. Check the shared sampler.
+    if (!mat || !staged.material_ready || mat->GetOpacity() != 1.f || mat->metalness != .74f ||
+        mat->roughness != .29f || wi::graphics::GetDevice()->GetDescriptorIndex(
+            wi::renderer::GetSampler(wi::enums::SAMPLER_OBJECTSHADER)) < 0)
+        throw std::runtime_error("unusable Wicked material or sampler");
+    if (staged.reuse_body) {
+        if (!obj->IsRenderable() || !layer->GetLayerMask() || needs_part_gpu_rebuild(view))
+            throw std::runtime_error("cannot reuse the current mesh");
     } else {
-        hinge_id.clear();
-        has_hinge_entity = false;
-        axis = {0.f, 0.f, -1.f};
-        clearance();
+        if (e == body || obj->IsRenderable() || obj->IsCastingShadow() || layer->layerMask || !layer->propagationMask)
+            throw std::runtime_error("candidate not isolated");
+        staged.incoming = obj;
+        staged.incoming_layer = layer;
     }
-
-    world::Frame rest{0, world_com, {1, 0, 0, 0}};
-    pose(rest);
-
-    // Safe post-swap reclamation of old GPU resources.
-    if (old_body != wi::ecs::INVALID_ENTITY) {
-        if (gpu) gpu->WaitForGPU();
-        scene.Entity_Remove(old_body);
+    if (!staged.hinge_id.empty()) {
+        const auto offset = XMLoadFloat3(&staged.rest_com) - XMLoadFloat3(&staged.pin);
+        staged.sweep = 0;
+        for (const auto& p : mesh->vertex_positions)
+            staged.sweep = std::max(staged.sweep, XMVectorGetX(XMVector3Length(XMLoadFloat3(&p) + offset)));
     }
-    const double swap_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-    return staged.gpu_upload_ms + swap_ms;
+}
+
+json Viewport::stage_evidence(const PreparedPartGpu& staged) const {
+    auto& scene = GetScene();
+    const auto e = staged.entity;
+    const auto& mesh = *scene.meshes.GetComponent(e);
+    const auto& view = world::view_data(staged.target);
+    return {{"entity", e}, {"pick_owner", body}, {"candidate_part_id", staged.part_id},
+            {"candidate_revision", view.at("revision")}, {"candidate_geometry_key", staged.geometry_key},
+            {"candidate_geometry_revision", view.at("geometry").at("revision")},
+            {"renderable", scene.objects.GetComponent(e)->IsRenderable()},
+            {"layer", scene.layers.GetComponent(e)->GetLayerMask()},
+            {"buffer_bytes", mesh.generalBuffer.GetDesc().size},
+            {"srv", {mesh.ib_reorder.descriptor_srv, mesh.ib.descriptor_srv,
+                     mesh.vb_pos_wind.descriptor_srv, mesh.vb_nor.descriptor_srv}},
+            {"material_ready", staged.material_ready && scene.materials.GetComponent(e) != nullptr},
+            {"gpu_usage_bytes", wi::graphics::GetDevice()->GetMemoryUsage().usage}};
+}
+
+void Viewport::activate_prepared_part(PreparedPartGpu& staged) noexcept {
+    // Single render thread, no ECS lookup, allocation, device call or callbacks.
+    if (staged.preview) staged.preview->SetRenderable(false);
+    if (staged.outgoing) {
+        staged.outgoing->SetRenderable(false);
+        staged.outgoing->SetCastShadow(false);
+        staged.outgoing_layer->layerMask = 0;
+    }
+    if (staged.incoming) {
+        staged.incoming->SetRenderable(true);
+        staged.incoming->SetCastShadow(true);
+        staged.incoming_layer->layerMask = ~0u;
+    }
+    if (!staged.reuse_body) {
+        std::swap(body, staged.entity);
+        selected.clear();
+        hover.clear();
+    } else if (hinge_id != staged.hinge_id) {
+        if (selected == hinge_id) selected.clear();
+        if (hover == hinge_id) hover.clear();
+    }
+    loaded_geometry_key.swap(staged.geometry_key);
+    part_id.swap(staged.part_id);
+    hinge_id.swap(staged.hinge_id);
+    has_part_entity = body != wi::ecs::INVALID_ENTITY;
+    has_hinge_entity = !hinge_id.empty();
+    part_origin_mm = staged.part_origin_mm;
+    part_thickness_mm = staged.part_thickness_mm;
+    com = rest_com = staged.rest_com;
+    gravity = staged.gravity;
+    vertex = staged.vertex;
+    sweep = staged.sweep;
+    pin = staged.pin;
+    axis = staged.axis;
+}
+
+json Viewport::retire_part_gpu(PreparedPartGpu& staged, bool trace) {
+    if (staged.entity == wi::ecs::INVALID_ENTITY) return {};
+    auto* gpu = wi::graphics::GetDevice();
+    gpu->WaitForGPU();
+    auto& scene = GetScene();
+    const auto e = staged.entity;
+    auto* mesh = scene.meshes.GetComponent(e);
+    wi::allocator::weak_ptr<void> buffer;
+    if (mesh && trace) buffer = wi::allocator::weak_ptr<void>(mesh->generalBuffer.internal_state);
+    scene.Entity_Remove(e, false);
+    staged.entity = wi::ecs::INVALID_ENTITY;
+    if (!trace) return {};
+    const bool removed = !scene.objects.GetComponent(e) && !scene.meshes.GetComponent(e) &&
+        !scene.materials.GetComponent(e) && !scene.layers.GetComponent(e) &&
+        !scene.transforms.GetComponent(e) && !scene.names.GetComponent(e);
+    return {{"entity", e}, {"components_removed", removed}, {"buffer_released", !buffer.lock().IsValid()},
+            {"gpu_usage_bytes", gpu->GetMemoryUsage().usage}};
 }
 
 double Viewport::sync_view(const world::View& view, wi::graphics::GraphicsDevice* gpu) {
@@ -341,8 +443,18 @@ double Viewport::sync_view(const world::View& view, wi::graphics::GraphicsDevice
     }
 
     if (needs_part_gpu_rebuild(view)) {
-        auto staged = prepare_part_gpu(view, false);
-        return activate_prepared_part(staged, view, gpu);
+        PreparedPartGpu staged;
+        try {
+            prepare_part_gpu(staged, view, false);
+            validate_prepared_part(staged, view);
+        } catch (...) {
+            retire_part_gpu(staged, false);
+            throw;
+        }
+        activate_prepared_part(staged);
+        retire_part_gpu(staged, false);
+        clearance();
+        return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     }
 
     const auto& data = world::view_data(view);
@@ -808,8 +920,14 @@ void Viewport::camera_info(json& event) const {
 
 void Viewport::projections(json& event) const {
     camera_info(event);
-    if (!has_part_entity) return;
     const auto& s = GetScene();
+    event["scene_mesh_count"] = s.meshes.GetCount();
+    event["scene_material_count"] = s.materials.GetCount();
+    if (!has_part_entity) return;
+    event["body_entity"] = body;
+    event["body_layer"] = s.layers.GetComponent(body)->GetLayerMask();
+    event["body_renderable"] = s.objects.GetComponent(body)->IsRenderable();
+    event["body_buffer_bytes"] = s.meshes.GetComponent(body)->generalBuffer.GetDesc().size;
     auto v = s.meshes.GetComponent(body)->vertex_positions[vertex];
     auto projected = screen(xyz(XMVector3TransformCoord(XMLoadFloat3(&v),
                                s.transforms.GetComponent(body)->GetWorldMatrix())));

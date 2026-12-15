@@ -68,6 +68,7 @@ class Dispatcher {
 public:
     explicit Dispatcher(Backend provider);
     ~Dispatcher();
+    void shutdown();
     const std::string& name() const { return backend.name; }
     void submit(Ticket request);
     void cancel();

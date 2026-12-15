@@ -102,6 +102,27 @@ def match_report(raw, expected, displayed):
     return record["status"], raw["evaluation"]["status"], raw["trajectory"]["status"]
 
 
+def check_shutdown(events):
+    """New logs give the exact close boundary, including synchronous WM_CLOSE."""
+    if not any("event_number" in row for row in events):
+        return  # older unnumbered M2.1 sessions
+    require(all(r["event_number"] == i for i, r in enumerate(events, 1)), "event order/gap")
+    first, = [i for i, r in enumerate(events) if r["event"] == "closing_begin"]
+    require(first and events[first]["generation"] == events[first-1]["generation"] + 1 +
+            int(events[first-1]["event"] == "release"),
+            "close did not revoke the current generation")
+    require(events[-1]["event"] == "close", "missing close")
+    for row in events[first+1:]:
+        require(row["revision"] == events[first]["revision"] and
+                row["event"] in {"result_revoke", "release", "result", "assist_invalidate", "assist_reply",
+                                 "edit_cancel", "creation_cancel", "build_cancel", "build_delivery",
+                                 "build_result", "thickness_drag_revert", "close"}, "business action after close")
+        if row["event"] in ("result", "build_result"):
+            require(row["applied"] is False and row["reason"] == "close", "application after close")
+        if row["event"] == "assist_reply":
+            require(row["status"] == "stale", "late reply not archived")
+
+
 def check_framing(row, view):
     forward = np.asarray(row["at"])
     right = np.cross([0.,1.,0.],forward)
@@ -142,6 +163,7 @@ def audit(folder, exe):
     fixture = next((p.stem for p in CASES.glob("*.json") if read(p) == data), "custom")
     expected = reference(exe, folder / "input.json")
     events = [json.loads(line) for line in (folder / "events.jsonl").read_bytes().splitlines()]
+    check_shutdown(events)
     require(any(row["event"] == "present" for row in events), "no recorded Present")
     require(events[-1]["event"] == "close", "incomplete session")
     require(np.all(np.diff([row["wall_ms"] for row in events]) >= 0), "event time regressed")
@@ -201,6 +223,8 @@ def audit(folder, exe):
     viewports, errors = set(), []
     for row in events:
         kind, run = row["event"], row["run"]
+        if kind == "closing_begin":
+            generation += 1
         if kind == "start":
             require(not active and run > latest, "overlapping or reused run")
             require(row["run_id"] == f"{ready['session']}-{run}" and row["source"] == "Chrono",

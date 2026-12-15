@@ -3,14 +3,12 @@
 Requires GENESIS_WINDOW=1 on a Windows DX12 desktop. Uses no external handoff paths.
 """
 
-import ctypes as ct
-from ctypes.wintypes import RECT
 from fractions import Fraction
 import json
 import math
 import os
 from pathlib import Path
-import shutil
+import sys
 import subprocess
 import time
 
@@ -19,10 +17,9 @@ import pytest
 from scipy.integrate import solve_ivp
 
 ROOT = Path(__file__).resolve().parents[1]
-VIEWER_DIR = ROOT / "build/world_viewer"
-CLI = ROOT / "build/world/world_release.exe"
-USER = ct.windll.user32
-USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
+CLI = Path(os.environ.get("GENESIS_VIEWER_DIR", ROOT / "build/world")) / "world_release.exe"
+sys.path.insert(0, str(ROOT / "scripts"))
+from exercise_m22 import LiveDriver
 
 WM_CLOSE = 0x0010
 WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
@@ -35,106 +32,10 @@ VK_BACK, VK_TAB, VK_RETURN, VK_ESCAPE, VK_SPACE, VK_HOME = 0x08, 0x09, 0x0D, 0x1
 pytestmark = pytest.mark.skipif(os.getenv("GENESIS_WINDOW") != "1", reason="requires visible DX12 desktop")
 
 
-def stage_blank_client(dst: Path) -> Path:
-    dst.mkdir(parents=True, exist_ok=True)
-    for item in VIEWER_DIR.iterdir():
-        if item.name.lower() in ("start.json", "sessions") or item.suffix.lower() == ".json":
-            continue
-        target = dst / item.name
-        if item.is_dir():
-            shutil.copytree(item, target)
-        else:
-            shutil.copy2(item, target)
-    return dst / "Genesis.exe"
-
-
-class BlankWindow:
-    def __init__(self, exe: Path, folder: Path, *args, expected_exit=0):
-        self.exe = exe
-        self.folder = folder
-        self.args = args
-        self.expected_exit = expected_exit
-        self.log = folder / "events.jsonl"
-        self.proc = None
-        self.hwnd = None
-        self.ready = None
-
-    def __enter__(self):
-        self.proc = subprocess.Popen([self.exe, *self.args, "--out", self.folder])
-        self.ready = self.wait("ready", timeout=45)
-        self.hwnd = self.ready["hwnd"]
-        USER.SetWindowPos(ct.c_void_p(self.hwnd), ct.c_void_p(-1), 40, 40, 0, 0, 0x11)
-        time.sleep(0.15)
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        if self.hwnd:
-            USER.PostMessageW(ct.c_void_p(self.hwnd), WM_CLOSE, 0, 0)
-        elif self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-        if self.proc:
-            code = self.proc.wait(timeout=20)
-            if exc_type is None:
-                assert code == self.expected_exit, f"unexpected exit {code} != {self.expected_exit}"
-
-    def rows(self):
-        if not self.log.exists():
-            return []
-        lines = self.log.read_bytes().split(b"\n")
-        return [json.loads(line) for line in lines[:-1]]
-
-    def wait(self, event, timeout=15, since_ms=-1.0, **fields):
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            assert self.proc.poll() is None, f"process exited early: {self.proc.returncode}"
-            for row in reversed(self.rows()):
-                if row["event"] == event and row["wall_ms"] > since_ms and fields.items() <= row.items():
-                    return row
-            time.sleep(0.015)
-        raise TimeoutError(f"Timed out waiting for {event} {fields}; tail={self.rows()[-3:]}")
-
-    def present(self, timeout=8, since_ms=None, **fields):
-        if since_ms is None:
-            rows = self.rows()
-            since_ms = rows[-1]["wall_ms"] if rows else -1.0
-        return self.wait("present", timeout=timeout, since_ms=since_ms, **fields)
-
-    def send(self, msg, wparam=0, point=None, lparam=None):
-        if lparam is None:
-            lparam = 1 if point is None else ((point[0] & 0xFFFF) | ((point[1] & 0xFFFF) << 16))
-        assert USER.PostMessageW(ct.c_void_p(self.hwnd), msg, wparam, lparam)
-
-    def key(self, vk):
-        self.send(WM_KEYDOWN, vk, lparam=1)
-        self.send(WM_KEYUP, vk, lparam=1)
-
-    def text(self, s: str):
-        for ch in s:
-            self.send(WM_CHAR, ord(ch), lparam=1)
-
-    def move(self, xy, buttons=0):
-        self.send(WM_MOUSEMOVE, buttons, xy)
-
-    def click(self, xy):
-        self.send(WM_MOUSEMOVE, 0, xy)
-        self.send(WM_LBUTTONDOWN, 1, xy)
-        self.send(WM_LBUTTONUP, 0, xy)
-
+class BlankWindow(LiveDriver):
     def overlay_center(self, frame, name):
         x, y, w, h = frame["overlays"][name]
         return round(x + w / 2), round(y + h / 2)
-
-    def resize_client(self, width, height):
-        style = USER.GetWindowLongW(ct.c_void_p(self.hwnd), -16)
-        exstyle = USER.GetWindowLongW(ct.c_void_p(self.hwnd), -20)
-        dpi = USER.GetDpiForWindow(ct.c_void_p(self.hwnd))
-        rect = RECT(0, 0, width, height)
-        USER.AdjustWindowRectExForDpi(ct.byref(rect), style, False, exstyle, dpi)
-        USER.SetWindowPos(
-            ct.c_void_p(self.hwnd), ct.c_void_p(-1), 40, 40,
-            rect.right - rect.left, rect.bottom - rect.top, 0x0010,
-        )
-        return self.present(width=width, height=height)
 
     def add_point_numeric(self, x_str: str, y_str: str):
         self.key(ord("E"))
@@ -143,8 +44,12 @@ class BlankWindow:
         self.key(VK_TAB)
         self.present(creation_numeric=True, field=1)
         self.text(y_str)
+        cursor = self.rows()[-1]["wall_ms"]
         self.key(VK_RETURN)
-        self.present(creation_numeric=False)
+        key = self.wait("key_message", message=WM_KEYDOWN, vk=VK_RETURN, since_ms=cursor)
+        point = self.wait("sketch_point", since_ms=key["wall_ms"])
+        self.present(since_ms=point["wall_ms"], creation_numeric=False,
+                     creation_draft_id=point["draft_id"], creation_points=point["index"] + 1)
 
     def create_polygon_numeric(self, pts, thickness_str, density_str, expect_revision):
         for x_s, y_s in pts:
@@ -261,8 +166,8 @@ def verify_run_against_cli(run_path: Path, input_path: Path, expected_rev: int, 
     return actual
 
 
-def test_d02_workplane_reprojection_oblique_back_zoom_resize_and_hud_priority(tmp_path):
-    exe = stage_blank_client(tmp_path / "client")
+def test_d02_workplane_reprojection_oblique_back_zoom_resize_and_hud_priority(m22_blank_exe, tmp_path):
+    exe = m22_blank_exe
     folder = tmp_path / "d02"
     with BlankWindow(exe, folder) as w:
         f1440 = w.resize_client(1440, 900)
@@ -325,8 +230,8 @@ def test_d02_workplane_reprojection_oblique_back_zoom_resize_and_hud_priority(tm
     assert max_err <= 2.0, f"max reprojection error {max_err:.4f} px > 2 px"
 
 
-def test_d03_d05_d06_d09_triangle_and_concave_wing_end_to_end_physics(tmp_path):
-    exe = stage_blank_client(tmp_path / "client")
+def test_d03_d05_d06_d09_triangle_and_concave_wing_end_to_end_physics(m22_blank_exe, tmp_path):
+    exe = m22_blank_exe
     folder = tmp_path / "d03_d06_d09"
     with BlankWindow(exe, folder) as w:
         w.resize_client(1440, 900)
@@ -427,44 +332,59 @@ def test_d03_d05_d06_d09_triangle_and_concave_wing_end_to_end_physics(tmp_path):
         assert not any(r["event"] == "assist_request" for r in w.rows())
 
 
-def test_d04_invalid_creation_inputs_and_unicode_handling(tmp_path):
-    exe = stage_blank_client(tmp_path / "client")
+def test_d04_invalid_creation_inputs_and_unicode_handling(m22_blank_exe, tmp_path):
+    exe = m22_blank_exe
     folder = tmp_path / "d04"
     with BlankWindow(exe, folder) as w:
         w.resize_client(1440, 900)
         # Enter sketch numeric mode on blank stage
         w.key(ord("E"))
-        w.present(creation_numeric=True, field=0)
+        first = w.present(creation_numeric=True, field=0)
+        draft = first["creation_draft_id"]
+
+        def confirm(event="creation_reject", *, reason=None, vk=VK_RETURN, **fields):
+            # A matching older frame can predate the posted Enter. First observe
+            # this keydown, then this draft's decision, then its actual frame.
+            cursor = w.rows()[-1]["wall_ms"]
+            w.key(vk)
+            key = w.wait("key_message", message=WM_KEYDOWN, vk=vk, since_ms=cursor)
+            action = w.wait(event, draft_id=draft, revision=1, since_ms=key["wall_ms"])
+            if event == "creation_reject":
+                assert reason and reason in action["reason"]
+                fields["edit_error"] = action["reason"]
+            frame = w.present(since_ms=action["wall_ms"], revision=1, creation_draft_id=draft, **fields)
+            assert key["event_number"] < action["event_number"] < frame["event_number"]
+            return frame
+
         for bad in ("1e309", "1，2", "1 2", "NaN", "inf"):
             w.text(bad)
-            w.key(VK_RETURN)
-            w.key(VK_RETURN)
+            for _ in range(2):
+                row = confirm(reason="X 需要完整的有限数值", creation_numeric=True, field=0, creation_points=0)
+                assert row["buffer"][0] == bad
             w.key(VK_SPACE)
-            w.key(VK_RETURN)
-            row = w.present(creation_numeric=True, revision=1)
+            row = confirm(reason="X 需要完整的有限数值", creation_numeric=True, field=0, creation_points=0)
             assert row["edit_error"], f"{bad} must be rejected"
             assert not any(r["event"] in ("commit", "start") for r in w.rows())
         # Full-width decimal １．２ -> 1.2 accepted!
+        cursor = w.rows()[-1]["wall_ms"]
         w.text("１．２")
-        assert w.present(creation_numeric=True)["buffer"][0] == "1.2"
+        char = w.wait("text_message", message=WM_CHAR, value=ord("２"), since_ms=cursor)
+        assert w.present(since_ms=char["wall_ms"], creation_numeric=True, creation_draft_id=draft)["buffer"][0] == "1.2"
         w.key(VK_TAB)
         w.present(creation_numeric=True, field=1)
         w.text("0")
         # Unfinished IME composition rejects Enter
         w.send(WM_IME_STARTCOMPOSITION)
-        w.key(VK_RETURN)
-        assert w.present(creation_numeric=True)["edit_error"]
+        assert confirm(reason="Y 输入未完成", creation_numeric=True, field=1, composing=True)["edit_error"]
         w.send(WM_IME_ENDCOMPOSITION)
         w.key(VK_TAB)
         w.key(VK_TAB)  # re-focus field 1 in replace mode
         w.text("0")
-        w.key(VK_RETURN)
-        assert w.present(creation_numeric=False)["creation_points"] == 1
+        assert confirm("sketch_point", creation_numeric=False)["creation_points"] == 1
 
         # Less than 3 points cannot close
         w.add_point_numeric("120", "0")
-        w.key(VK_RETURN)
-        assert w.present(creation_stage="sketch")["edit_error"]
+        assert confirm(reason="至少需要 3 个", creation_stage="sketch", creation_points=2)["edit_error"]
         # Mid-sketch self-intersection rejected immediately on vertex placement
         w.add_point_numeric("120", "80")
         w.add_point_numeric("40", "80")
@@ -473,41 +393,33 @@ def test_d04_invalid_creation_inputs_and_unicode_handling(tmp_path):
         w.text("40")
         w.key(VK_TAB)
         w.text("-20")
-        w.key(VK_RETURN)
-        assert w.present(creation_numeric=True)["edit_error"], "mid-sketch self-intersection must be rejected"
+        assert confirm(reason="新边与第 1 条边相交", creation_numeric=True, field=1, creation_points=4)["edit_error"], "mid-sketch self-intersection must be rejected"
         w.key(VK_ESCAPE)
         w.present(creation_numeric=False)
         # Closing-edge-only intersection: open spiral is valid, ONLY closing edge crosses edge 4!
         w.add_point_numeric("40", "20")
         w.add_point_numeric("80", "60")
-        w.key(VK_RETURN)
-        rej_close = w.wait("creation_reject")
-        assert "closing edge" in rej_close["reason"] or "相交" in rej_close["reason"]
-        assert w.present(creation_stage="sketch")["edit_error"]
+        reason = confirm(reason="无法闭合轮廓", creation_stage="sketch", creation_points=6)["edit_error"]
+        assert "closing edge" in reason or "相交" in reason
         # Backspace pops (80, 60) and (40, 20), closing remaining simple quad now succeeds!
-        w.key(VK_BACK)
-        w.present(creation_points=5)
-        w.key(VK_BACK)
-        w.present(creation_points=4)
-        w.key(VK_RETURN)
-        w.present(creation_stage="extrude")
+        confirm("sketch_pop", vk=VK_BACK, creation_points=5)
+        confirm("sketch_pop", vk=VK_BACK, creation_points=4)
+        confirm("sketch_closed", creation_stage="extrude")
 
         # Cannot build without confirming density
-        w.key(VK_RETURN)
-        assert w.present(creation_stage="extrude")["edit_error"]
+        assert confirm(reason="输入有限正密度", creation_stage="extrude")["edit_error"]
         # Non-positive thickness and density rejected
         w.key(ord("E"))
         w.present(creation_numeric=True, field=0)
         w.text("-5")
         w.key(VK_TAB)
         w.text("0")
-        w.key(VK_RETURN)
-        assert w.present(creation_numeric=True)["edit_error"]
+        assert confirm(reason="厚度必须为有限正数", creation_numeric=True, field=0)["edit_error"]
         assert not any(r["event"] == "commit" for r in w.rows())
 
 
-def test_d05_d07_d08_d10_failure_cancel_redraw_late_and_ai_on_created_part(tmp_path):
-    exe = stage_blank_client(tmp_path / "client")
+def test_d05_d07_d08_d10_failure_cancel_redraw_late_and_ai_on_created_part(m22_blank_exe, tmp_path):
+    exe = m22_blank_exe
     folder = tmp_path / "d05_d07_d08_d10"
     with BlankWindow(exe, folder, "--test-build-fail-once", "--delay-result-ms", "500") as w:
         w.resize_client(1440, 900)

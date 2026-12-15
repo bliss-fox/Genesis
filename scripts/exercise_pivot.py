@@ -2,18 +2,15 @@
 
 import argparse
 import hashlib
-import itertools
 import json
 import math
 import platform
 import time
 import winreg
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from fractions import Fraction
 from pathlib import Path
-from threading import Event
 
+from capture_m22 import developer_movie
 import exercise_viewer as win
 from exercise_viewer import DOWN, LEFT, MOVE, RIGHT, SPACE, UP, require
 
@@ -258,51 +255,11 @@ def performance(w):
     save(w.folder / "sent.json", paths)
 
 
-def record(w, stop):
-    import av
-    from mss import MSS
-
-    timestamps = []
-    filename = w.folder / "operation.mp4"
-    with MSS() as recorder, av.open(str(filename), "w") as movie:
-        start = time.perf_counter()
-        while not stop.is_set():
-            t = time.perf_counter()
-            pixels = w.capture(recorder)
-            if not timestamps:
-                stream = movie.add_stream("h264_mf", rate=30)
-                stream.codec_context.width, stream.codec_context.height = pixels.size
-                stream.codec_context.pix_fmt = "yuv420p"
-                stream.codec_context.bit_rate = 8_000_000
-                stream.codec_context.time_base = Fraction(1, 1000)
-            image = av.VideoFrame.from_image(pixels)
-            image.pts = round(1000 * (t - start))
-            image.time_base = Fraction(1, 1000)
-            timestamps.append(image.pts)
-            movie.mux(stream.encode(image))
-            time.sleep(max(0, t + 1 / 30 - time.perf_counter()))
-        require(len(timestamps) > 1, "empty movie")
-        movie.mux(stream.encode())
-    with av.open(str(filename)) as movie:
-        pts = [frame.pts for frame in movie.decode(video=0)]
-    require(
-        len(pts) == len(timestamps) and all(a < b for a, b in itertools.pairwise(pts)), "bad video timeline"
-    )
-    save(w.folder / "capture-ms.json", timestamps)
-    print("Decoded", len(pts), "frames,", timestamps[-1], "ms")
-
-
 @contextmanager
 def recording(w):
-    stop = Event()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        job = pool.submit(record, w, stop)
-        try:
-            time.sleep(0.55)
-            yield
-        finally:
-            stop.set()
-            job.result()
+    with developer_movie(w) as movie:
+        movie.wait(.55)
+        yield
 
 
 def main():

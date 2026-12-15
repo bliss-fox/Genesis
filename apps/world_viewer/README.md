@@ -27,9 +27,28 @@
 
 ### M2.2 验证与真人记录入口
 
-- 综合自动化与视频证据（含空白悬停、轮廓预览、165 单调互异调厚、21 轮换件资源采样、9 组 D09 公开用例与凹七边形回归）：`uv run --offline --no-project --with av==19.1.0 --with mss==10.2.0 --with pillow --with numpy --with scipy python -B -u scripts/exercise_m22.py <新目录> --movie`
-- 真人陌生题零注入记录与严格双向审计（递归移除全部示例 JSON、连续 H.264 录屏、双向核对 `start`/`run`/`input`/`view`，永不自动标 `human_verified=true`）：`uv run --offline --no-project --with av==19.1.0 --with mss==10.2.0 --with pillow --with numpy --with scipy python -B scripts/record_m22_session.py record <新目录> --client <解压后的 Genesis 目录> --assist off`
-- 单次冻结打包与离线/实窗复验：先 `scripts/package_m22.py <交付目录> --freeze-client` 冻结客户端 ZIP 一次，完成全部自测后再 `scripts/package_m22.py <交付目录> --pack-evidence`（严禁改写已冻结客户端 ZIP），随后运行生成的 `RECHECK.ps1 -Mode Offline`（支持 `-Client`、`-Evidence`、`-Kit`、`-Python` 覆写，任一必需产物缺失、篡改或 D09 验算失败均返回非零退出码）。
+调厚时以上下位移为准。左键取松手位置，D 取最后一次有效移动。回到起始高度保留原值和输入来源。切到 E 会退回手势前的厚度，Enter 会结清手势并尝试生成一次。失焦、取消、最小化或丢失捕获会撤销当前拖动。建形时失焦会保留可修改的草稿，需要重新确认。失焦或关窗后返回的试摆结果只供查阅。
+
+提交证据的 `design-r*.json` 分开记录实际设计和 `raw_input`。指针的 x/y 为可回读的坐标，附客户区物理像素、相机和工作面。数字框的 typed 保留实际键入的字面，raw 保存规范化数值串，未键入的字段不虚构输入。只有已经放轴的手工移轴可调用原本地模型，Tab 仍要求同一请求的候选已实际呈现。
+
+在 Windows x64、PowerShell 7、CPython 3.12 上使用 NumPy、SciPy、Pillow、`windows-capture==2.0.1`、`av==19.1.0`。录制需 Windows Graphics Capture 与 Media Foundation H.264 编码器。以下命令以仓库根目录为起点。`$py` 为此 Python 的绝对路径，`$client` 指解压的 Genesis 目录，`$kit` 指原验收工具和 20 题所在目录，`$out` 是新候选目录。
+
+```powershell
+& $py -B scripts/package_m22.py $out --freeze-client --kit $kit
+Expand-Archive "$out/Genesis-M2.2-x64.zip" "$out/unpacked"
+$client = "$out/unpacked/Genesis"
+& $py -B scripts/exercise_m22.py "$out/evidence/m22-suite" --viewer-dir $client --cli "$client/world_release.exe" --movie
+```
+
+这是定向消息自动化。完整交付还需无窗数值、专项、原始测试记录和交接说明。按候选 RECHECK_HANDOFF.md 执行，最后用 `--pack-evidence --kit $kit` 封证据，不再冻结客户端。RECHECK.ps1 的 Offline 核对包、程序、题库、事件、历史、几何和原始试摆，Live 额外启动新实窗。第二轮后的门禁包括 `test_m22_authority_window.py`、`test_m22_source_bytes.py`、`test_m22_d05_resources.py`、`test_m22_recorder.py` 和 `test_m22_delivery.py`。测试屏障和故障参数仅供带 `--out` 的开发对照。
+
+独立真人先做陌生题，避免提前展示公开用例。经操作者同意，由独立验收者在冻结后为未参与实现的操作者启动下列零注入记录。材料存入新的私有目录，严禁混入公开证据。录像绑定本次窗口，若无法确认窗口归属或记录有缺口应保留原件并标明。严格校核成功最多表示资料可供审阅，身份、预测和解释仍须另行核实。
+
+```powershell
+& $py -B scripts/record_m22_session.py record $private --client $client --assist off --kit $kit --strict
+& $py -B scripts/record_m22_session.py audit $private --client $client --kit $kit --strict --out "$private/review-new.json"
+```
+
 - 首轮退回修复门禁（[ADR-011](../../docs/DECISIONS.md#adr-011)）：`tests/test_m22_repair_headless.py`（D04/D11/D12/D14）与 `GENESIS_WINDOW=1` 下的 `tests/test_m22_repair_window.py`（D03 调厚回滚与精度保真、D04 文件加载、D05 GPU 暂存与发布前中止不毁重做栈、D06 首轴读数卡防穿透与 Y 保真、D08 建形失焦撤权与关窗迟到隔离、D10 瞬态提示清理及遮挡拒 Tab、凹七边形回归）。测试故障注入参数（`--test-gpu-prep-fail-once`/`-at`、`--test-publish-abort-once`/`-at`、`--test-persist-notice`）均强制绑定 `--out`。
 
 > 下方保留 M2.1c 修正版历史说明与复核记录作为存量回归参考。
@@ -130,14 +149,14 @@
 $run = "build\check-$(Get-Date -Format yyyyMMdd-HHmmss-fff)"
 $keys = "$run\keyboard"
 .venv\Scripts\python.exe -B -u scripts\exercise_keyboard.py $keys
-uv run --no-project --with av==19.1.0 --with mss==10.2.0 --with pillow --with numpy --with scipy python -B -u scripts\exercise_keyboard.py $keys --only movie
+uv run --no-project --with av==19.1.0 --with windows-capture==2.0.1 --with pillow --with numpy --with scipy python -B -u scripts\exercise_keyboard.py $keys --only movie
 $b = "$run\b"
 .venv\Scripts\python.exe -B scripts\exercise_pivot.py $b
-uv run --no-project --with av==19.1.0 --with mss==10.2.0 --with pillow --with numpy python -B scripts\exercise_pivot.py $b --movie
+uv run --no-project --with av==19.1.0 --with windows-capture==2.0.1 --with pillow --with numpy python -B scripts\exercise_pivot.py $b --movie
 .venv\Scripts\python.exe -B scripts\check_pivot.py $b
 $root = "$run\a"
 .venv\Scripts\python.exe scripts\exercise_viewer.py $root
-uv run --no-project --with av==19.1.0 --with mss==10.2.0 --with pillow --with numpy python scripts\exercise_viewer.py $root --movie
+uv run --no-project --with av==19.1.0 --with windows-capture==2.0.1 --with pillow --with numpy python scripts\exercise_viewer.py $root --movie
 $folders = (Get-ChildItem $root -Directory).FullName
 .venv\Scripts\python.exe scripts\check_viewer.py @folders
 .venv\Scripts\python.exe scripts\check_viewer_pixels.py "$root\picking"

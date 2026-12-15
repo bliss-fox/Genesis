@@ -20,7 +20,7 @@ import sys
 import time
 
 import numpy as np
-from PIL import Image, ImageGrab
+from capture_m22 import screenshot
 from scipy.integrate import solve_ivp
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -101,23 +101,15 @@ def write_json(path: Path, data):
 
 def stage_blank_client(src_dir: Path, dst_dir: Path) -> Path:
     """Copy a self-contained client without start.json, cases/, sessions/, or any *.json sample."""
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    for item in src_dir.iterdir():
-        name_l = item.name.lower()
-        if name_l in ("start.json", "sessions", "cases") or item.suffix.lower() == ".json":
-            continue
-        target = dst_dir / item.name
-        if item.is_dir():
-            def _ignore_samples(directory, names):
-                ignored = []
-                for n in names:
-                    nl = n.lower()
-                    if nl in ("sessions", "cases") or nl.endswith(".json"):
-                        ignored.append(n)
-                return ignored
-            shutil.copytree(item, target, ignore=_ignore_samples)
-        else:
+    from record_m22_session import _runtime
+    dst_dir.mkdir(parents=True)
+    for item in src_dir.rglob("*"):
+        rel = item.relative_to(src_dir)
+        if item.is_file() and _runtime(rel.as_posix()):
+            target = dst_dir / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, target)
+    require((dst_dir / "Genesis.exe").is_file() and (dst_dir / "world.dll").is_file(), "missing client")
     remaining_json = sorted(p.relative_to(dst_dir).as_posix() for p in dst_dir.rglob("*.json"))
     require(not remaining_json, f"Blank-stage copy still contains JSON files: {remaining_json}")
     require(not (dst_dir / "cases").exists(), "cases/ must not exist in blank-stage copy")
@@ -278,22 +270,39 @@ class LiveDriver:
         self.proc = None
         self.hwnd = None
         self.ready = None
+        self.inputs = []
 
     def __enter__(self):
+        from record_m22_session import _loaded, _screen
         self.proc = subprocess.Popen([str(self.exe), *map(str, self.args), "--out", str(self.folder)])
-        self.ready = self.wait("ready", timeout=60)
+        try:
+            self.ready = self.wait("ready", timeout=60)
+            paths = _loaded(self.proc, self.exe.parent, {"Genesis.exe", "world.dll"})
+            thread = USER.GetWindowThreadProcessId(ct.c_void_p(self.ready["hwnd"]), None)
+            write_json(self.folder / "runtime.json",
+                       dict(source="targeted Win32", hwnd=self.ready["hwnd"], pid=self.proc.pid,
+                            screen=_screen(self.ready["hwnd"]), thread=thread,
+                            keyboard_layout=hex(USER.GetKeyboardLayout(thread) & 0xffffffff),
+                            paths=paths, sha256={k: sha256_file(Path(v)) for k, v in paths.items()}))
+        except BaseException:
+            if self.proc.poll() is None:
+                self.proc.terminate()
+            self.proc.wait(timeout=20)
+            raise
         self.hwnd = self.ready["hwnd"]
+        self.check_owner()
         USER.SetWindowPos(ct.c_void_p(self.hwnd), ct.c_void_p(-1), 40, 40, 0, 0, 0x11)
         time.sleep(0.2)
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        if self.hwnd:
-            USER.PostMessageW(ct.c_void_p(self.hwnd), WM_CLOSE, 0, 0)
+        if self.hwnd and self.proc.poll() is None:
+            self.send(WM_CLOSE, lparam=0)
         elif self.proc and self.proc.poll() is None:
             self.proc.terminate()
         if self.proc:
             code = self.proc.wait(timeout=20)
+            write_json(self.folder / "posted-inputs.json", self.inputs)
             if exc_type is None:
                 require(code == self.expected_exit, f"exit {code} != {self.expected_exit}")
 
@@ -319,10 +328,20 @@ class LiveDriver:
             since_ms = r[-1]["wall_ms"] if r else -1.0
         return self.wait("present", timeout=timeout, since_ms=since_ms, **fields)
 
+    def check_owner(self):
+        pid = ct.c_ulong()
+        h = ct.c_void_p(self.hwnd)
+        require(self.proc.poll() is None and USER.GetWindowThreadProcessId(h, ct.byref(pid))
+                and pid.value == self.proc.pid, "lost test HWND")
+        return h
+
     def send(self, msg, wparam=0, point=None, lparam=None):
         if lparam is None:
             lparam = 1 if point is None else ((point[0] & 0xFFFF) | ((point[1] & 0xFFFF) << 16))
-        require(USER.PostMessageW(ct.c_void_p(self.hwnd), msg, wparam, lparam), f"PostMessage {msg}")
+        h = self.check_owner()
+        tick = time.perf_counter_ns()
+        require(USER.PostMessageW(h, msg, wparam, lparam), f"PostMessage {msg}")
+        self.inputs.append(dict(tick_ns=tick, hwnd=self.hwnd, pid=self.proc.pid, msg=msg, wparam=wparam, lparam=lparam))
 
     def key(self, vk):
         self.send(WM_KEYDOWN, vk, lparam=1)
@@ -341,6 +360,7 @@ class LiveDriver:
         self.send(WM_LBUTTONUP, 0, xy)
 
     def resize_client(self, width, height):
+        self.check_owner()
         style = USER.GetWindowLongW(ct.c_void_p(self.hwnd), -16)
         exstyle = USER.GetWindowLongW(ct.c_void_p(self.hwnd), -20)
         dpi = USER.GetDpiForWindow(ct.c_void_p(self.hwnd))
@@ -353,11 +373,7 @@ class LiveDriver:
         return self.present(width=width, height=height)
 
     def capture_image(self):
-        origin, rect = POINT(), RECT()
-        USER.ClientToScreen(ct.c_void_p(self.hwnd), ct.byref(origin))
-        USER.GetClientRect(ct.c_void_p(self.hwnd), ct.byref(rect))
-        bbox = (origin.x, origin.y, origin.x + rect.right, origin.y + rect.bottom)
-        return ImageGrab.grab(bbox=bbox)
+        return screenshot(self.hwnd, self.proc)
 
     def shot(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -410,6 +426,7 @@ class LiveDriver:
         mid = self.wait("present", timeout=10, run=run_id, primary_finished=False, done=False)
         while mid["time_us"] == 0 and not mid["primary_finished"]:
             mid = self.present(run=run_id)
+        require(0 < mid["time_us"] < 1000000 and not mid["primary_finished"], "no live intermediate frame")
         res = self.wait("result", timeout=20, result_run=run_id)
         require(res["status"] == "completed", f"trial {run_id} did not complete: {res}")
         self.wait("present", timeout=10, run=run_id, done=True)
@@ -428,6 +445,7 @@ def measure_stream_latency(rows, preview_event, min_sent=160, min_distinct=120, 
             if target_set is not None and (r.get("x"), r.get("y")) not in target_set:
                 continue
             s = r["seq"]
+            require(not ordered_seqs or s > ordered_seqs[-1], f"{preview_event}: duplicate/out-of-order seq {s}")
             previews[s] = r
             ordered_seqs.append(s)
     first_present = {}
@@ -446,14 +464,23 @@ def measure_stream_latency(rows, preview_event, min_sent=160, min_distinct=120, 
                 first_present[seq] = r["wall_ms"]
                 present_times.append(r["wall_ms"])
     latencies = sorted(first_present[s] - previews[s]["input_ms"] for s in first_present)
-    sent = len(previews)
+    require(not latencies or latencies[0] >= 0, f"{preview_event}: negative latency")
+    sent = len(expected_targets) if expected_targets is not None else len(previews)
+    received = len(previews)
     distinct_seq = len(latencies)
     if preview_event == "extrude_preview":
         unique_values = len({previews[s]["thickness_mm"] for s in first_present})
     else:
         unique_values = len({(previews[s]["x"], previews[s]["y"]) for s in first_present})
     last_present = bool(ordered_seqs) and (ordered_seqs[-1] in first_present)
-    merged = sent - distinct_seq
+    if expected_targets:
+        last = previews[ordered_seqs[-1]] if ordered_seqs else {}
+        last_present &= (last.get("x"), last.get("y")) == tuple(expected_targets[-1])
+        actual = [(p["x"], p["y"]) for p in previews.values()]
+        unique = set(actual)
+        require(len(actual) == len(unique) and actual == [p for p in expected_targets if p in unique],
+                f"{preview_event}: duplicated or reordered input")
+    merged = received - distinct_seq
     require(sent >= min_sent, f"{preview_event}: sent {sent} < {min_sent}")
     require(distinct_seq >= min_distinct, f"{preview_event}: distinct presented seq {distinct_seq} < {min_distinct}")
     require(unique_values >= min_distinct,
@@ -469,6 +496,9 @@ def measure_stream_latency(rows, preview_event, min_sent=160, min_distinct=120, 
     require(p95 <= p95_budget_ms, f"{preview_event} P95 {p95:.3f} ms > {p95_budget_ms} ms")
     return {
         "sent": sent,
+        "received": received,
+        "not_received": sent - received,
+        "not_presented": sent - distinct_seq,
         "distinct_presented": distinct_seq,
         "unique_values": unique_values,
         "merged": merged,
@@ -521,7 +551,7 @@ def run_suite(out_root: Path, viewer_dir: Path, cli_exe: Path, record_movie: boo
         w.send(WM_RBUTTONDOWN, 2, (720, 450))
         w.send(WM_MOUSEMOVE, 2, (720 + 628, 450))
         w.send(WM_RBUTTONUP, 0, (720 + 628, 450))
-        f_back_obl = w.present()
+        f_back_obl = w.present(mouse_px=[1348, 450])
         p_back = tuple(map(round, project_world_mm(f_back_obl, [30, 30, -4])))
         w.click(p_back)
         h_back = w.wait("hinge_preview", since_ms=h_front["wall_ms"])
@@ -542,61 +572,68 @@ def run_suite(out_root: Path, viewer_dir: Path, cli_exe: Path, record_movie: boo
         w.key(VK_RETURN)
         w.present(edit_mode="idle", revision=4)
         w.run_trial(2)
-        # Undo to empty (R5->R6->R7), create mirrored triangle about x=20 (R8), hinge (20,30) (R9), run-3
+        # Undo to empty (R5->R6->R7), create mirrored triangle about x=20 (R8), hinge (20,30) (R9), run-4
         for r in (5, 6, 7):
             w.key(ord("Z"))
             w.present(revision=r)
+            if r == 5:
+                w.run_trial(3)
         w.create_polygon(MIRROR_TRI_PTS, "8", "2500", expect_rev=8)
         w.place_hinge("20", "30", expect_rev=9)
-        w.run_trial(3)
-        # Double density (5000) -> N, R10, hinge (20,30) R11, run-4
+        w.run_trial(4)
+        # Double density (5000) -> N, R10, hinge (20,30) R11, run-5
         w.key(ord("N"))
         w.present(creation_stage="sketch")
         w.create_polygon(TRI_PTS, "8", "5000", expect_rev=10)
         w.place_hinge("20", "30", expect_rev=11)
-        w.run_trial(4)
-        # Double thickness (16) -> N, R12, hinge (20,30) R13, run-5
+        w.run_trial(5)
+        # Double thickness (16) -> N, R12, hinge (20,30) R13, run-6
         w.key(ord("N"))
         w.present(creation_stage="sketch")
         w.create_polygon(TRI_PTS, "16", "2500", expect_rev=12)
         w.place_hinge("20", "30", expect_rev=13)
-        w.run_trial(5)
-        # Concave wing -> N, R14, hinge (12.375, 13.625) R15, run-6
+        w.run_trial(6)
+        # Concave wing -> N, R14, hinge (12.375, 13.625) R15, run-7
         w.key(ord("N"))
         w.present(creation_stage="sketch")
         w.create_polygon(WING_PTS, "7.625", "2780", expect_rev=14)
         w.shot(phys_dir / "capture/04_wing_part_only.png")
         w.place_hinge("12.375", "13.625", expect_rev=15)
-        w.run_trial(6)
-        # Reverse-wound wing -> N, R16, hinge (12.375, 13.625) R17, run-7
+        w.run_trial(7)
+        # Reverse-wound wing -> N, R16, hinge (12.375, 13.625) R17, run-8
         w.key(ord("N"))
         w.present(creation_stage="sketch")
         w.create_polygon(list(reversed(WING_PTS)), "7.625", "2780", expect_rev=16)
         w.place_hinge("12.375", "13.625", expect_rev=17)
-        w.run_trial(7)
-        # 6-point hand-drawn L-shape (compat) -> N, R18, hinge (60,15) R19, run-8
+        w.run_trial(8)
+        # 6-point hand-drawn L-shape (compat) -> N, R18, hinge (60,15) R19, run-9
         w.key(ord("N"))
         w.present(creation_stage="sketch")
         w.create_polygon(COMPAT_L_PTS, "10", "2700", expect_rev=18)
         w.place_hinge("60", "15", expect_rev=19)
-        w.run_trial(8)
-        # Collinear intermediate vertex -> N, R20, hinge (20,30) R21, run-9
+        w.run_trial(9)
+        # Collinear intermediate vertex -> N, R20, hinge (20,30) R21, run-10
         w.key(ord("N"))
         w.present(creation_stage="sketch")
         w.create_polygon([(0, 0), (60, 0), (120, 0), (0, 90)], "8", "2500", expect_rev=20)
         w.place_hinge("20", "30", expect_rev=21)
-        w.run_trial(9)
+        w.run_trial(10)
         require(not any(r["event"] == "assist_request" for r in w.rows()), "Unexpected AI call during D09 creation suite")
-    for name, run_id, rev, grev in [
-        ("triangle_left", 1, 3, 1), ("triangle_right", 2, 4, 1), ("mirror", 3, 9, 2),
-        ("dense", 4, 11, 3), ("thick", 5, 13, 4), ("wing", 6, 15, 5),
-        ("reverse_wing", 7, 17, 6), ("compat_l", 8, 19, 7), ("collinear", 9, 21, 8),
-    ]:
+    from audit_m22 import audit_history
+
+    labels = ("triangle_left", "triangle_right", "triangle_undo_left", "mirror", "dense", "thick",
+              "wing", "reverse_wing", "compat_l", "collinear")
+    for name, (start, result) in zip(labels, audit_history(phys_dir), strict=True):
+        require(result["applied"] and result["status"] == "completed", f"{name}: not completed")
+        run_id, rev, grev = start["run"], start["revision"], start["geometry_revision"]
         phys_results[name] = independent_prism_analysis(
             json.loads((phys_dir / f"input-{rev}.json").read_bytes()),
             json.loads((phys_dir / f"view-{rev}.json").read_bytes()),
             json.loads((phys_dir / f"run-{run_id}.json").read_bytes()), cli_exe, rev, grev,
         )
+    left, restored = [json.loads((phys_dir / f"run-{i}.json").read_bytes())["records"][0]["snapshots"]
+                      for i in (1, 3)]
+    require(len(left) == 4001 and left == restored, "triangle undo did not restore the full trial")
     write_json(phys_dir / "independent/results.json", phys_results)
     summary["checks"]["d09_public_suite"] = {k: {"alpha": v["alpha0_measured_rad_s2"], "err": v["alpha0_abs_err_rad_s2"], "cli_match": v["cli_exact_match"], "mesh_rel": v["mesh_vol_rel_err"]} for k, v in phys_results.items()}
 
@@ -618,11 +655,14 @@ def run_suite(out_root: Path, viewer_dir: Path, cli_exe: Path, record_movie: boo
         w.present(revision=5)
         w.run_trial(3)
     hep_results = {}
-    for name, run_id, rev in [("heptagon_left", 1, 3), ("heptagon_right", 2, 4), ("heptagon_undo_left", 3, 5)]:
+    labels = ("heptagon_left", "heptagon_right", "heptagon_undo_left")
+    for name, (start, result) in zip(labels, audit_history(hep_dir), strict=True):
+        require(result["applied"] and result["status"] == "completed", f"{name}: not completed")
+        run_id, rev, grev = start["run"], start["revision"], start["geometry_revision"]
         hep_results[name] = independent_prism_analysis(
             json.loads((hep_dir / f"input-{rev}.json").read_bytes()),
             json.loads((hep_dir / f"view-{rev}.json").read_bytes()),
-            json.loads((hep_dir / f"run-{run_id}.json").read_bytes()), cli_exe, rev, 1,
+            json.loads((hep_dir / f"run-{run_id}.json").read_bytes()), cli_exe, rev, grev,
         )
     s1 = json.loads((hep_dir / "run-1.json").read_bytes())["records"][0]["snapshots"]
     s3 = json.loads((hep_dir / "run-3.json").read_bytes())["records"][0]["snapshots"]
@@ -662,6 +702,7 @@ def run_suite(out_root: Path, viewer_dir: Path, cli_exe: Path, record_movie: boo
                  round(450 + 120 * math.sin(2.0 * math.pi * i / 165.0)))
                 for i in range(1, 166)
             ]
+            write_json(rdir / "targets.json", {"sketch_hover": hover_targets, "sketch_preview": sketch_targets})
             t0 = time.perf_counter()
             for i, pt in enumerate(sketch_targets, 1):
                 target_t = t0 + i * (1.0 / 60.0)
@@ -686,7 +727,9 @@ def run_suite(out_root: Path, viewer_dir: Path, cli_exe: Path, record_movie: boo
             w.key(VK_RETURN)
             w.present(creation_stage="extrude")
             w.move((720, 450))
-            w.present()
+            w.present(mouse_px=[720, 450])
+            targets = [(720, 450 - i) for i in range(1, 166)]
+            write_json(rdir / "targets.json", {"extrude_preview": targets})
             w.send(WM_KEYDOWN, ord("D"), lparam=1)
             t0 = time.perf_counter()
             for i in range(1, 166):
@@ -695,10 +738,10 @@ def run_suite(out_root: Path, viewer_dir: Path, cli_exe: Path, record_movie: boo
                     rem = target_t - time.perf_counter()
                     if rem > 0.002:
                         time.sleep(rem - 0.001)
-                w.move((720, 450 - i))
+                w.move(targets[i-1])
             w.send(WM_KEYUP, ord("D"), lparam=1)
             time.sleep(0.1)
-        m = measure_stream_latency(w.rows(), "extrude_preview")
+        m = measure_stream_latency(w.rows(), "extrude_preview", expected_targets=targets)
         perf_summary["extrude_rounds"].append({"round": rnd, **m})
 
     # 2c. Cold build + 20 warm alternating triangle/wing builds + D08 20-round replacement object & resource check!
@@ -719,6 +762,10 @@ def run_suite(out_root: Path, viewer_dir: Path, cli_exe: Path, record_movie: boo
             t_s = "8" if is_tri else "7.625"
             rho_s = "2500" if is_tri else "2780"
             frame, pickable = w.create_polygon(pts, t_s, rho_s, expect_rev=idx + 2)
+            point = tuple(round(x) for x in project_world_mm(frame, (30, 20, 0)))
+            w.click(point)
+            hit = w.wait("pick", revision=idx + 2, since_ms=frame["wall_ms"])
+            require(hit["id"] == frame["part_id"] and (hit["x"], hit["y"]) == point, f"missed entity {hit}")
             obj_counts.append((frame["formal_part_count"], frame["scene_object_count"]))
             if idx in (0, 10, 20):
                 resource_samples.append({"stage": f"after_build_{idx + 1}", **sample_process_resources(w.proc.pid)})
@@ -750,36 +797,15 @@ def run_suite(out_root: Path, viewer_dir: Path, cli_exe: Path, record_movie: boo
     # --- 3. Continuous Video Recording of Full From-Blank Creation -> Swing -> Reverse -> Undo -> Redo ---
     if record_movie:
         print("[M2.2] Capturing continuous H.264 video of full blank-stage creation & trial workflow...", flush=True)
-        import av
-        import mss
+        from capture_m22 import developer_movie
 
         mdir = out_root / "demo_movie"
         with LiveDriver(blank_exe, mdir) as w:
             (mdir / "capture").mkdir(parents=True, exist_ok=True)
             w.resize_client(1440, 900)
-            origin, rect = POINT(), RECT()
-            USER.ClientToScreen(ct.c_void_p(w.hwnd), ct.byref(origin))
-            USER.GetClientRect(ct.c_void_p(w.hwnd), ct.byref(rect))
-            bbox = {"left": origin.x, "top": origin.y, "width": rect.right, "height": rect.bottom}
             mp4 = mdir / "capture/operation.mp4"
-            frames_meta = []
-            with mss.mss() as sct, av.open(str(mp4), mode="w") as container:
-                stream = container.add_stream("libx264", rate=20)
-                stream.width = rect.right - (rect.right % 2)
-                stream.height = rect.bottom - (rect.bottom % 2)
-                stream.pix_fmt = "yuv420p"
-                t0 = time.monotonic()
-
-                def grab(n=1, delay=0.04):
-                    for _ in range(n):
-                        img = sct.grab(bbox)
-                        arr = np.frombuffer(img.bgra, dtype=np.uint8).reshape(img.height, img.width, 4)[:stream.height, :stream.width, 2::-1]
-                        vf = av.VideoFrame.from_ndarray(arr, format="rgb24")
-                        for pkt in stream.encode(vf):
-                            container.mux(pkt)
-                        frames_meta.append(round((time.monotonic() - t0) * 1000.0, 2))
-                        time.sleep(delay)
-
+            with developer_movie(w, folder=mp4.parent, fps=20) as movie:
+                grab = movie.hold
                 grab(8)
                 # Draw triangle via clicks on XY workplane + close + extrude + build
                 f0 = w.present()
@@ -816,9 +842,7 @@ def run_suite(out_root: Path, viewer_dir: Path, cli_exe: Path, record_movie: boo
                 for r in (5, 6, 7):
                     w.key(ord("Z")); w.present(revision=r); grab(6)
                 w.key(ord("Y")); w.present(revision=8); grab(8)
-                for pkt in stream.encode():
-                    container.mux(pkt)
-            write_json(mdir / "capture/frames.json", {"frame_count": len(frames_meta), "timestamps_ms": frames_meta})
+            frames_meta = movie.timestamps
             summary["checks"]["demo_movie"] = {"mp4": str(mp4), "frame_count": len(frames_meta), "duration_ms": frames_meta[-1]}
 
     write_json(out_root / "summary.json", summary)
@@ -830,7 +854,7 @@ def main():
     ap.add_argument("out", type=Path, help="Fresh output directory for M2.2 evidence")
     ap.add_argument("--viewer-dir", type=Path, default=ROOT / "build/world_viewer")
     ap.add_argument("--cli", type=Path, default=ROOT / "build/world/world_release.exe")
-    ap.add_argument("--movie", action="store_true", help="Also capture continuous H.264 video (requires av + mss)")
+    ap.add_argument("--movie", action="store_true", help="Also capture continuous H.264 video (requires av + windows-capture)")
     args = ap.parse_args()
     run_suite(args.out.resolve(), args.viewer_dir.resolve(), args.cli.resolve(), args.movie)
 

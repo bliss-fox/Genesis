@@ -195,3 +195,10 @@ M2.1c 将原有的同轴判定提取为只读接口 `different_axis(base, from_m
 - `point_in_part_interior(view, x_mm, y_mm)` 用于首次放轴的严格板面内部校验（排除凹口、切口与边界）。`History` 新增 `next_part_id()`、`next_hinge_id()`、`prepare_part_commit()`、`publish_part_commit()`、`commit_part()`、`create_part()`、`place_hinge()`、`peek_undo()`、`peek_redo()`，支持空台 ↔ 无轴实体 ↔ 有轴实体全链路撤销重做；失败或中止发布不改变当前状态也不清空重做栈，撤销恢复原件保留原 `part_id` 与 `geometry.revision`，重画同形件分配全新 `part_id` 与递增 `geometry.revision`。
 - 严格输入预检（[ADR-011](../../docs/DECISIONS.md#adr-011)）：`parse_strict_json(raw)` 在 `nlohmann::json::parse` 之前扫描原始 JSON 数字字面量，拒绝非零尾数下溢归零（如 `1e-999`、`-1e-400`）与上溢（`1e309`）并定位字段路径，同时保留合法零值与正常科学计数法；`text()` 解码完整 UTF-8 码点并拒绝 ASCII/C1 控制字符（含 `\0`、`\f`、`\v`）及全 Unicode 空白/不可见字符串（如 `U+3000`、`U+00A0`、`U+200B`）。`world_release.exe`（文件与标准输入）与 `Genesis.exe` 共用该边界。
 - 无窗口门禁新增 [world_creation_contract](tests/creation_contract.cpp)、`tests/test_m22_world_creation.py` 与 `tests/test_m22_repair_headless.py`，通过 `.venv\Scripts\python.exe -m pytest tests/test_m22_world_creation.py tests/test_m22_repair_headless.py tests/test_world_view.py tests/test_world_release.py tests/test_world_translation.py tests/test_world_trajectory.py` 复现。
+
+### 第二轮退回修复与可复验边界
+
+- 与 [ADR-012](../../docs/DECISIONS.md#adr-012) 对应。文件、stdin、显式加载和世界 API 均在正式构造前验证来源。保留原有控制符与非法 UTF-8 拒绝。要求至少一个 Unicode 字母、数、标点或符号，排除修饰字母、修饰符号、默认可忽略字符和空白盲文格 U+2800。组合标记可以跟随合法基字符，保留前导空白和原文。规则按 Unicode 属性判定，无法保证每个字体都有字形。
+- Windows x64 通过 SDK 的 ICU 导入库动态调用操作系统 `icu.dll`。开发机实测 ICU 72.1.0.4、Unicode 15.1.0.0。遵循 Unicode/ICU 宽松许可，产品未复制分发 ICU 二进制或数据表。部署须有相应系统导出。随系统更新，在目标系统记录版本并复跑 `tests/test_m22_source_bytes.py`、`world_creation_contract` 和显式加载实窗用例。字节层可以判定下溢前的非零字面，已解析的 C++ 值只能按实际值判断。
+- 对小于显示偏差 0.01 mm 的厚度，OCCT 可能漏建侧壁三角形。仅在三角化时对同一正式实体使用 OCCT 相似变换生成放大副本，再按相同的二次幂还原双精度节点。布尔、有效性与物性积分继续使用原始实体。合同覆盖三角形和凹件的最小、常规及最大厚度。
+- `History::try_publish` 校验拥有者与基版，交换已预备的完整后继状态。旧请求、跨历史或重复发布失败不会消费身份与 redo。窗口在此之前完成渲染校验，发布成功后只做无失败切换。命令行与世界合同不验证 DX12 资源，需另跑 `tests/test_m22_d05_resources.py`。

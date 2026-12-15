@@ -48,8 +48,13 @@ class Client final : public wi::Application {
     std::unordered_map<std::string, json> part_raw_inputs;
     int build_serial = 0, completed_builds = 0;
     int test_build_delay_ms = 0;
+    bool test_hold_first_build = false, test_hold_first_reply = false, test_hold_first_result = false;
+    bool build_held = false;
+    std::optional<assist::Reply> held_reply;
     bool test_build_fail_once = false, test_build_fail = false;
     int test_gpu_prep_fail_at = 0, test_publish_abort_at = 0;
+    int test_build_fail_at = 0, test_gpu_partial_fail_at = 0;
+    bool test_undo_partial = false, test_redo_partial = false;
     bool test_persist_notice = false;
     bool closing_state = false;
     bool sample_mode = false;
@@ -86,6 +91,7 @@ class Client final : public wi::Application {
     Clock::time_point epoch;
     std::ofstream log;
     int hz = 60, slow_ms = 0, serial = 0, generation = 0;
+    uint64_t event_number = 0;
     bool ready = false, orbiting = false, trace = false, quit = false;
     POINT mouse{-1,-1};
     Clock::time_point click{};
@@ -100,6 +106,7 @@ class Client final : public wi::Application {
     void load_empty();
     void save_design_artifact(size_t revision, const world::View& view, const json* raw_override = nullptr);
     void start();
+    void begin_close(const char* reason);
     void release(const char* reason);
     void harvest(bool closing);
     void harvest_builds(bool closing);
@@ -115,6 +122,10 @@ class Client final : public wi::Application {
     bool parse_entry(bool confirming = false);
     void apply_edit(HWND h, bool accept = false);
     void navigate(bool undo);
+    bool publish_geometry(const world::PreparedPartCommit& prepared, const char* action,
+                          BuildJob* job, double& gpu_upload_ms);
+    void record_change(const char* action, const std::string& source, size_t base, int request_id,
+                       const json* raw_override);
     void changed(const char* action, const std::string& source, const json* raw_override = nullptr);
     void key_down(HWND h, WPARAM key);
     // M2.2 creation workflow (apps/world_viewer/creation.cpp)

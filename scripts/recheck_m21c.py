@@ -222,7 +222,7 @@ def suite(args):
     require(digest(gate) == "ff0bc90692df2a7ee5412e686a40cdde571510d9fe6ad7e6967bb767c9f0db69",
             "unexpected gate.py")
     python = [sys.executable, "-B", "-u"]
-    record = ["uv", "run", "--no-project", "--with", "av==19.1.0", "--with", "mss==10.2.0",
+    record = ["uv", "run", "--no-project", "--with", "av==19.1.0", "--with", "windows-capture==2.0.1",
               "--with", "pillow", "--with", "numpy", "--with", "scipy", "python", "-B", "-u"]
     pair = ["--viewer", app, "--exe", cli]
     roots = []
@@ -240,10 +240,11 @@ def suite(args):
                 (cwd / "scripts").mkdir()
                 for file in [cli, *cli.parent.glob("*.dll")]:
                     shutil.copyfile(file, cwd / "build/world" / file.name)
-                for name in ("exercise_viewer.py", "check_viewer.py"):
+                for name in ("exercise_viewer.py", "check_viewer.py", "capture_m22.py",
+                             "record_m22_session.py", "recheck_m22.py"):
                     shutil.copyfile(SCRIPT.with_name(name), cwd / "scripts" / name)
                 shutil.copytree(app.parent / "cases", cwd / "apps/world_viewer/cases")
-            run(out, part, *python, gate, folder, "--app", app, cwd=cwd)
+            run(out, part, *record, gate, folder, "--app", app, cwd=cwd)
         elif part == "c":
             run(out, part, *record, "scripts/exercise_assist.py", folder, *pair, "--kit", kit, "--only", "demo")
         else:

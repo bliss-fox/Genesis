@@ -7,11 +7,13 @@ Use --only movie with the same recording packages as exercise_pivot.py, plus sci
 import argparse
 import ctypes as ct
 import json
+import subprocess
 import time
 from contextlib import nullcontext
 from ctypes import wintypes as wt
 from pathlib import Path
 
+from capture_m22 import client_rect
 import exercise_pivot as pivot
 import exercise_viewer as win
 from check_pivot import compare
@@ -41,8 +43,18 @@ class Input(ct.Structure):
     _fields_ = [("kind", wt.DWORD), ("payload", Payload)]
 
 
+class GUIThreadInfo(ct.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD), ("flags", wt.DWORD),
+        ("hwndActive", wt.HWND), ("hwndFocus", wt.HWND), ("hwndCapture", wt.HWND),
+        ("hwndMenuOwner", wt.HWND), ("hwndMoveSize", wt.HWND), ("hwndCaret", wt.HWND),
+        ("rcCaret", wt.RECT),
+    ]
+
+
 u = win.USER
 u.GetForegroundWindow.restype = wt.HWND
+u.WindowFromPoint.restype = wt.HWND
 u.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
 u.GetKeyboardLayout.restype = wt.HANDLE
 u.SendInput.argtypes = [wt.UINT, ct.POINTER(Input), ct.c_int]
@@ -87,7 +99,11 @@ class Session:
         )
         # Only request foreground at startup. Never try to reacquire it after input starts.
         if u.GetForegroundWindow() != w.hwnd:
-            u.SetForegroundWindow(w.hwnd)
+            if not u.SetForegroundWindow(w.hwnd):
+                subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                "Add-Type -AssemblyName Microsoft.VisualBasic; "
+                                f"[Microsoft.VisualBasic.Interaction]::AppActivate({w.proc.pid})"],
+                               creationflags=subprocess.CREATE_NO_WINDOW, check=True, timeout=8)
             if u.GetForegroundWindow() != w.hwnd:
                 print("Waiting for Genesis foreground", w.hwnd, proc.value, flush=True)
                 deadline = time.monotonic() + 45
@@ -110,6 +126,18 @@ class Session:
         print(w.folder.name, info, flush=True)
 
     def guard(self):
+        # Check foreground and ownership on both sides of the visibility scan,
+        # immediately before SendInput (shared by keyboard, assist and visibility).
+        self._owner()
+        hwnd = self.w.hwnd
+        x, y, w, h = client_rect(hwnd)
+        if (not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd) or min(w, h) < 20 or
+                any(u.WindowFromPoint(wt.POINT(x+i, y+j)) != hwnd
+                    for i in [*range(3, w, 24), w - 3] for j in [*range(3, h, 24), h - 3])):
+            raise ForegroundLost("NOT TESTED: client obscured or minimized. Input stopped.")
+        return self._owner()
+
+    def _owner(self):
         proc = wt.DWORD()
         hwnd = u.GetForegroundWindow()
         thread = u.GetWindowThreadProcessId(hwnd, ct.byref(proc))
@@ -125,6 +153,13 @@ class Session:
             )
         if (u.GetKeyboardLayout(thread) & 0xFFFF) != 0x0804:
             raise ForegroundLost("NOT TESTED: Chinese keyboard layout not active.")
+        # The foreground top-level window can still have a child or no keyboard focus.
+        info = GUIThreadInfo()
+        info.cbSize = ct.sizeof(info)
+        if (not u.GetGUIThreadInfo(thread, ct.byref(info))
+                or info.hwndActive != hwnd or info.hwndFocus != hwnd):
+            raise ForegroundLost("NOT TESTED: keyboard focus cannot be verified. Injection stopped.")
+        return info.hwndFocus
 
     def log(self, **event):
         with self.file.open("a", encoding="utf-8") as f:
@@ -173,13 +208,15 @@ class Session:
             )
             events.append(Input(1, Payload(key=event)))
         packet = (Input * len(events))(*events)
-        self.guard()
+        focus = self.guard()
         start = time.perf_counter_ns()
         sent = u.SendInput(len(events), packet, ct.sizeof(Input))
         self.log(
             sent_ms=(start - self.t0) / 1e6,
             after_present_ms=self.row["wall_ms"],
             method=method,
+            focus_hwnd=focus,
+            thread=self.thread,
             keys=actions,
             scan=[e.payload.key.scan for e in events],
             count=sent,

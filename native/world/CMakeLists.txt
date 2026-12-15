@@ -15,7 +15,7 @@ target_compile_features(world PUBLIC cxx_std_20)
 target_include_directories(world PUBLIC include)
 target_include_directories(world SYSTEM PUBLIC "${sdk}/include" PRIVATE "${sdk}/include/opencascade")
 target_link_directories(world PRIVATE "${sdk}/lib")
-target_link_libraries(world PRIVATE Chrono::Chrono_core ${occt} bcrypt)
+target_link_libraries(world PRIVATE Chrono::Chrono_core ${occt} bcrypt icu)
 target_compile_options(world PRIVATE /utf-8)
 
 add_executable(world_release src/main.cpp)

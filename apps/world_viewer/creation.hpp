@@ -12,6 +12,13 @@ struct SketchPoint {
     double x_mm{}, y_mm{};
     std::string raw_x, raw_y;
     std::string source; // "pointer" | "numeric"
+    json provenance = json::object();
+
+    json evidence() const {
+        auto data = provenance;
+        data.update({{"x", raw_x}, {"y", raw_y}, {"source", source}, {"unit", "mm"}});
+        return data;
+    }
 };
 
 enum class CreationStage { sketch, extrude, building, place_hinge };
@@ -27,11 +34,18 @@ struct CreationDraft {
 
     double thickness_mm = 10.0;
     std::string thickness_raw = "10";
+    std::string thickness_source = "default";
+    json thickness_typed, density_typed;
     bool thickness_dragging = false;
     bool thickness_drag_by_key = false;
+    HWND drag_owner = nullptr;
+    int gesture = 0;
+    double drag_dpi = 96;
     POINT drag_anchor{};
     double drag_start_thickness = 10.0;
     std::string drag_start_thickness_raw = "10";
+    std::string drag_start_source;
+    json drag_start_typed;
     uint64_t received_moves = 0;
 
     bool density_confirmed = false;
@@ -48,6 +62,7 @@ struct CreationDraft {
     bool numeric = false;
     int field = 0;
     std::array<std::string, 2> buffer;
+    std::array<std::string, 2> typed;
     std::array<bool, 2> field_edited{false, false};
     std::array<bool, 2> has_initial_numeric{false, false};
     std::array<double, 2> initial_numeric_values{0.0, 0.0};

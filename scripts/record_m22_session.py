@@ -1,382 +1,515 @@
-"""Genesis M2.2 zero-injection human D12 session recorder & strict physics/geometry auditor.
+"""D12 zero-input WGC recording and independent evidence audit.
 
-Usage:
-  record NEW_DIR --client UNPACKED_GENESIS_DIR [--assist off|model|rule] [--fps 15]
-  audit  SESSION_DIR --client UNPACKED_GENESIS_DIR [--out NEW_JSON]
-
-In `record` mode:
-- Stages a recursively sample-free blank copy (zero start.json, cases/, sessions/, or *.json)
-- Launches Genesis.exe with ZERO input injection (never calls SendInput / PostMessage / SendMessage)
-- Captures continuous H.264 video (capture/operation.mp4 via av+mss when available; falls back
-  with explicit warning to timestamped JPEG capture if av/mss are absent), recording per-frame
-  timestamps, foreground/occlusion checks, and discontinuity gaps.
-- NEVER auto-marks human_verified=True (human review sign-off is strictly manual).
-
-In `audit` mode:
-- Bidirectionally verifies every `start` event <-> `run-*.json` <-> `input-*.json` <-> `view-*.json`
-  <-> `design-r*.json`
-- Flags 0-run sessions, missing/orphan run files, non-blank startup, remaining sample JSONs,
-  capture gaps, and physics/geometry mismatches as `incomplete` (non-zero exit when --strict).
+Use a verified, intact client from the frozen archive. Record to a new private
+folder. Review or sign operator identity, task, prediction and explanation
+separately. This tool never issues human approval.
 """
-
 import argparse
+import bisect
 import ctypes as ct
-from ctypes.wintypes import POINT, RECT
+from ctypes.wintypes import HWND
+from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
+import platform
+import re
+import runpy
+import shutil
 import subprocess
-import sys
 import time
+from types import SimpleNamespace
 
-import numpy as np
+from capture_m22 import SOURCE, USER, WindowCapture, native_capture, visibility
+from recheck_m22 import decode, digest, require, verify_kit
 
-from exercise_m22 import independent_prism_analysis, sha256_file, stage_blank_client, write_json
-
-USER = ct.windll.user32
-USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
-
-
-def _wait_for_hwnd(proc, events_file: Path):
-    hwnd = None
-    while proc.poll() is None and hwnd is None:
-        if events_file.exists():
-            for line in events_file.read_bytes().splitlines():
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except Exception:
-                    continue
-                if row.get("event") == "ready":
-                    hwnd = row["hwnd"]
-                    break
-        time.sleep(0.05)
-    return hwnd
+VIDEO = "capture/operation.mp4"
+TABLE = "capture/frames.json"
+EVENTS = "raw/events.jsonl"
+BLANK = "client_no_sample"
+REQUIRED = {"Genesis.exe", "world.dll", "world_release.exe", "Chrono_core.dll"}
+MAX_GAP_MS = 500
+BASE = Fraction(1, 1000)
+KIT = Path(__file__).resolve().parents[1]
 
 
-def _capture_loop(proc, out_dir: Path, fps: int) -> dict:
-    events = out_dir / "raw/events.jsonl"
-    hwnd = _wait_for_hwnd(proc, events)
-    if hwnd is None:
-        return {"mode": "none", "frames": 0, "gaps": [], "occluded_frames": 0}
+def write_json(path, obj):
+    with path.open("x", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, allow_nan=False, indent=2)
+        f.write("\n")
 
-    capture_dir = out_dir / "capture"
-    capture_dir.mkdir(parents=True, exist_ok=True)
-    period = 1.0 / max(1, fps)
-    gap_threshold_ms = max(500.0, period * 1000.0 * 4.0)
 
+def _runtime(name):
+    return bool(re.fullmatch(
+        r"(Genesis\.exe|world_release\.exe|[\w.-]+\.dll|shaders/hlsl6/(?:ffx-fsr2/)?[\w.-]+\.cso|licenses/[\w.-]+\.txt)",
+        name))
+
+
+def _identity(client):
+    path = client / "version.json"
+    version = decode(path.read_bytes())
+    files = {k: v for k, v in version["sha256"].items() if _runtime(k)}
+    require(REQUIRED <= files.keys() and any(k.endswith(".cso") for k in files), "Missing runtime")
+    require(all(re.fullmatch(r"[0-9a-f]{40}", version[k]) for k in ("commit", "git_tree")),
+            "Invalid build identity")
+    for name, sha in files.items():
+        require(digest(client / name) == sha, f"Frozen client mismatch: {name}")
+    return dict(version_sha256=digest(path), commit=version["commit"], git_tree=version["git_tree"],
+                model_id=version["model_id"], runtime_sha256=files)
+
+
+def _check_blank(folder, files):
+    expected_dirs = {parent.as_posix() for name in files for parent in Path(name).parents}
+    actual = {}
+    require(folder.is_dir() and not (folder.is_junction() or folder.is_symlink()), "missing_blank_copy")
+    for p in folder.rglob("*"):
+        name = p.relative_to(folder).as_posix()
+        require(not p.is_junction() and not p.is_symlink(), f"linked blank copy entry: {name}")
+        if p.is_dir():
+            require(name in expected_dirs, f"unexpected directory in blank copy: {name}")
+        else:
+            require(name in files and _runtime(name), f"unexpected file in blank copy: {name}")
+            actual[name] = digest(p)
+            require(actual[name] == files[name], f"blank copy digest mismatch: {name}")
+    require(actual == files, f"missing blank copy files: {sorted(files.keys() - actual.keys())}")
+    return actual
+
+
+def _stage(client, folder, identity):
+    # Positive list. No examples, templates, recordings or session trees, even
+    # if the original client has been used since extraction.
+    folder.mkdir()
+    files = identity["runtime_sha256"]
+    for name in files:
+        target = folder / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(client / name, target)
+    return _check_blank(folder, files)
+
+
+def _loaded(proc, blank, files):
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    handle = ct.c_void_p(int(proc._handle))
+    modules = (ct.c_void_p * 1024)()
+    length = ct.c_ulong()
+    require(kernel.K32EnumProcessModules(handle, modules, ct.sizeof(modules), ct.byref(length))
+            and 0 < length.value <= ct.sizeof(modules), "Cannot inspect process modules")
+    actual = {}
+    for mod in modules[:length.value // ct.sizeof(ct.c_void_p)]:
+        name = ct.create_unicode_buffer(32768)
+        require(kernel.K32GetModuleFileNameExW(handle, ct.c_void_p(mod), name, len(name)),
+                "Cannot read loaded module path")
+        path = Path(name.value)
+        if path.name in files:
+            require(path.resolve() == (blank / path.name).resolve(), f"Loaded from wrong location: {path}")
+            actual[path.name] = str(path.resolve())
+    require({"Genesis.exe", "world.dll"} <= actual.keys(), "Cannot establish loaded process identity")
+    return actual
+
+
+def _screen(hwnd):
+    gdi = ct.WinDLL("gdi32")
+    USER.GetDC.restype = ct.c_void_p
+    dc = ct.c_void_p(USER.GetDC(HWND(hwnd)))
     try:
-        import av
-        import mss
-        has_video = True
-    except ImportError:
-        has_video = False
+        hz = gdi.GetDeviceCaps(dc, 116)
+    finally:
+        USER.ReleaseDC(HWND(hwnd), dc)
+    return dict(desktop_px=[USER.GetSystemMetrics(i) for i in (0, 1)],
+                virtual_desktop=[USER.GetSystemMetrics(i) for i in (76, 77, 78, 79)],
+                dpi=USER.GetDpiForWindow(HWND(hwnd)), refresh_hz=hz, os=platform.platform())
 
-    timestamps_ms = []
-    gaps = []
-    occluded_frames = 0
-    prev_ms = None
-    t0 = time.monotonic()
 
-    if has_video:
-        mp4 = capture_dir / "operation.mp4"
-        origin, rect = POINT(), RECT()
-        USER.ClientToScreen(ct.c_void_p(hwnd), ct.byref(origin))
-        USER.GetClientRect(ct.c_void_p(hwnd), ct.byref(rect))
-        width = max(2, rect.right - (rect.right % 2))
-        height = max(2, rect.bottom - (rect.bottom % 2))
-        with mss.mss() as sct, av.open(str(mp4), mode="w") as container:
-            stream = container.add_stream("libx264", rate=fps)
-            stream.width = width
-            stream.height = height
-            stream.pix_fmt = "yuv420p"
-            while proc.poll() is None:
-                step_start = time.monotonic()
-                fg = USER.GetForegroundWindow()
-                cur_origin, cur_rect = POINT(), RECT()
-                ok_rect = (
-                    USER.GetClientRect(ct.c_void_p(hwnd), ct.byref(cur_rect))
-                    and cur_rect.right > 0
-                    and cur_rect.bottom > 0
-                )
-                is_fg = (fg == hwnd)
-                if not is_fg:
-                    occluded_frames += 1
-                if ok_rect:
-                    USER.ClientToScreen(ct.c_void_p(hwnd), ct.byref(cur_origin))
-                    bbox = {
-                        "left": cur_origin.x,
-                        "top": cur_origin.y,
-                        "width": min(cur_rect.right, width),
-                        "height": min(cur_rect.bottom, height),
-                    }
-                    shot = sct.grab(bbox)
-                    raw_rgb = np.frombuffer(shot.bgra, dtype=np.uint8).reshape(shot.height, shot.width, 4)[:, :, 2::-1]
-                    if raw_rgb.shape[0] != height or raw_rgb.shape[1] != width:
-                        canvas = np.zeros((height, width, 3), dtype=np.uint8)
-                        h_copy = min(height, raw_rgb.shape[0])
-                        w_copy = min(width, raw_rgb.shape[1])
-                        canvas[:h_copy, :w_copy] = raw_rgb[:h_copy, :w_copy]
-                        frame_arr = canvas
-                    else:
-                        frame_arr = np.ascontiguousarray(raw_rgb)
-                    vf = av.VideoFrame.from_ndarray(frame_arr, format="rgb24")
-                    for pkt in stream.encode(vf):
-                        container.mux(pkt)
-                    now_ms = round((time.monotonic() - t0) * 1000.0, 2)
-                    if prev_ms is not None and (now_ms - prev_ms) > gap_threshold_ms:
-                        gaps.append({"from_ms": prev_ms, "to_ms": now_ms, "gap_ms": round(now_ms - prev_ms, 2)})
-                    prev_ms = now_ms
-                    timestamps_ms.append({"t_ms": now_ms, "foreground": is_fg})
-                sleep_s = period - (time.monotonic() - step_start)
-                if sleep_s > 0:
-                    time.sleep(sleep_s)
-            for pkt in stream.encode():
-                container.mux(pkt)
-        meta = {
-            "mode": "video_h264",
-            "mp4": "capture/operation.mp4",
-            "mp4_sha256": sha256_file(mp4),
-            "fps_target": fps,
-            "size": [width, height],
-            "frames": len(timestamps_ms),
-            "duration_ms": timestamps_ms[-1]["t_ms"] if timestamps_ms else 0.0,
-            "occluded_frames": occluded_frames,
-            "gaps": gaps,
-            "timestamps": timestamps_ms,
-        }
-        write_json(capture_dir / "frames.json", meta)
-        return meta
-
-    # Fallback when av/mss are not installed in this Python interpreter
-    from PIL import ImageGrab
-
-    index = []
-    shot_id = 0
+def _wait_ready(proc, events):
     while proc.poll() is None:
-        step_start = time.monotonic()
-        fg = USER.GetForegroundWindow()
-        origin, rect = POINT(), RECT()
-        is_fg = (fg == hwnd)
-        if not is_fg:
-            occluded_frames += 1
-        if is_fg and USER.GetClientRect(ct.c_void_p(hwnd), ct.byref(rect)) and rect.right > 0 and rect.bottom > 0:
-            USER.ClientToScreen(ct.c_void_p(hwnd), ct.byref(origin))
-            bbox = (origin.x, origin.y, origin.x + rect.right, origin.y + rect.bottom)
-            img = ImageGrab.grab(bbox=bbox)
-            shot_id += 1
-            name = f"shot-{shot_id:05d}.jpg"
-            img.save(capture_dir / name, quality=88)
-            now_ms = round((time.monotonic() - t0) * 1000.0, 2)
-            if prev_ms is not None and (now_ms - prev_ms) > gap_threshold_ms:
-                gaps.append({"from_ms": prev_ms, "to_ms": now_ms, "gap_ms": round(now_ms - prev_ms, 2)})
-            prev_ms = now_ms
-            digest = hashlib.sha256((capture_dir / name).read_bytes()).hexdigest()
-            index.append({"shot": name, "t_ms": now_ms, "sha256": digest, "size": [img.width, img.height]})
-        sleep_s = max(0.05, period) - (time.monotonic() - step_start)
-        if sleep_s > 0:
-            time.sleep(sleep_s)
-    meta = {
-        "mode": "jpeg_fallback",
-        "warning": "av/mss unavailable; run via uv with av==19.1.0 & mss==10.2.0 for continuous H.264 video",
-        "frames": len(index),
-        "distinct_hashes": len({x["sha256"] for x in index}),
-        "occluded_frames": occluded_frames,
-        "gaps": gaps,
-        "items": index,
-    }
-    write_json(capture_dir / "capture_index.json", meta)
-    return meta
+        if events.exists():
+            for line in events.read_bytes().splitlines(keepends=True):
+                if line.endswith(b"\n"):
+                    row = decode(line)
+                    if row["event"] == "ready":
+                        return row
+        time.sleep(.01)
+    raise RuntimeError("Process exited before ready")
 
 
-def record_session(folder: Path, client_dir: Path, assist: str, fps: int = 15):
-    if folder.exists():
-        raise RuntimeError(f"Output folder already exists: {folder}")
-    folder.mkdir(parents=True)
-    (folder / "capture").mkdir(parents=True)
-    blank_dir = folder / "client_no_sample"
-    blank_exe = stage_blank_client(client_dir, blank_dir)
-    remaining_json = sorted(p.relative_to(blank_dir).as_posix() for p in blank_dir.rglob("*.json"))
-    if remaining_json:
-        raise RuntimeError(f"Blank client copy still contains sample/JSON files: {remaining_json}")
-
-    cmd = [str(blank_exe), "--assist", assist, "--out", str(folder / "raw")]
-    meta = {
-        "human_verified": False,
-        "input_injection": False,
-        "client_dir": str(client_dir),
-        "genesis_sha256": sha256_file(client_dir / "Genesis.exe"),
-        "world_dll_sha256": sha256_file(client_dir / "world.dll"),
-        "world_release_sha256": sha256_file(client_dir / "world_release.exe"),
-        "sample_files_removed": True,
-        "remaining_json_files": remaining_json,
-        "assist_mode": assist,
-        "command": cmd,
-        "started_ns": time.time_ns(),
-    }
-    write_json(folder / "recording.json", meta)
-    print(f"Launching blank-stage Genesis (zero sample JSON, zero input injection, assist={assist})...", flush=True)
-    print("Complete your creation and trials, then close the window to run independent audit.", flush=True)
-    with subprocess.Popen(cmd, cwd=blank_exe.parent) as proc:
-        capture_meta = _capture_loop(proc, folder, fps=fps)
-    meta["finished_ns"] = time.time_ns()
-    meta["exit_code"] = proc.returncode
-    meta["capture"] = {
-        k: capture_meta.get(k)
-        for k in ("mode", "mp4", "mp4_sha256", "frames", "duration_ms", "occluded_frames", "gaps", "warning")
-        if k in capture_meta
-    }
-    write_json(folder / "recording.json", meta)
-    if proc.returncode != 0:
-        raise RuntimeError(f"Genesis exited with code {proc.returncode}")
+def _binding(rec):
+    fields = [SOURCE, rec["session"], rec["pid"], rec["hwnd"], rec["thread_id"],
+              rec["identity"]["version_sha256"], rec["purpose"], rec["started_ns"]]
+    return "Genesis WGC " + hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
-def audit_session(folder: Path, client_dir: Path, out_json: Path, strict: bool = False) -> dict:
-    raw = folder / "raw"
-    cli = client_dir / "world_release.exe"
-    issues = []
+def _encode(av, output, stream, image, t_ms):
+    frame = av.VideoFrame.from_image(image)
+    frame.pts, frame.time_base = t_ms, BASE
+    for packet in stream.encode(frame):
+        output.mux(packet)
 
-    rec_path = folder / "recording.json"
-    rec_meta = json.loads(rec_path.read_bytes()) if rec_path.is_file() else {}
-    blank_dir = folder / "client_no_sample"
-    if blank_dir.is_dir():
-        leaked = sorted(p.relative_to(blank_dir).as_posix() for p in blank_dir.rglob("*.json"))
-        if leaked:
-            issues.append(f"sample_json_present_in_blank_copy: {leaked}")
-    if rec_meta.get("input_injection") is True:
-        issues.append("input_injection_flagged")
 
-    events_path = raw / "events.jsonl"
-    if not events_path.is_file():
-        issues.append("missing_events_jsonl")
-        events = []
-    else:
-        events = [json.loads(line) for line in events_path.read_bytes().splitlines() if line]
+def _stream(output, size, fps):
+    stream = output.add_stream("libx264", rate=fps)
+    stream.cctx.width, stream.cctx.height = size
+    stream.cctx.pix_fmt = "yuv420p"
+    stream.cctx.options = {"preset": "veryfast", "crf": "20", "tune": "zerolatency", "threads": "3"}
+    stream.time_base = stream.cctx.time_base = BASE
+    return stream
 
-    ready_events = [e for e in events if e.get("event") == "ready"]
-    if not ready_events:
-        issues.append("missing_ready_event")
-    else:
-        r0 = ready_events[0]
-        if r0.get("sample_mode") is not False:
-            issues.append(f"not_blank_stage_sample_mode={r0.get('sample_mode')}")
-        if r0.get("design_state") != "empty":
-            issues.append(f"initial_design_state_not_empty={r0.get('design_state')}")
 
-    starts = {int(e["run"]): e for e in events if e.get("event") == "start"}
-    commits = {int(e["revision"]): e for e in events if e.get("event") == "commit"}
-    disk_runs = {}
-    for run_file in sorted(raw.glob("run-*.json")):
+def _gaps(times):
+    return [[a, b] for a, b in zip(times, times[1:]) if b - a > MAX_GAP_MS]
+
+
+def _capture_loop(proc, folder, fps, rec):
+    import av
+
+    ready = _wait_ready(proc, folder / EVENTS)
+    t0 = time.perf_counter_ns()
+    hwnd = ready["hwnd"]
+    mp4 = folder / VIDEO
+    frames = []
+    cap = WindowCapture(hwnd, proc, cursor=True)
+    rec.update(session=ready["session"], hwnd=hwnd, thread_id=cap.thread_id, ready_ns=time.time_ns(),
+               ready_wall_ms=ready["wall_ms"], screen=_screen(hwnd),
+               loaded=_loaded(proc, folder / BLANK, rec["identity"]["runtime_sha256"]))
+    stream = None
+    with av.open(str(mp4), mode="w") as output, cap:
+        output.metadata["comment"] = _binding(rec)
         try:
-            rid = int(run_file.stem.split("-")[1])
-            disk_runs[rid] = run_file
-        except Exception:
-            issues.append(f"unparseable_run_filename:{run_file.name}")
+            while proc.poll() is None:
+                if frames:
+                    due = cap.frame_time + 1_000_000_000 // fps
+                    cap.closed.wait(max(0, (due - time.perf_counter_ns()) / 1e9 - .003))
+                try:
+                    image = cap.grab(timeout=1)
+                except RuntimeError as exc:
+                    if cap.stop_reason == "window_closed" or not USER.IsWindow(HWND(hwnd)) or proc.poll() is not None:
+                        break
+                    raise RuntimeError(f"Source lost: {exc}") from exc
+                now = round((cap.frame_time - t0) / 1e6)
+                fg, occluded = visibility(hwnd, cap.rect)
+                if stream is None:
+                    size = tuple(d & ~1 for d in image.size)
+                    stream = _stream(output, size, fps)
+                    print("WGC client capture started", flush=True)
+                if image.size != size:
+                    image = image.resize(size)
+                _encode(av, output, stream, image, now)
+                frames.append(dict(t_ms=now, wgc_ticks=cap.surface_time, foreground=fg,
+                                   occluded=occluded, rect=list(cap.rect)))
+        finally:
+            if stream is not None:
+                for packet in stream.encode():
+                    output.mux(packet)
+    require(frames, "No WGC frames")
+    for row, (pts, pixels) in zip(frames, _decode_video(mp4, rec, size), strict=True):
+        require(row["t_ms"] == pts, "Encoder changed a frame timestamp")
+        row["decoded_sha256"] = pixels
+    table = dict(source=SOURCE, mode="video_h264", mp4=VIDEO, mp4_sha256=digest(mp4),
+                 pid=proc.pid, hwnd=hwnd, session=rec["session"], frames=len(frames),
+                 duration_ms=frames[-1]["t_ms"], size=list(size), fps_target=fps,
+                 gaps=_gaps([f["t_ms"] for f in frames]),
+                 background_frames=sum(not f["foreground"] for f in frames),
+                 occluded_frames=sum(f["occluded"] for f in frames),
+                 stop_reason="process_exit" if proc.poll() is not None else "window_closed")
+    write_json(folder / TABLE, {**table, "timestamps": frames})
+    return {**table, "frame_table_sha256": digest(folder / TABLE)}
 
-    # Bidirectional check: start <-> run-*.json
-    for rid in sorted(starts):
-        if rid not in disk_runs:
-            issues.append(f"start_missing_run_file:run-{rid}.json")
-    for rid in sorted(disk_runs):
-        if rid not in starts:
-            issues.append(f"orphan_run_file_without_start:run-{rid}.json")
 
-    audited_runs = []
-    completed_verified = 0
-    for rid in sorted(set(starts) | set(disk_runs)):
-        st = starts.get(rid)
-        run_file = disk_runs.get(rid)
-        rev = st.get("revision") if st else None
-        geom_rev = st.get("geometry_revision") if st else None
-        entry = {
-            "run_id": rid,
-            "revision": rev,
-            "geometry_revision": geom_rev,
-            "has_start_event": st is not None,
-            "has_run_file": run_file is not None,
-            "status": "incomplete",
-        }
-        if st is None or run_file is None or rev is None or geom_rev is None:
-            entry["issue"] = "missing start/run/revision metadata"
-            audited_runs.append(entry)
-            continue
+def _command(folder):
+    return [str(folder / BLANK / "Genesis.exe"), "--assist", "off", "--out", str(folder / "raw")]
 
-        run_json = json.loads(run_file.read_bytes())
-        rec = run_json["records"][0] if run_json.get("records") else None
-        entry["status"] = rec["status"] if rec else "incomplete"
 
-        inp_path = raw / f"input-{rev}.json"
-        view_path = raw / f"view-{rev}.json"
-        design_path = raw / f"design-r{rev}.json"
-        missing_art = [p.name for p in (inp_path, view_path, design_path) if not p.is_file()]
-        if missing_art:
-            issues.append(f"run-{rid}_missing_artifacts:{missing_art}")
-            entry["missing_artifacts"] = missing_art
-            audited_runs.append(entry)
-            continue
+def record_session(folder, client_dir, assist="off", fps=15, *, purpose="participant"):
+    import av
 
-        if rec and rec["status"] == "completed":
+    require(assist == "off", "D12 recording requires AI off")
+    require(5 <= fps <= 60, "D12 capture requires 5–60 fps")
+    native_capture()
+    av.Codec("libx264", "w")
+    folder, client_dir = folder.resolve(), client_dir.resolve()
+    identity = _identity(client_dir)
+    folder.mkdir(parents=True)
+    (folder / "capture").mkdir()
+    blank = folder / BLANK
+    inventory = _stage(client_dir, blank, identity)
+    cmd = _command(folder)
+    rec = dict(schema=2, purpose=purpose, human_verified=False, input_injection=False,
+               assist_mode="off", command=cmd, session_dir=str(folder), client_dir=str(client_dir),
+               identity=identity, sample_files_removed=True, remaining_json_files=[],
+               blank_sha256=inventory, started_ns=time.time_ns())
+    write_json(folder / "launch.json", rec)
+    try:
+        with subprocess.Popen(cmd, cwd=blank) as proc:
+            rec["pid"] = proc.pid
             try:
-                req = json.loads(inp_path.read_bytes())
-                view = json.loads(view_path.read_bytes())
-                entry["independent"] = independent_prism_analysis(req, view, run_json, cli, int(rev), int(geom_rev))
-                completed_verified += 1
-            except Exception as ex:
-                issues.append(f"run-{rid}_independent_verify_failed:{ex}")
-                entry["verify_error"] = str(ex)
-        audited_runs.append(entry)
+                rec["capture"] = _capture_loop(proc, folder, fps, rec)
+            except Exception as exc:
+                rec["capture_error"] = str(exc)
+                print(f"Capture incomplete: {exc}. Close the client to finish.", flush=True)
+            rec["exit_code"] = proc.wait()
+            rec["exit_reason"] = "normal" if not proc.returncode else "process_error"
+        # Wicked creates this after launch. Retain it outside the blank image.
+        log = blank / "log.txt"
+        if log.is_file():
+            log.rename(folder / "capture/wicked.log")
+        rec["finished_ns"] = time.time_ns()
+        rec["events_sha256"] = digest(folder / EVENTS)
+        _check_blank(blank, inventory)
+    except Exception as exc:
+        rec["record_error"] = str(exc)
+        raise
+    finally:
+        write_json(folder / "recording.json", rec)
+    require(rec["exit_code"] == 0 and "capture_error" not in rec, "Incomplete recording")
+    return rec
 
-    if len(starts) == 0 or completed_verified == 0:
-        issues.append(f"no_completed_verified_trial (starts={len(starts)}, completed_verified={completed_verified})")
 
-    # Capture continuity checks
-    cap = rec_meta.get("capture", {})
-    if cap.get("gaps"):
-        issues.append(f"capture_discontinuity_gaps:{len(cap['gaps'])}")
-    if cap.get("mode") == "jpeg_fallback":
-        issues.append("capture_not_continuous_video_jpeg_fallback")
+def _decode_video(mp4, rec, size):
+    import av
 
-    audit_status = "ready_for_human_review" if not issues else "incomplete"
-    report = {
-        "session_dir": str(folder),
-        "human_verified": False,
-        "audit_status": audit_status,
-        "issues": issues,
-        "event_count": len(events),
-        "start_count": len(starts),
-        "run_file_count": len(disk_runs),
-        "completed_verified_runs": completed_verified,
-        "commit_actions": [commits[r]["action"] for r in sorted(commits)],
-        "runs": audited_runs,
-    }
+    with av.open(str(mp4)) as movie:
+        require(movie.metadata.get("comment") == _binding(rec), "wrong MP4 source binding")
+        require(len(movie.streams) == len(movie.streams.video) == 1
+                and movie.streams.video[0].codec_context.name == "h264", "expected one H.264 stream")
+        for i, frame in enumerate(movie.decode(video=0)):
+            require(not frame.is_corrupt and frame.pts is not None and frame.format.name == "yuv420p"
+                    and (frame.width, frame.height) == tuple(size), f"invalid decoded frame {i}")
+            yield frame.pts * frame.time_base / BASE, hashlib.sha256(frame.to_ndarray()).hexdigest()
+
+
+def _verify_video(folder, rec, events):
+    mp4 = folder / VIDEO
+    table = decode((folder / TABLE).read_bytes())
+    _no_injection(table)
+    rows = table.pop("timestamps")
+    require(table["mode"] == "video_h264" and table["source"] == SOURCE
+            and table["mp4"] == VIDEO and table["mp4_sha256"] == digest(mp4), "wrong video digest/source")
+    require(rec["capture"] == {**table, "frame_table_sha256": digest(folder / TABLE)},
+            "frame table or capture summary mismatch")
+    require(all(table[k] == rec[k] for k in ("session", "hwnd", "pid")), "frame source mismatch")
+    require(table["stop_reason"] in ("process_exit", "window_closed")
+            and 5 <= table["fps_target"] <= 60 and len(rows) == table["frames"] >= 2,
+            "missing frames or unexpected stop")
+    times = [f["t_ms"] for f in rows]
+    require(table["duration_ms"] == times[-1] and not table["gaps"] and not _gaps(times),
+            "capture_discontinuity")
+    require(table["occluded_frames"] == sum(f["occluded"] for f in rows)
+            and table["background_frames"] == sum(not f["foreground"] for f in rows),
+            "foreground or occlusion counts mismatch")
+    for i, row in enumerate(rows):
+        require(type(row["t_ms"]) is int and type(row["wgc_ticks"]) is int
+                and type(row["occluded"]) is type(row["foreground"]) is bool
+                and len(row["rect"]) == 4 and min(row["rect"][2:]) > 0
+                and (not i or (times[i] > times[i - 1] and row["wgc_ticks"] > rows[i - 1]["wgc_ticks"])),
+                f"invalid WGC frame row {i}")
+    require(table["size"] == [v & ~1 for v in rows[0]["rect"][2:]], "client dimensions mismatch")
+    require(any(e["event"] == "present" and [e["width"], e["height"]] == rows[0]["rect"][2:]
+                and e["dpi"] == rec["screen"]["dpi"] and e["design_state"] == "empty"
+                and abs(e["wall_ms"] - rec["ready_wall_ms"] - times[0]) <= MAX_GAP_MS
+                for e in events), "no matching initial empty viewport")
+    decoded = _decode_video(mp4, rec, table["size"])
+    for i, (row, (pts, pixels)) in enumerate(zip(rows, decoded, strict=True)):
+        require(row["t_ms"] == pts and row["decoded_sha256"] == pixels, f"decoded frame {i} mismatch")
+
+    # PTS zero is the local observation of ready. Check both ends against the
+    # viewer clock; never infer duration from nominal FPS or a JSON total.
+    origin = rec["ready_wall_ms"]
+    close_ms = next(e["wall_ms"] for e in events if e["event"] == "close") - origin
+    require(0 <= times[0] <= MAX_GAP_MS and abs(times[-1] - close_ms) <= MAX_GAP_MS,
+            "missing head or tail of recording")
+    require(times[-1] <= (rec["finished_ns"] - rec["ready_ns"]) / 1e6, "video beyond process lifetime")
+    for event in events:
+        if event["event"] in {"present", "ready", "closing_begin", "close"}:
+            continue
+        t = event["wall_ms"] - origin
+        pos = bisect.bisect_left(times, t)
+        require(times[0] <= t <= times[-1] + 200 and
+                min(abs(t - times[j]) for j in (max(0, pos - 1), min(len(times) - 1, pos))) <= 200,
+                f"uncovered event {event['event']} at {t:.1f} ms")
+    if any(e["event"] == "start" for e in events):
+        require(len({r["decoded_sha256"] for r in rows}) > 1, "static video with active trial")
+    return dict(decoded_frames=len(rows), first_ms=times[0], last_ms=times[-1],
+                max_gap_ms=max(b - a for a, b in zip(times, times[1:])),
+                background_frames=table["background_frames"], occluded_frames=table["occluded_frames"])
+
+
+def _no_injection(data):
+    if isinstance(data, list):
+        for item in data:
+            _no_injection(item)
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if "inject" in key.lower() or key in {"automation", "automated", "test_drag", "human_verified"}:
+                require(value is False, f"disallowed flag {key}")
+            _no_injection(value)
+
+
+def _verify_metadata(folder, client_dir, rec, events):
+    require(rec["schema"] == 2 and rec["input_injection"] is False and rec["human_verified"] is False
+            and rec["sample_files_removed"] is True and rec["remaining_json_files"] == []
+            and rec["assist_mode"] == "off", "invalid recording flags")
+    require(rec["exit_code"] == 0 and rec["exit_reason"] == "normal" and "record_error" not in rec
+            and "capture_error" not in rec, "client or capture failure")
+    launch = decode((folder / "launch.json").read_bytes())
+    fields = {"schema", "purpose", "input_injection", "human_verified", "assist_mode", "command",
+              "session_dir", "client_dir", "identity", "sample_files_removed",
+              "remaining_json_files", "blank_sha256", "started_ns"}
+    require(launch == {k: rec[k] for k in fields}, "changed launch metadata")
+    require(rec["command"] == _command(Path(rec["session_dir"])), "unexpected command")
+    identity = _identity(client_dir)
+    require(identity == rec["identity"], "version or binary mismatch")
+    actual = _check_blank(folder / BLANK, identity["runtime_sha256"])
+    require(rec["blank_sha256"] == actual, "blank client manifest mismatch")
+    loaded = rec["loaded"]
+    require({"Genesis.exe", "world.dll"} <= loaded.keys() <= actual.keys(), "missing loaded executable/library")
+    for name, path in loaded.items():
+        require(path == str(Path(rec["session_dir"]) / BLANK / name), f"wrong module {name}")
+    require(rec["events_sha256"] == digest(folder / EVENTS), "event log changed")
+    require(rec["started_ns"] < rec["ready_ns"] < rec["finished_ns"] and rec["thread_id"] > 0
+            and rec["screen"]["dpi"] > 0 and rec["screen"]["refresh_hz"] > 0
+            and min(rec["screen"]["desktop_px"]) > 0 and rec["screen"]["os"], "invalid time or display")
+    ready, = [e for e in events if e["event"] == "ready"]
+    close, = [e for e in events if e["event"] == "close"]
+    require(ready["session"] == rec["session"] and ready["session"].endswith(f"-{rec['pid']}")
+            and ready["hwnd"] == rec["hwnd"] > 0 and ready["provider"] == identity["model_id"]
+            and ready["wall_ms"] == rec["ready_wall_ms"] and ready["assist_mode"] == "off"
+            and ready["design_state"] == "empty" and ready["sample_mode"] is False
+            and ready["input_error"] == "" and ready["delay_result_ms"] == ready["slow_ms"] == 0,
+            "wrong session, window, sample, AI or test switches")
+    # Client::run prefixes the session with the MSVC system_clock timestamp
+    # (100 ns ticks). A copied log must line up with this launch and MP4 clock.
+    epoch_ns = int(ready["session"].split("-")[0]) * 100
+    arrival_ms = (rec["ready_ns"] - epoch_ns) / 1e6
+    require(rec["started_ns"] <= epoch_ns <= rec["ready_ns"]
+            and -20 <= arrival_ms - ready["startup_ms"] <= MAX_GAP_MS
+            and abs(ready["startup_ms"] - ready["wall_ms"]) <= MAX_GAP_MS, "wrong event clock origin")
+    require(close == events[-1] and all(a["wall_ms"] <= b["wall_ms"] for a, b in zip(events, events[1:])),
+            "event reordering or missing end")
+    require(all(e["event_number"] == i for i, e in enumerate(events, 1)), "missing or repeated event number")
+    from check_viewer import check_shutdown
+    check_shutdown(events)
+    for row in events:
+        require(row.get("assist_mode", "off") == "off" and row["event"] != "assist_request"
+                and row.get("sample_mode", False) is False and "inject" not in row["event"].lower(),
+                "sample, injection or AI activity")
+    _no_injection([rec, events])
+
+
+def _verify_runs(raw, cli, kit, audited):
+    from audit_m22 import audit_history, verify_prefix
+
+    pairs = audit_history(raw)
+    verify_kit(kit)
+    check = runpy.run_path(str(kit / "verify_prism.py"))["check"]
+    for start, result in pairs:
+        rid, rev, geom = start["run"], start["revision"], start["geometry_revision"]
+        path = raw / f"run-{rid}.json"
+        inp = raw / f"input-{rev}.json"
+        report = decode(path.read_bytes())
+        item = dict(run_id=rid, revision=rev, geometry_revision=geom, status=result["status"])
+        audited.append(item)
+        try:
+            if result["status"] == "completed" and report["trajectory"]["status"] == "passed":
+                args = SimpleNamespace(self_test=False, record=path, rev=rev, geom_rev=geom)
+                item["independent"] = check(cli, inp, "custom", args)
+            elif result["status"] == "cancelled":
+                item["prefix_frames"] = verify_prefix(cli, inp, report, rev, geom)
+            else:
+                # A valid anomalous trial is never a substitute for a successful one.
+                proc = subprocess.run([str(cli), "-"], input=inp.read_bytes(), capture_output=True,
+                                      timeout=90, creationflags=subprocess.CREATE_NO_WINDOW)
+                reference = decode(proc.stdout)
+                entry, = reference["records"]
+                for obj in (entry, reference["evaluation"], reference["trajectory"]):
+                    obj["revision"] = rev
+                entry["geometry"]["revision"] = geom
+                require(report == reference, "abnormal report disagrees with CLI")
+                item["abnormal_cli_match"] = True
+        except Exception as exc:
+            raise ValueError(f"{raw}/run-{rid}: {exc}") from exc
+
+
+def _file_issues(folder):
+    issues = []
+    for name, kind in (("recording.json", "recording_metadata"), ("launch.json", "launch_metadata"),
+                       (VIDEO, "video"), (TABLE, "frame_table"), (EVENTS, "events_jsonl")):
+        path = folder / name
+        if not path.is_file():
+            issues.append("missing_" + kind)
+        elif not path.stat().st_size:
+            issues.append("empty_" + kind)
+    if not (folder / BLANK).is_dir():
+        issues.append("missing_blank_copy")
+    return issues
+
+
+def audit_session(folder, client_dir, out_json, strict=False, *, kit=KIT):
+    """Validate the recording first. Nothing is executed from the session copy."""
+    folder, client_dir = folder.resolve(), client_dir.resolve()
+    raw = folder / "raw"
+    issues = _file_issues(folder)
+    events, runs, video = [], [], None
+    if (folder / EVENTS).is_file():
+        try:
+            events = [decode(line) for line in (folder / EVENTS).read_bytes().splitlines()]
+            require(all(isinstance(e, dict) and isinstance(e["event"], str) for e in events),
+                    "expected event objects")
+        except Exception as exc:
+            issues.append(f"invalid_events:{exc}")
+            events = []
+    if not issues:
+        try:
+            rec = decode((folder / "recording.json").read_bytes())
+            _verify_metadata(folder, client_dir, rec, events)
+            video = _verify_video(folder, rec, events)
+            require(rec["purpose"] == "participant", "developer_material_only")
+        except Exception as exc:
+            issues.append(f"invalid_recording:{exc}")
+    starts = [e.get("run") for e in events if e["event"] == "start"]
+    files = sorted(raw.glob("run-*.json"))
+    if not all(type(x) is int and x > 0 for x in starts) or len(set(map(str, starts))) != len(starts):
+        issues.append(f"invalid_or_duplicate_start:{starts}")
+    expected = {f"run-{rid}.json" for rid in starts}
+    actual = {p.name for p in files}
+    issues.extend(f"orphan_run_file_without_start:{p}" for p in sorted(actual - expected))
+    issues.extend(f"start_missing_run_file:{p}" for p in sorted(expected - actual))
+    if starts and not issues:
+        try:
+            _verify_runs(raw, client_dir / "world_release.exe", kit.resolve(), runs)
+            require(len(runs) == len(starts), "unchecked trial")
+        except Exception as exc:
+            issues.append(f"invalid_history_or_physics:{exc}")
+    completed = sum("independent" in run for run in runs)
+    if not completed:
+        issues.append(f"no_completed_verified_trial (starts={len(starts)}, completed_verified=0)")
+    status = "incomplete" if issues else "ready_for_human_review"
+    report = dict(session_dir=str(folder), human_verified=False, audit_status=status, issues=issues,
+                  video=video, event_count=len(events), start_count=len(starts), run_file_count=len(files),
+                  completed_verified_runs=completed, runs=runs,
+                  commit_actions=[e.get("action") for e in events if e["event"] == "commit"])
     write_json(out_json, report)
-    print(f"Audited {len(audited_runs)} runs (status={audit_status}, issues={len(issues)}) -> {out_json}", flush=True)
-    if strict and audit_status != "ready_for_human_review":
+    print(f"{status} ({completed} independently verified trials) {issues} -> {out_json}", flush=True)
+    if strict and issues:
         raise SystemExit(1)
     return report
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("action", choices=("record", "audit"))
-    ap.add_argument("folder", type=Path)
-    ap.add_argument("--client", type=Path, required=True)
-    ap.add_argument("--assist", default="off", choices=("off", "model", "rule"))
-    ap.add_argument("--fps", type=int, default=15)
-    ap.add_argument("--out", type=Path, help="Output JSON for audit")
-    ap.add_argument("--strict", action="store_true", help="Exit 1 if audit_status != ready_for_human_review")
-    args = ap.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("record", "audit"))
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--client", type=Path, required=True)
+    parser.add_argument("--kit", type=Path, default=KIT, help="original M2.2 kit with verifier and cases")
+    parser.add_argument("--assist", default="off", choices=("off",))
+    parser.add_argument("--fps", type=int, default=15)
+    parser.add_argument("--out", type=Path, help="new JSON for the audit")
+    parser.add_argument("--strict", action="store_true", help="exit 1 if evidence is incomplete")
+    args = parser.parse_args()
+    out = args.out or args.folder / "audit.json"
+    require(not out.exists(), "Audit output already exists. Use --out with a new file")
     if args.action == "record":
-        record_session(args.folder.resolve(), args.client.resolve(), args.assist, fps=args.fps)
-        audit_session(args.folder.resolve(), args.client.resolve(), args.folder.resolve() / "audit.json", strict=args.strict)
-    else:
-        audit_session(
-            args.folder.resolve(),
-            args.client.resolve(),
-            (args.out or args.folder / "audit.json").resolve(),
-            strict=args.strict,
-        )
+        verify_kit(args.kit.resolve())
+        record_session(args.folder, args.client, args.assist, fps=args.fps)
+    audit_session(args.folder, args.client, out, args.strict, kit=args.kit)
 
 
 if __name__ == "__main__":

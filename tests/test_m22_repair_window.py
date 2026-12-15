@@ -17,13 +17,13 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-VIEWER_DIR = ROOT / "build" / "world_viewer"
-WORLD_EXE = ROOT / "build" / "world" / "world_release.exe"
+WORLD_EXE = Path(os.environ.get("GENESIS_VIEWER_DIR", ROOT / "build/world")) / "world_release.exe"
 SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import exercise_m22 as ex  # noqa: E402
+from capture_m22 import WindowCapture
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("GENESIS_WINDOW") != "1",
@@ -39,10 +39,6 @@ VK_P = ord("P")
 VK_Y = ord("Y")
 VK_Z = ord("Z")
 VK_1 = ord("1")
-
-
-def _stage_blank(tmp_path: Path) -> Path:
-    return ex.stage_blank_client(VIEWER_DIR, tmp_path / "blank_client")
 
 
 def _make_extrude_draft(w: ex.LiveDriver, pts, thickness: str, density: str):
@@ -88,8 +84,8 @@ def _measure_ai_lilac_pixels(img, present_row: dict) -> tuple[int, tuple[int, in
 # D03: Thickness drag rollback on focus loss / Esc + density-only edit fidelity
 # ---------------------------------------------------------------------------
 
-def test_d03_thickness_drag_killfocus_reverts_and_normal_release_keeps(tmp_path: Path):
-    exe = _stage_blank(tmp_path)
+def test_d03_thickness_drag_killfocus_reverts_and_normal_release_keeps(m22_blank_exe, tmp_path: Path):
+    exe = m22_blank_exe
     with ex.LiveDriver(exe, tmp_path / "d03_killfocus", "--assist", "off") as w:
         w.resize_client(1440, 900)
         f0 = _make_extrude_draft(w, ex.TRI_PTS, "8", "2700")
@@ -98,25 +94,30 @@ def test_d03_thickness_drag_killfocus_reverts_and_normal_release_keeps(tmp_path:
         # Left-drag thickness upward, then lose focus before mouse up -> MUST revert to 8.0
         w.send(ex.WM_LBUTTONDOWN, 1, (720, 450))
         w.move((720, 380), 1)
-        f_mid = w.present()
+        preview = w.wait("extrude_preview", since_ms=f0["wall_ms"])
+        f_mid = w.present(since_ms=preview["wall_ms"])
         assert f_mid["creation_thickness_mm"] > 12.0
         w.send(WM_KILLFOCUS, 0, lparam=0)
-        f_reverted = w.present()
+        rollback = w.wait("thickness_drag_revert", since_ms=f_mid["wall_ms"], reason="focus")
+        f_reverted = w.present(since_ms=rollback["wall_ms"])
         assert f_reverted["creation_thickness_mm"] == pytest.approx(8.0, abs=1e-12), (
             f"WM_KILLFOCUS failed to revert thickness drag: {f_reverted['creation_thickness_mm']}"
         )
         # Stale button up must NOT commit or change thickness
         w.send(ex.WM_LBUTTONUP, 0, (720, 380))
-        f_after_up = w.present()
+        up = w.wait("pointer_up", since_ms=f_reverted["wall_ms"], x=720, y=380)
+        f_after_up = w.present(since_ms=up["wall_ms"])
         assert f_after_up["creation_thickness_mm"] == pytest.approx(8.0, abs=1e-12)
 
         # D-drag thickness upward, then Esc -> MUST revert to 8.0 while keeping extrude stage
         w.move((720, 450), 0)
         w.send(ex.WM_KEYDOWN, VK_D)
         w.move((720, 380), 0)
-        assert w.present()["creation_thickness_mm"] > 12.0
+        preview = w.wait("extrude_preview", since_ms=f_after_up["wall_ms"])
+        assert w.present(since_ms=preview["wall_ms"])["creation_thickness_mm"] > 12.0
         w.key(ex.VK_ESCAPE)
-        f_esc = w.present()
+        escape = w.wait("thickness_drag_revert", since_ms=preview["wall_ms"], reason="escape")
+        f_esc = w.present(since_ms=escape["wall_ms"])
         assert f_esc["creation_stage"] == "extrude"
         assert f_esc["creation_thickness_mm"] == pytest.approx(8.0, abs=1e-12)
         w.send(ex.WM_KEYUP, VK_D)
@@ -128,15 +129,16 @@ def test_d03_thickness_drag_killfocus_reverts_and_normal_release_keeps(tmp_path:
         assert design["design"]["part"]["thickness_mm"] == pytest.approx(8.0, abs=1e-12)
 
 
-def test_d03_density_only_edit_preserves_exact_dragged_thickness(tmp_path: Path):
-    exe = _stage_blank(tmp_path)
+def test_d03_density_only_edit_preserves_exact_dragged_thickness(m22_blank_exe, tmp_path: Path):
+    exe = m22_blank_exe
     with ex.LiveDriver(exe, tmp_path / "d03_fidelity", "--assist", "off") as w:
         w.resize_client(1440, 900)
         _make_extrude_draft(w, ex.TRI_PTS, "8", "2700")
         w.send(ex.WM_LBUTTONDOWN, 1, (720, 450))
         w.move((720, 379), 1)
         w.send(ex.WM_LBUTTONUP, 0, (720, 379))
-        f_drag = w.present()
+        drag = w.wait("thickness_drag_end")
+        f_drag = w.present(since_ms=drag["wall_ms"])
         dragged_t = f_drag["creation_thickness_mm"]
         assert abs(dragged_t - round(dragged_t, 4)) > 1e-6, f"Expected non-4-decimal thickness, got {dragged_t}"
 
@@ -164,8 +166,8 @@ def test_d03_density_only_edit_preserves_exact_dragged_thickness(tmp_path: Path)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("kind", ["underflow", "wide_space"])
-def test_d04_viewer_file_load_rejects_underflow_and_unicode_source(tmp_path: Path, kind: str):
-    exe = _stage_blank(tmp_path)
+def test_d04_viewer_file_load_rejects_underflow_and_unicode_source(m22_blank_exe, tmp_path: Path, kind: str):
+    exe = m22_blank_exe
     req = {
         "design": {
             "part": {
@@ -223,8 +225,8 @@ def test_d04_viewer_file_load_rejects_underflow_and_unicode_source(tmp_path: Pat
     ["--test-gpu-prep-fail-at", "2"],
     ["--test-publish-abort-at", "2"],
 ])
-def test_d05_atomic_commit_failure_preserves_old_part_and_redo_stack(tmp_path: Path, fault_args: list[str]):
-    exe = _stage_blank(tmp_path)
+def test_d05_atomic_commit_failure_preserves_old_part_and_redo_stack(m22_blank_exe, tmp_path: Path, fault_args: list[str]):
+    exe = m22_blank_exe
     tag = fault_args[0].strip("-")
     with ex.LiveDriver(exe, tmp_path / f"d05_{tag}", "--assist", "off", *fault_args) as w:
         w.resize_client(1440, 900)
@@ -282,8 +284,8 @@ def test_d05_atomic_commit_failure_preserves_old_part_and_redo_stack(tmp_path: P
 # D06: First-hinge readout card blocks click-through & edit-only-X preserves Y
 # ---------------------------------------------------------------------------
 
-def test_d06_hinge_readout_blocks_click_through_and_preserves_unedited_y(tmp_path: Path):
-    exe = _stage_blank(tmp_path)
+def test_d06_hinge_readout_blocks_click_through_and_preserves_unedited_y(m22_blank_exe, tmp_path: Path):
+    exe = m22_blank_exe
     with ex.LiveDriver(exe, tmp_path / "d06", "--assist", "off") as w:
         w.resize_client(1440, 900)
         w.create_polygon(ex.TRI_PTS, "8", "2500", 2)
@@ -334,8 +336,8 @@ def test_d06_hinge_readout_blocks_click_through_and_preserves_unedited_y(tmp_pat
 # D08: Focus loss during async build & window close during delayed trial
 # ---------------------------------------------------------------------------
 
-def test_d08_killfocus_during_async_build_revokes_and_retry_commits(tmp_path: Path):
-    exe = _stage_blank(tmp_path)
+def test_d08_killfocus_during_async_build_revokes_and_retry_commits(m22_blank_exe, tmp_path: Path):
+    exe = m22_blank_exe
     with ex.LiveDriver(exe, tmp_path / "d08_focusbuild", "--assist", "off", "--test-build-delay-ms", "900") as w:
         w.resize_client(1440, 900)
         _make_extrude_draft(w, ex.TRI_PTS, "8", "2500")
@@ -363,8 +365,8 @@ def test_d08_killfocus_during_async_build_revokes_and_retry_commits(tmp_path: Pa
         assert sum(1 for r in results2 if r.get("applied") is True) == 1
 
 
-def test_d08_close_during_delayed_trial_marks_late_result_not_applied(tmp_path: Path):
-    exe = _stage_blank(tmp_path)
+def test_d08_close_during_delayed_trial_marks_late_result_not_applied(m22_blank_exe, tmp_path: Path):
+    exe = m22_blank_exe
     out = tmp_path / "d08_close"
     with ex.LiveDriver(exe, out, "--assist", "off", "--delay-result-ms", "5000") as w:
         w.create_polygon(ex.TRI_PTS, "8", "2500", 2)
@@ -386,12 +388,15 @@ def test_d08_close_during_delayed_trial_marks_late_result_not_applied(tmp_path: 
 # D10: Stale notice clearing + persistent transient HUD occlusion blocks AI Tab
 # ---------------------------------------------------------------------------
 
-def test_d10_stale_notice_cleared_and_persistent_occlusion_blocks_ai_tab(tmp_path: Path):
-    exe = _stage_blank(tmp_path)
+def test_d10_stale_notice_cleared_and_persistent_occlusion_blocks_ai_tab(m22_blank_exe, tmp_path: Path):
+    exe = m22_blank_exe
     rect_pts = [(0, 0), (250, 0), (250, 200), (0, 200)]
 
     # Part A: Round-1 exact failure repro -> stale notice MUST clear on state transition so AI diamond is genuinely visible!
-    with ex.LiveDriver(exe, tmp_path / "d10_clear", "--assist", "model") as w:
+    with (
+        ex.LiveDriver(exe, tmp_path / "d10_clear", "--assist", "model") as w,
+        WindowCapture(w.hwnd, w.proc) as recorder,
+    ):
         w.resize_client(1440, 900)
         w.create_polygon(rect_pts, "8", "2500", 2)
         w.key(VK_1)
@@ -408,7 +413,7 @@ def test_d10_stale_notice_cleared_and_persistent_occlusion_blocks_ai_tab(tmp_pat
         w.present(creation_numeric=False, hinge_pinned=True)
         # Trigger notice while placing hinge, then confirm hinge -> notice MUST clear!
         w.key(ex.VK_SPACE)
-        w.present()
+        w.present(hinge_pinned=True, status_notice="请先确认试摆轴后再试摆")
         w.key(ex.VK_RETURN)
         f3 = w.present(revision=3)
         assert not f3.get("status_notice"), f"Stale notice survived hinge confirmation: {f3.get('status_notice')}"
@@ -420,25 +425,30 @@ def test_d10_stale_notice_cleared_and_persistent_occlusion_blocks_ai_tab(tmp_pat
             target = (p[0] - i * 35, p[1] + round(2.9 * i))
             w.move(target, 1)
             time.sleep(0.015)
-        time.sleep(0.25)
-        f_cand = w.present()
+        reply = w.wait("assist_reply", status="level")
+        f_cand = w.present(since_ms=reply["wall_ms"], request_id=reply["request_id"],
+                           mouse_px=list(target), candidate_acceptable=True)
         assert f_cand.get("suggestion_id"), f"Expected AI candidate on 250x200 rectangle drag: {f_cand}"
         assert f_cand.get("candidate_occluded") is False
-        img = w.capture_image()
+        img = recorder.grab()
         img.save(w.folder / "candidate_visible.png")
         lilac_px, proj = _measure_ai_lilac_pixels(img, f_cand)
         assert lilac_px >= 16, f"AI lilac diamond not actually visible ({lilac_px} px at {proj})"
+        w.present(request_id=f_cand["request_id"], seq=f_cand["seq"], mouse_px=list(target))
         w.key(ex.VK_TAB)
-        time.sleep(0.08)
-        f_tab = w.present()
+        key = w.wait("key_message", since_ms=f_cand["wall_ms"], vk=ex.VK_TAB, message=ex.WM_KEYUP)
+        f_tab = w.present(since_ms=key["wall_ms"])
         w.send(ex.WM_LBUTTONUP, 0, target)
-        w.present()
+        w.present(revision=4, edit_mode="idle")
         assert f_tab["revision"] == 4
         commits = [r["source"] for r in w.rows() if r["event"] == "commit"]
         assert commits[-1] == "model"
 
     # Part B: Persistent transient notice overlapping AI diamond -> MUST report occluded & reject Tab!
-    with ex.LiveDriver(exe, tmp_path / "d10_occluded", "--assist", "model", "--test-persist-notice") as w:
+    with (
+        ex.LiveDriver(exe, tmp_path / "d10_occluded", "--assist", "model", "--test-persist-notice") as w,
+        WindowCapture(w.hwnd, w.proc) as recorder,
+    ):
         w.resize_client(1440, 900)
         w.create_polygon(rect_pts, "8", "2500", 2)
         w.key(VK_1)
@@ -455,7 +465,7 @@ def test_d10_stale_notice_cleared_and_persistent_occlusion_blocks_ai_tab(tmp_pat
         w.present(creation_numeric=False, hinge_pinned=True)
         # Trigger notice that stays active under --test-persist-notice right over the AI candidate
         w.key(ex.VK_SPACE)
-        w.present()
+        w.present(hinge_pinned=True, status_notice="请先确认试摆轴后再试摆")
         w.key(ex.VK_RETURN)
         f3 = w.present(revision=3)
         p = tuple(map(round, f3["pin_px"]))
@@ -465,20 +475,22 @@ def test_d10_stale_notice_cleared_and_persistent_occlusion_blocks_ai_tab(tmp_pat
             target = (p[0] - i * 35, p[1] + round(2.9 * i))
             w.move(target, 1)
             time.sleep(0.015)
-        time.sleep(0.25)
-        f_occ = w.present()
+        reply = w.wait("assist_reply", status="level")
+        f_occ = w.present(since_ms=reply["wall_ms"], request_id=reply["request_id"],
+                          mouse_px=list(target), suppression_reason="transient_hud")
         assert f_occ.get("candidate_occluded") is True, f"Transient banner occlusion not detected: {f_occ}"
         assert f_occ.get("candidate_acceptable") is False
-        img = w.capture_image()
+        img = recorder.grab()
         img.save(w.folder / "candidate_occluded.png")
         lilac_px, _ = _measure_ai_lilac_pixels(img, f_occ)
         assert lilac_px == 0, f"Occluded AI diamond leaked {lilac_px} lilac pixels"
+        w.present(request_id=f_occ["request_id"], seq=f_occ["seq"], mouse_px=list(target))
         w.key(ex.VK_TAB)
-        time.sleep(0.08)
-        f_tab = w.present()
+        key = w.wait("key_message", since_ms=f_occ["wall_ms"], vk=ex.VK_TAB, message=ex.WM_KEYUP)
+        f_tab = w.present(since_ms=key["wall_ms"])
         assert f_tab["revision"] == 3, "Tab MUST NOT adopt an occluded AI candidate"
         w.send(ex.WM_LBUTTONUP, 0, target)
-        w.present()
+        w.present(revision=4, edit_mode="idle")
         commits = [r["source"] for r in w.rows() if r["event"] == "commit"]
         assert "model" not in commits
 
@@ -487,9 +499,9 @@ def test_d10_stale_notice_cleared_and_persistent_occlusion_blocks_ai_tab(tmp_pat
 # D01/D07/D09 Regression: Reverse-wound concave heptagon from Round-1 audit
 # ---------------------------------------------------------------------------
 
-def test_m22_concave_heptagon_regression_from_blank(tmp_path: Path):
+def test_m22_concave_heptagon_regression_from_blank(m22_blank_exe, tmp_path: Path):
     """Permanent regression lock for the novel reverse-wound concave heptagon (R/bench/intent.json)."""
-    exe = _stage_blank(tmp_path)
+    exe = m22_blank_exe
     pts = [
         (-10.5, 64.125), (19.0, 54.375), (57.0625, 70.0), (78.0, 21.75),
         (132.125, 24.0), (89.0, -11.125), (-17.125, -12.25),

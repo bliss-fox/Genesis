@@ -60,6 +60,28 @@ int main() try {
     const auto limits = world::geometry_limits();
     require(limits.max_outline_vertices >= 1024 && limits.min_edge_length_mm > 0 && limits.min_thickness_mm > 0,
             "invalid geometry limits");
+    // Exercise the actual accepted UI range on both convex and concave
+    // geometry, including side triangles on the thinnest legal extrusion.
+    require(limits.min_thickness_mm == 1e-6, "changed the legal thickness minimum");
+    json mesh_bounds = json::array();
+    for (const char* name : {"triangle", "wing"}) {
+        auto part = req.at(name);
+        for (double t : {limits.min_thickness_mm, 0.1, 1e6}) {
+            part["thickness_mm"] = t;
+            auto view = world::prepare_part_view(part, sim_wrapper);
+            const auto& data = world::view_data(view);
+            const auto& mesh = data.at("mesh");
+            check_end_faces(mesh, t);
+            const double volume = data.at("geometry").at("volume_mm3");
+            const double signed_mesh = mesh_signed_volume(mesh);
+            require(signed_mesh > 0 && std::abs(signed_mesh / volume - 1) <= 1e-8,
+                    "mesh does not match integrated volume at thickness boundary");
+            require(data.at("design").at("part").at("thickness_mm") == t,
+                    "thickness changed during meshing");
+            mesh_bounds.push_back({{"shape", name}, {"thickness_mm", t},
+                                   {"volume_mm3", volume}, {"mesh_volume_mm3", signed_mesh}});
+        }
+    }
 
     // 1. Valid empty view is distinct from null and cannot run a trial.
     const auto empty = world::prepare_empty_view(sim_wrapper);
@@ -78,6 +100,19 @@ int main() try {
     json tri = req.at("triangle");
     tri["id"] = history.next_part_id();
     const std::string tri_id = tri.at("id");
+    for (const std::string source : {"\u00ad", "\ufe0f", "\u3164", "\u2800", "\u115f", "\u0301\u093e",
+                                    "\u02b0\u02c2", " \u00ad\u200b", "x\xc2\x85", "\xc0\xaf", "\xed\xa0\x80"}) {
+        auto bad = tri;
+        bad["density_source"] = source;
+        expect_throw([&] { world::prepare_part_view(bad, sim_wrapper); }, "invisible/invalid source accepted");
+    }
+    for (const std::string source : {"\u00a0实测", "6061", "e\u0301", "A\ufe0f"}) {
+        auto good = tri;
+        good["density_source"] = source;
+        auto prepared = world::prepare_part_view(good, sim_wrapper);
+        require(world::view_input(prepared).at("design").at("part").at("density_source") == source,
+                "valid density source modified");
+    }
     world::CompileTimings timings{};
     auto tri_candidate = world::prepare_part_view(tri, sim_wrapper, &timings);
     require(world::view_state(tri_candidate) == world::DesignState::part_only, "candidate not part_only");
@@ -246,10 +281,31 @@ int main() try {
     const auto expected_pub_view = prepared_pub.view();
     history.publish_part_commit(prepared_pub);
     require(history.current() == expected_pub_view, "publish_part_commit did not publish exact prepared view");
+    static_assert(noexcept(history.try_publish(prepared_pub)));
+    require(!history.try_publish(prepared_pub), "duplicate publication accepted");
+    auto back = history.prepare_navigation(true);
+    auto stale_back = history.prepare_navigation(true);
+    world::History foreign;
+    foreign.reset(history.current());
+    require(!foreign.try_publish(back), "foreign history accepted prepared navigation");
+    const auto next_id = history.next_part_id();
+    require(back && history.current() == expected_pub_view && !history.can_redo(),
+            "preparing undo modified the published state");
+    require(history.try_publish(back) && history.current() == back.view() && history.can_redo(),
+            "undo did not publish the exact staged view");
+    require(!history.try_publish(stale_back), "stale prepared undo accepted");
+    auto forward = history.prepare_navigation(false);
+    require(forward && history.can_redo() && history.next_part_id() == next_id,
+            "preparing redo modified the published state");
+    require(history.try_publish(forward) && history.current() == forward.view() && !history.can_redo(),
+            "redo did not publish the exact staged view");
+    require(history.next_part_id() == next_id && !history.try_publish(forward),
+            "history navigation consumed an identity or allowed re-publication");
     const bool two_phase_atomic_ok = true;
 
     std::cout << json{
         {"empty_revision", 1},
+        {"mesh_bounds", mesh_bounds},
         {"triangle_volume_mm3", tri_vol},
         {"triangle_mesh_signed_volume_mm3", tri_mesh_vol},
         {"wing_volume_mm3", wing_vol},
