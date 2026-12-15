@@ -51,12 +51,15 @@ def live_window(folder, *args, exit_code=0):
 
 @pytest.mark.parametrize("hz", [None, 999_999])
 def test_live_window_release_and_restore(tmp_path, hz):
+    start_case = ROOT / "apps/world_viewer/cases/start.json"
     args = []
     if hz:
         source = tmp_path / "limit.json"
-        data = json.loads((ROOT / "apps/world_viewer/cases/start.json").read_bytes())
+        data = json.loads(start_case.read_bytes())
         source.write_text(json.dumps(dict(data, observation_hz=hz)), encoding="utf-8")
         args.append(source)
+    else:
+        args.append(start_case)
     folder = tmp_path / "session"
     with live_window(folder, *args) as (window, post, wait_for, ready):
         assert not ready["input_error"]

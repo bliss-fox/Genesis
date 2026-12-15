@@ -2,6 +2,8 @@
 #include "viewport.hpp"
 #include "assist.hpp"
 #include "pivot_layout.hpp"
+#include "creation.hpp"
+#include <unordered_map>
 
 namespace genesis {
 
@@ -39,6 +41,18 @@ class Client final : public wi::Application {
     std::optional<XYZ> previous_pin;
     std::optional<double> last_alpha;
     std::optional<Edit> draft;
+    std::optional<CreationDraft> creation;
+    std::unique_ptr<BuildJob> active_build;
+    std::vector<std::unique_ptr<BuildJob>> retired_builds;
+    std::optional<PendingPickableTiming> pending_pickable;
+    std::unordered_map<std::string, json> part_raw_inputs;
+    int build_serial = 0, completed_builds = 0;
+    int test_build_delay_ms = 0;
+    bool test_build_fail_once = false, test_build_fail = false;
+    bool sample_mode = false;
+    bool hinge_outside_part = false;
+    std::string status_notice;
+    Clock::time_point notice_until{};
     std::unique_ptr<assist::Dispatcher> inference;
     std::string assist_mode = "model", enabled_mode;
     bool test_drag{}, answered{};
@@ -79,9 +93,12 @@ class Client final : public wi::Application {
     double elapsed_ms(Clock::time_point time) const;
     void record(const char* kind, json data = json::object(), Clock::time_point time = Clock::now());
     void load(fs::path file);
+    void load_empty();
+    void save_design_artifact(size_t revision, const world::View& view, const json* raw_override = nullptr);
     void start();
     void release(const char* reason);
     void harvest(bool closing);
+    void harvest_builds(bool closing);
     void render_frame();
     void pointer_down(HWND h, POINT pos);
     void pointer_move(POINT pos, Clock::time_point input);
@@ -94,8 +111,32 @@ class Client final : public wi::Application {
     bool parse_entry(bool confirming = false);
     void apply_edit(HWND h, bool accept = false);
     void navigate(bool undo);
-    void changed(const char* action, const std::string& source);
+    void changed(const char* action, const std::string& source, const json* raw_override = nullptr);
     void key_down(HWND h, WPARAM key);
+    // M2.2 creation workflow (apps/world_viewer/creation.cpp)
+    bool creation_numeric_active() const;
+    void begin_sketch(bool open_numeric = false);
+    void begin_place_hinge(bool open_numeric = false);
+    void cancel_creation(const char* reason);
+    void reject_creation(const std::string& reason);
+    void creation_pointer_move(POINT pos, Clock::time_point input);
+    bool creation_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_point input);
+    void creation_pointer_up(HWND h, POINT pos);
+    void creation_number_entry(int field);
+    void creation_edit_char(wchar_t c, unsigned count = 1);
+    bool creation_parse_entry(bool confirming = false);
+    void creation_confirm_numeric();
+    void creation_close_contour();
+    void creation_pop_point();
+    void creation_back_to_sketch();
+    void creation_select_preset(double density, const std::string& source);
+    void creation_begin_build();
+    void creation_confirm_hinge();
+    bool creation_key_down(HWND h, WPARAM key, bool repeat);
+    void creation_key_up(WPARAM key);
+    void creation_composition(bool start);
+    void show_notice(const std::string& text, int ms = 2400);
+    std::string design_state_name() const;
     float ui_scale() const;
     void font_setup();
     void Compose(wi::graphics::CommandList cmd) override;

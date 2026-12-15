@@ -327,10 +327,10 @@ def record(folder, client):
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = 1
-    with subprocess.Popen([client / "Genesis.exe", "--out", folder / "raw"],
+    with subprocess.Popen([client / "Genesis.exe", client / "start.json", "--out", folder / "raw"],
                           cwd=client, startupinfo=startup) as proc:
         write(folder / "recording.json", dict(pid=proc.pid, version_sha256=version,
-                                              arguments=["--out", "raw"], started_ns=time.time_ns()))
+                                              arguments=["start.json", "--out", "raw"], started_ns=time.time_ns()))
         print(f"Genesis PID {proc.pid}, capturing visible client into {folder}", flush=True)
         screenshots(proc, folder, ImageGrab)
     require(proc.returncode == 0, f"Genesis exited with {proc.returncode}")

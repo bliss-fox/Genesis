@@ -1,0 +1,103 @@
+#pragma once
+#include "viewport.hpp"
+#include <atomic>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace genesis {
+
+struct SketchPoint {
+    double x_mm{}, y_mm{};
+    std::string raw_x, raw_y;
+    std::string source; // "pointer" | "numeric"
+};
+
+enum class CreationStage { sketch, extrude, building, place_hinge };
+
+struct CreationDraft {
+    CreationStage stage = CreationStage::sketch;
+    world::View base;
+    int generation{}, id{}, seq{};
+    std::vector<SketchPoint> points;
+    std::optional<XYZ> cursor_mm;
+    bool close_snap = false;
+    bool cursor_parallel = false;
+
+    double thickness_mm = 10.0;
+    std::string thickness_raw = "10";
+    bool thickness_dragging = false;
+    POINT drag_anchor{};
+    double drag_start_thickness = 10.0;
+    uint64_t received_moves = 0;
+
+    bool density_confirmed = false;
+    double density_kg_m3 = 0.0;
+    std::string density_raw;
+    std::string density_source;
+
+    std::optional<XYZ> hinge_preview_mm;
+    std::optional<XYZ> hinge_face_hit_mm;
+    std::string hinge_face_side; // "front" | "back" | "numeric"
+    bool hinge_pinned = false;
+
+    bool numeric = false;
+    int field = 0;
+    std::array<std::string, 2> buffer;
+    bool replace = false, composing = false;
+    std::array<bool, 2> unconfirmed{};
+    std::string error;
+};
+
+struct BuildJob {
+    int id{}, draft_id{}, generation{};
+    world::View base;
+    json part_design;
+    json raw_input;
+    Clock::time_point submitted_at;
+    world::CompileTimings timings{};
+    world::View candidate;
+    std::string error;
+    std::atomic_bool done{false};
+    std::atomic_bool cancelled{false};
+    bool reported = false;
+    std::jthread worker;
+
+    BuildJob(int job_id, int draft, int epoch, world::View base_view,
+             json part, json raw, json sim_wrapper, int test_delay_ms, bool test_fail)
+        : id(job_id), draft_id(draft), generation(epoch), base(std::move(base_view)),
+          part_design(std::move(part)), raw_input(std::move(raw)), submitted_at(Clock::now()),
+          worker([this, sim_wrapper = std::move(sim_wrapper), test_delay_ms, test_fail](std::stop_token stop) {
+        try {
+            if (test_delay_ms > 0) {
+                const auto deadline = Clock::now() + std::chrono::milliseconds(test_delay_ms);
+                while (!stop.stop_requested() && !cancelled.load() && Clock::now() < deadline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            if (stop.stop_requested() || cancelled.load()) {
+                error = "cancelled";
+            } else if (test_fail) {
+                error = "simulated OCCT build failure (--test-build-fail)";
+            } else {
+                candidate = world::prepare_part_view(part_design, sim_wrapper, &timings);
+            }
+        } catch (const std::exception& ex) {
+            error = ex.what();
+        }
+        done = true;
+    }) {}
+};
+
+struct PendingPickableTiming {
+    int job_id{};
+    size_t revision{};
+    bool cold_build{};
+    Clock::time_point submitted_at;
+    double occt_build_ms{};
+    double occt_mesh_ms{};
+    double gpu_upload_ms{};
+    double confirm_to_commit_ms{};
+};
+
+} // namespace genesis

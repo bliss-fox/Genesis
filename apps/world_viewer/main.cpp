@@ -10,17 +10,28 @@ namespace genesis {
 namespace {
 Client app;
 LRESULT CALLBACK window_proc(HWND h, UINT m, WPARAM w, LPARAM p) {
-    return app.message(h,m,w,p);
+    return app.message(h, m, w, p);
 }
 
 void wait_until(Clock::time_point deadline) {
     std::this_thread::sleep_until(deadline - std::chrono::microseconds(1300));
     while (Clock::now() < deadline) YieldProcessor();
 }
+
+const char* stage_name(const std::optional<CreationDraft>& c) {
+    if (!c) return "none";
+    switch (c->stage) {
+    case CreationStage::sketch: return "sketch";
+    case CreationStage::extrude: return "extrude";
+    case CreationStage::building: return "building";
+    case CreationStage::place_hinge: return "place_hinge";
+    }
+    return "none";
+}
 } // namespace
 
 double Client::elapsed_ms(Clock::time_point time) const {
-    return std::chrono::duration<double,std::milli>(time-epoch).count();
+    return std::chrono::duration<double, std::milli>(time - epoch).count();
 }
 
 void Client::record(const char* kind, json data, Clock::time_point time) {
@@ -32,17 +43,67 @@ void Client::record(const char* kind, json data, Clock::time_point time) {
     if (design && (data["event"] == "start" || data["event"] == "commit" || data["event"] == "edit_begin")) {
         const auto& source = world::view_data(design);
         data["work_id"] = "work-" + session;
+        data["design_state"] = design_state_name();
         data["part_id"] = viewport.part_id;
         data["hinge_id"] = viewport.hinge_id;
-        data["geometry_key"] = source.at("mesh").at("geometry_key");
+        if (world::view_has_part(design)) {
+            data["geometry_key"] = source.at("mesh").at("geometry_key");
+            data["geometry_revision"] = source.at("geometry").at("revision");
+        }
         for (const auto key : {"design_fingerprint", "simulation_fingerprint", "experiment_fingerprint"})
             data[key] = source.at(key);
-        data["pivot_mm"] = pivot;
+        if (world::view_has_hinge(design))
+            data["pivot_mm"] = pivot;
     }
     log << data.dump() << '\n' << std::flush;
 }
 
+void Client::save_design_artifact(size_t revision, const world::View& view, const json* raw_override) {
+    if (!view) return;
+    const auto& data = world::view_data(view);
+    json doc{
+        {"work_id", "work-" + session},
+        {"revision", revision},
+        {"state", design_state_name()},
+        {"sample_mode", sample_mode},
+        {"design", data.at("design")},
+        {"design_fingerprint", data.at("design_fingerprint")},
+        {"simulation", data.at("simulation")},
+        {"simulation_fingerprint", data.at("simulation_fingerprint")},
+        {"experiment_fingerprint", data.at("experiment_fingerprint")}
+    };
+    if (world::view_has_part(view)) {
+        const auto pid = data.at("design").at("part").at("id").get<std::string>();
+        doc["geometry_revision"] = data.at("geometry").at("revision");
+        doc["geometry_key"] = data.at("mesh").at("geometry_key");
+        if (raw_override) doc["raw_input"] = *raw_override;
+        else if (auto it = part_raw_inputs.find(pid); it != part_raw_inputs.end())
+            doc["raw_input"] = it->second;
+    }
+    if (world::view_has_hinge(view)) {
+        doc["hinge_outside_part"] = hinge_outside_part;
+    }
+    save(out / std::format("design-r{}.json", revision), doc);
+}
+
+void Client::load_empty() {
+    sample_mode = false;
+    design = world::prepare_empty_view();
+    const auto& data = world::view_data(design);
+    world::validate_view(world::view_input(design), data);
+    history.reset(design);
+    pivot = {};
+    hinge_outside_part = false;
+    initial = {0, {0, 0, 0}, {1, 0, 0, 0}};
+    frame = initial;
+    step_us = data.at("simulation").at("step_us");
+    end_s = step_us * 1e-6 * data.at("simulation").at("steps").get<int>();
+    state = "empty";
+    save_design_artifact(1, design);
+}
+
 void Client::load(fs::path file) {
+    sample_mode = true;
     json input;
     try {
         std::ifstream in(file);
@@ -55,12 +116,13 @@ void Client::load(fs::path file) {
             // A supplied artifact is an assertion, never a source of geometry or motion.
             std::ifstream stream(verify);
             auto expected = json::parse(stream);
-            world::validate_view(input,expected);
+            world::validate_view(input, expected);
             if (data != expected) throw std::invalid_argument("view differs from the compiled solid");
         }
         history.reset(design);
         pivot = data.at("design").at("hinge").at("pivot_mm").get<XYZ>();
-        initial = {0, data.at("geometry").at("com_m").get<XYZ>(), {1,0,0,0}};
+        hinge_outside_part = !world::point_in_part_interior(design, pivot[0], pivot[1]);
+        initial = {0, data.at("geometry").at("com_m").get<XYZ>(), {1, 0, 0, 0}};
         frame = initial;
         step_us = data.at("simulation").at("step_us");
         end_s = step_us * 1e-6 * data.at("simulation").at("steps").get<int>();
@@ -70,16 +132,19 @@ void Client::load(fs::path file) {
         state = "invalid";
         evaluation = trajectory = "incomplete";
         diagnostic = ex.what();
-        json incomplete{{"revision",1},{"status","incomplete"}};
-        save(out/"error.json", {{"records",json::array()},{"diagnostic",diagnostic},
-                               {"evaluation",incomplete},{"trajectory",incomplete}});
+        json incomplete{{"revision", 1}, {"status", "incomplete"}};
+        save(out / "error.json", {{"records", json::array()}, {"diagnostic", diagnostic},
+                                  {"evaluation", incomplete}, {"trajectory", incomplete}});
     }
-    save(out/"input.json", input);
-    if (design) save(out/"view.json", world::view_data(design));
+    save(out / "input.json", input);
+    if (design) {
+        save(out / "view.json", world::view_data(design));
+        save_design_artifact(1, design);
+    }
 }
 
 void Client::start() {
-    if (active || !design || draft || orbiting) return;
+    if (active || !design || !world::view_has_hinge(design) || draft || creation || orbiting) return;
     invalidate("start");
     ++generation;
     ++serial;
@@ -89,14 +154,14 @@ void Client::start() {
     last_alpha.reset();
     evaluation = trajectory = "incomplete";
     state = "running";
-    active = std::make_unique<Trial>(serial, generation, design, out/std::format("run-{}.json",serial));
-    record("start", {{"source","Chrono"},{"run_id",session + "-" + std::to_string(serial)}});
+    active = std::make_unique<Trial>(serial, generation, design, out / std::format("run-{}.json", serial));
+    record("start", {{"source", "Chrono"}, {"run_id", session + "-" + std::to_string(serial)}});
 }
 
 void Client::release(const char* reason) {
     if (!active) return;
-    record("release", {{"reason",reason},{"done",active->done.load()},
-                       {"time_us",frame.time_ns/1000},{"skipped",active->skipped}});
+    record("release", {{"reason", reason}, {"done", active->done.load()},
+                       {"time_us", frame.time_ns / 1000}, {"skipped", active->skipped}});
     ++generation;
     active->deliver_after = Clock::now() + std::chrono::milliseconds(delay_result_ms);
     if (!active->done) {
@@ -115,10 +180,10 @@ void Client::harvest(bool closing) {
         // even an undo to identical coordinates, always has a different View.
         const bool applicable = run.source == design && run.id == serial &&
             generation == run.generation + (active.get() == &run ? 0 : 1);
-        record("result", {{"result_run",run.id},{"status",run.status},{"diagnostic",run.diagnostic},
-                          {"result_revision",world::view_data(run.source).at("revision")},
-                          {"result_generation",run.generation},{"applied",applicable},
-                          {"evaluation",run.evaluation},{"trajectory",run.trajectory}});
+        record("result", {{"result_run", run.id}, {"status", run.status}, {"diagnostic", run.diagnostic},
+                          {"result_revision", world::view_data(run.source).at("revision")},
+                          {"result_generation", run.generation}, {"applied", applicable},
+                          {"evaluation", run.evaluation}, {"trajectory", run.trajectory}});
         if (applicable) {
             last_alpha = run.alpha;
             state = run.status;
@@ -138,73 +203,129 @@ void Client::harvest(bool closing) {
 
 void Client::render_frame() {
     harvest(false);
+    harvest_builds(false);
     update_assist();
     layout = {};
     layout_request = 0;
     layout_ms = 0;
     if (active) active->read_latest(frame);
-    if (design) {
+    if (design && world::view_has_part(design)) {
         viewport.pose(frame);
-        viewport.hover = draft ? "" : viewport.pick(float(mouse.x),float(mouse.y),canvas.GetDPIScaling()*ui_scale());
+        viewport.hover = (draft || creation) ? "" :
+            viewport.pick(float(mouse.x), float(mouse.y), canvas.GetDPIScaling() * ui_scale());
         viewport.highlight();
+    } else {
+        viewport.hover.clear();
     }
     Run(); // includes DX12 SubmitCommandLists and swap-chain Present
     const auto presented = Clock::now();
     present_assist(presented);
+    if (pending_pickable) {
+        const double pickable_ms = std::chrono::duration<double, std::milli>(
+            presented - pending_pickable->submitted_at).count();
+        record("build_pickable", {
+            {"job_id", pending_pickable->job_id},
+            {"revision", pending_pickable->revision},
+            {"cold_build", pending_pickable->cold_build},
+            {"occt_build_ms", pending_pickable->occt_build_ms},
+            {"occt_mesh_ms", pending_pickable->occt_mesh_ms},
+            {"gpu_upload_ms", pending_pickable->gpu_upload_ms},
+            {"confirm_to_commit_ms", pending_pickable->confirm_to_commit_ms},
+            {"confirm_to_pickable_ms", pickable_ms},
+            {"pickable", viewport.has_part()}
+        }, presented);
+        pending_pickable.reset();
+    }
     if (!trace) return;
     bool primary_done = active && active->primary_finished;
-    json data{{"time_us",frame.time_ns/1000},{"done",bool(active && active->done)},
-              {"primary_finished",primary_done},{"published",active ? active->published() : 0},
-              {"skipped",active ? active->skipped : 0},
-              {"target_hz",hz},{"width",canvas.GetPhysicalWidth()},{"height",canvas.GetPhysicalHeight()},
-              {"dpi",canvas.GetDPI()},{"state",state},{"mouse_px",{mouse.x,mouse.y}},
-              {"hover",viewport.hover},{"selected",viewport.selected},
-              {"evaluation",evaluation},{"trajectory",trajectory}};
+    json data{{"time_us", frame.time_ns / 1000}, {"done", bool(active && active->done)},
+              {"primary_finished", primary_done}, {"published", active ? active->published() : 0},
+              {"skipped", active ? active->skipped : 0},
+              {"target_hz", hz}, {"width", canvas.GetPhysicalWidth()}, {"height", canvas.GetPhysicalHeight()},
+              {"dpi", canvas.GetDPI()}, {"state", state}, {"design_state", design_state_name()},
+              {"sample_mode", sample_mode}, {"mouse_px", {mouse.x, mouse.y}},
+              {"hover", viewport.hover}, {"selected", viewport.selected},
+              {"part_id", viewport.part_id}, {"hinge_id", viewport.hinge_id},
+              {"formal_part_count", viewport.formal_part_count()},
+              {"scene_object_count", viewport.scene_object_count()},
+              {"evaluation", evaluation}, {"trajectory", trajectory},
+              {"edit_error", edit_error},
+              {"creation_stage", stage_name(creation)},
+              {"creation_seq", creation ? creation->seq : preview_serial}};
+    if (creation) {
+        data["creation_draft_id"] = creation->id;
+        data["creation_points"] = creation->points.size();
+        data["creation_numeric"] = creation->numeric;
+        data["creation_received_moves"] = creation->received_moves;
+        if (creation->stage == CreationStage::extrude || creation->stage == CreationStage::building) {
+            data["creation_thickness_mm"] = creation->thickness_mm;
+            data["creation_density_confirmed"] = creation->density_confirmed;
+            data["creation_density_kg_m3"] = creation->density_kg_m3;
+            data["creation_density_source"] = creation->density_source;
+        }
+        if (creation->stage == CreationStage::place_hinge && creation->hinge_preview_mm) {
+            data["hinge_preview_mm"] = *creation->hinge_preview_mm;
+            data["hinge_pinned"] = creation->hinge_pinned;
+            data["hinge_face_side"] = creation->hinge_face_side;
+        }
+        if (creation->numeric) {
+            data["field"] = creation->field;
+            data["buffer"] = creation->buffer;
+            data["composing"] = creation->composing;
+        }
+    }
     if (design) {
         data["assist_mode"] = assist_mode;
-        data["suggestion_id"] = ghost && ghost->presented ? ghost->id : "";
-        if (ghost && ghost->presented) {
-            data["suggestion_mm"] = ghost->point;
+        if (world::view_has_part(design)) {
+            const auto& v = world::view_data(design);
+            data["geometry_revision"] = v.at("geometry").at("revision");
+            data["geometry_key"] = v.at("mesh").at("geometry_key");
+            data["com_m"] = frame.com_m;
+            data["rotation_wxyz"] = frame.rotation_wxyz;
         }
-        data["edit_mode"] = !draft ? "idle" : draft->numeric ? "numeric" : "drag";
-        data["edit_error"] = edit_error;
-        data["pivot_mm"] = pivot;
-        data["draft_id"] = draft ? draft->id : 0;
-        data["seq"] = draft ? draft->seq : 0;
-        if (draft) {
-            data["draft_mm"] = draft->point;
-            if (!draft->numeric) {
-                const float px = canvas.GetDPIScaling()*ui_scale();
-                auto rect = [px](hud::Rect r) { return r.w ? json(r.pixels(px)) : json(nullptr); };
-                data["request_id"] = request ? request->id : 0;
-                data["received_moves"] = draft->received_moves;
-                data["free_marker_bounds"] = rect(layout.grip);
-                data["free_readout_rect"] = rect(layout.readout);
-                data["suggestion_rect"] = rect(layout.hint);
-                data["candidate_marker_bounds"] = rect(layout.marker);
-                if (layout.target)
-                    data["suggestion_px"] = {layout.target->x*px,layout.target->y*px};
-                data["origin_label_rect"] = rect(layout.origin_label);
-                for (auto r : layout.fixed) data["fixed_hud_rects"].push_back(rect(r));
-                data["layout_ms"] = layout_ms;
-                data["layout_avoided"] = layout.avoided();
-                data["candidate_visible"] = ghost && ghost->presented;
-                data["candidate_occluded"] = bool(layout.target) && !layout.show();
-                data["candidate_acceptable"] = acceptable();
-                data["suppression_reason"] = layout.reason;
+        if (world::view_has_hinge(design)) {
+            data["hinge_outside_part"] = hinge_outside_part;
+            data["suggestion_id"] = ghost && ghost->presented ? ghost->id : "";
+            if (ghost && ghost->presented) {
+                data["suggestion_mm"] = ghost->point;
             }
-            if (draft->projectable && edit_error.empty()) {
-                const auto pixel = viewport.project_mm(draft->point);
-                data["draft_px"] = {pixel.x,pixel.y};
-            }
-            if (draft->numeric) {
-                data["field"] = draft->field;
-                data["buffer"] = draft->buffer;
-                data["composing"] = draft->composing;
+            data["edit_mode"] = !draft ? "idle" : draft->numeric ? "numeric" : "drag";
+            data["pivot_mm"] = pivot;
+            data["draft_id"] = draft ? draft->id : 0;
+            data["seq"] = draft ? draft->seq : 0;
+            if (draft) {
+                data["draft_mm"] = draft->point;
+                if (!draft->numeric) {
+                    const float px = canvas.GetDPIScaling() * ui_scale();
+                    auto rect = [px](hud::Rect r) { return r.w ? json(r.pixels(px)) : json(nullptr); };
+                    data["request_id"] = request ? request->id : 0;
+                    data["received_moves"] = draft->received_moves;
+                    data["free_marker_bounds"] = rect(layout.grip);
+                    data["free_readout_rect"] = rect(layout.readout);
+                    data["suggestion_rect"] = rect(layout.hint);
+                    data["candidate_marker_bounds"] = rect(layout.marker);
+                    if (layout.target)
+                        data["suggestion_px"] = {layout.target->x * px, layout.target->y * px};
+                    data["origin_label_rect"] = rect(layout.origin_label);
+                    for (auto r : layout.fixed) data["fixed_hud_rects"].push_back(rect(r));
+                    data["layout_ms"] = layout_ms;
+                    data["layout_avoided"] = layout.avoided();
+                    data["candidate_visible"] = ghost && ghost->presented;
+                    data["candidate_occluded"] = bool(layout.target) && !layout.show();
+                    data["candidate_acceptable"] = acceptable();
+                    data["suppression_reason"] = layout.reason;
+                }
+                if (draft->projectable && edit_error.empty()) {
+                    const auto pixel = viewport.project_mm(draft->point);
+                    data["draft_px"] = {pixel.x, pixel.y};
+                }
+                if (draft->numeric) {
+                    data["field"] = draft->field;
+                    data["buffer"] = draft->buffer;
+                    data["composing"] = draft->composing;
+                }
             }
         }
-        data["com_m"] = frame.com_m;
-        data["rotation_wxyz"] = frame.rotation_wxyz;
         viewport.projections(data);
     }
     record("present", std::move(data), presented);
@@ -214,24 +335,24 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     const auto input = Clock::now();
     if (trace && ready && (m == WM_CHAR || m == WM_IME_CHAR || m == WM_IME_STARTCOMPOSITION ||
                            m == WM_IME_COMPOSITION || m == WM_IME_ENDCOMPOSITION))
-        record("text_message",{{"message",m},{"value",w},{"flags",p}});
-    const POINT pos{GET_X_LPARAM(p),GET_Y_LPARAM(p)};
+        record("text_message", {{"message", m}, {"value", w}, {"flags", p}});
+    const POINT pos{GET_X_LPARAM(p), GET_Y_LPARAM(p)};
     switch (m) {
-    case WM_APP+21:
+    case WM_APP + 21:
         // Reproducible drag samples in micrometres, never a commit or
         // suggestion. No injection without both --test-drag and --out.
         if (ready && test_drag && grabbed && !orbiting)
-            preview({int32_t(w)*.001,int32_t(p)*.001,pivot[2]},input,true);
+            preview({int32_t(w) * .001, int32_t(p) * .001, pivot[2]}, input, true);
         return 0;
     case WM_CLOSE: case WM_DESTROY: quit = true; return 0;
     case WM_GETMINMAXINFO:
-        reinterpret_cast<MINMAXINFO*>(p)->ptMinTrackSize = {800,560};
+        reinterpret_cast<MINMAXINFO*>(p)->ptMinTrackSize = {800, 560};
         return 0;
     case WM_DPICHANGED: {
         invalidate("dpi");
         if (draft) draft->moved = input;
         auto& r = *reinterpret_cast<RECT*>(p);
-        SetWindowPos(h,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOZORDER|SWP_NOACTIVATE);
+        SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
         if (ready) SetWindow(h);
         return 0;
     }
@@ -239,40 +360,56 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         invalidate("resize");
         if (draft) draft->moved = input;
         if (ready && w != SIZE_MINIMIZED) SetWindow(h);
-        if (w == SIZE_MINIMIZED) { cancel_edit(h,"minimize"); release("minimize"); }
+        if (w == SIZE_MINIMIZED) {
+            cancel_edit(h, "minimize");
+            if (creation) creation->thickness_dragging = false;
+            release("minimize");
+        }
         break;
     case WM_KILLFOCUS:
         orbiting = false;
-        cancel_edit(h,"focus");
+        cancel_edit(h, "focus");
+        // Active drag reverts; unconfirmed multi-point sketch/extrude drafts pause
+        // cleanly without auto-committing.
+        if (creation) {
+            creation->thickness_dragging = false;
+            if (creation->numeric) creation->composing = false;
+        }
         if (GetCapture() == h) ReleaseCapture();
         release("focus");
         break;
     case WM_CANCELMODE:
         orbiting = false;
-        cancel_edit(h,"cancelmode");
+        cancel_edit(h, "cancelmode");
+        if (creation) creation->thickness_dragging = false;
         break;
     case WM_CAPTURECHANGED:
         orbiting = false;
-        if (grabbed) cancel_edit(h,"capture");
+        if (grabbed) cancel_edit(h, "capture");
+        if (creation) creation->thickness_dragging = false;
         break;
-    case WM_MOUSELEAVE: if (!grabbed && !orbiting) mouse = {-1,-1}; break;
+    case WM_MOUSELEAVE:
+        if (!grabbed && !orbiting && !(creation && creation->thickness_dragging)) mouse = {-1, -1};
+        break;
     case WM_MOUSEMOVE:
-        if (ready && orbiting) viewport.orbit(float(pos.x-mouse.x), float(pos.y-mouse.y));
+        if (ready && orbiting) viewport.orbit(float(pos.x - mouse.x), float(pos.y - mouse.y));
         else if (grabbed) {
             ++draft->received_moves;
-            pointer_move(pos,input);
+            pointer_move(pos, input);
+        } else if (ready) {
+            creation_pointer_move(pos, input);
         }
         // Leave tracking concerns the OS pointer. An injected or captured
         // move outside the client must not queue a spurious mouse-leave.
         POINT cursor;
         if (GetCursorPos(&cursor) && WindowFromPoint(cursor) == h) {
-            TRACKMOUSEEVENT leave{sizeof(leave),TME_LEAVE,h,0};
+            TRACKMOUSEEVENT leave{sizeof(leave), TME_LEAVE, h, 0};
             TrackMouseEvent(&leave);
         }
         mouse = pos;
         break;
     case WM_RBUTTONDOWN:
-        if (draft && draft->numeric) break;
+        if ((draft && draft->numeric) || creation_numeric_active()) break;
         invalidate("orbit");
         mouse = pos;
         orbiting = true;
@@ -282,20 +419,23 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         break;
     case WM_RBUTTONUP:
         orbiting = false;
-        if (!grabbed && GetCapture() == h) ReleaseCapture();
+        if (!grabbed && !(creation && creation->thickness_dragging) && GetCapture() == h) ReleaseCapture();
         break;
     case WM_MOUSEWHEEL:
         invalidate("zoom");
-        if (ready && (!draft || !draft->numeric)) viewport.dolly(float(GET_WHEEL_DELTA_WPARAM(w)));
+        if (ready && (!draft || !draft->numeric) && !creation_numeric_active())
+            viewport.dolly(float(GET_WHEEL_DELTA_WPARAM(w)));
         break;
     case WM_LBUTTONDOWN:
-        if (ready) pointer_down(h,pos);
+        if (ready) pointer_down(h, pos);
         break;
     case WM_LBUTTONUP:
-        if (trace && ready) record("pointer_up",{{"x",pos.x},{"y",pos.y},{"grabbed",grabbed}});
+        if (trace && ready) record("pointer_up", {{"x", pos.x}, {"y", pos.y}, {"grabbed", grabbed}});
         if (grabbed) {
-            if (!orbiting) pointer_move(pos,input);
+            if (!orbiting) pointer_move(pos, input);
             apply_edit(h);
+        } else {
+            creation_pointer_up(h, pos);
         }
         break;
     case WM_IME_STARTCOMPOSITION: case WM_IME_COMPOSITION:
@@ -304,51 +444,63 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
             draft->replace = false;
             draft->unconfirmed[draft->field] = true;
             parse_entry();
+        } else if (creation_numeric_active()) {
+            creation_composition(true);
         }
         return 0;
     case WM_IME_ENDCOMPOSITION:
         if (draft) draft->composing = false;
+        if (creation) creation_composition(false);
         return 0;
     case WM_IME_CHAR: case WM_CHAR:
         if (draft && draft->numeric) edit_char(wchar_t(w), LOWORD(p));
+        else if (creation_numeric_active()) creation_edit_char(wchar_t(w), LOWORD(p));
         return 0;
     case WM_KEYDOWN:
-        if (ready) input_key(h,w,p);
+        if (ready) input_key(h, w, p);
         return 0;
     case WM_KEYUP:
         if (w == VK_SPACE) release("space");
+        else creation_key_up(w);
         break;
     }
-    return DefWindowProcW(h,m,w,p);
+    return DefWindowProcW(h, m, w, p);
 }
 
 int Client::run(HINSTANCE instance) {
+    const auto startup_begin = Clock::now();
     wchar_t path_buffer[32768];
-    GetModuleFileNameW(nullptr,path_buffer,32768);
+    GetModuleFileNameW(nullptr, path_buffer, 32768);
     auto base = fs::path(path_buffer).parent_path();
-    fs::path input = base/"start.json";
+    std::optional<fs::path> explicit_input;
     session = std::format("{}-{}", std::chrono::system_clock::now().time_since_epoch().count(),
                           GetCurrentProcessId());
-    out = base/"sessions"/session;
+    out = base / "sessions" / session;
     int argc;
-    auto argv = CommandLineToArgvW(GetCommandLineW(),&argc);
+    auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     std::string fault;
     for (int i = 1; i < argc; ++i) {
         std::wstring arg(argv[i]);
-        if (arg == L"--out" && i+1 < argc) { out = fs::absolute(argv[++i]); trace = true; }
-        else if (arg == L"--verify-view" && i+1 < argc) verify = fs::absolute(argv[++i]);
-        else if (arg == L"--hz" && i+1 < argc) hz = std::stoi(argv[++i]);
-        else if (arg == L"--slow-ms" && i+1 < argc) slow_ms = std::stoi(argv[++i]);
-        else if (arg == L"--delay-result-ms" && i+1 < argc) delay_result_ms = std::stoi(argv[++i]);
-        else if (arg == L"--assist" && i+1 < argc) assist_mode = fs::path(argv[++i]).string();
-        else if (arg == L"--test-assist" && i+1 < argc) fault = fs::path(argv[++i]).string();
+        if (arg == L"--out" && i + 1 < argc) { out = fs::absolute(argv[++i]); trace = true; }
+        else if (arg == L"--verify-view" && i + 1 < argc) verify = fs::absolute(argv[++i]);
+        else if (arg == L"--hz" && i + 1 < argc) hz = std::stoi(argv[++i]);
+        else if (arg == L"--slow-ms" && i + 1 < argc) slow_ms = std::stoi(argv[++i]);
+        else if (arg == L"--delay-result-ms" && i + 1 < argc) delay_result_ms = std::stoi(argv[++i]);
+        else if (arg == L"--assist" && i + 1 < argc) assist_mode = fs::path(argv[++i]).string();
+        else if (arg == L"--test-assist" && i + 1 < argc) fault = fs::path(argv[++i]).string();
         else if (arg == L"--test-drag") test_drag = true;
-        else if (!arg.starts_with(L"--")) input = fs::absolute(arg);
+        else if (arg == L"--test-build-delay-ms" && i + 1 < argc) test_build_delay_ms = std::stoi(argv[++i]);
+        else if (arg == L"--test-build-fail") test_build_fail = true;
+        else if (arg == L"--test-build-fail-once") test_build_fail_once = true;
+        else if (!arg.starts_with(L"--")) explicit_input = fs::absolute(arg);
         else throw std::runtime_error("Usage: Genesis.exe [input.json] [--assist model|off|rule] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json] [--delay-result-ms N]");
     }
     LocalFree(argv);
-    if (!trace && (!fault.empty() || test_drag)) throw std::invalid_argument("test inputs require --out");
-    auto backend = assist::configure(assist_mode,fault);
+    if (!trace && (!fault.empty() || test_drag || test_build_delay_ms || test_build_fail || test_build_fail_once))
+        throw std::invalid_argument("test inputs require --out");
+    if (test_build_delay_ms < 0 || test_build_delay_ms > 60000)
+        throw std::runtime_error("Expected --test-build-delay-ms 0..60000");
+    auto backend = assist::configure(assist_mode, fault);
     enabled_mode = backend.mode;
     if (assist_mode != "off") assist_mode = enabled_mode;
     inference = std::make_unique<assist::Dispatcher>(std::move(backend));
@@ -359,24 +511,28 @@ int Client::run(HINSTANCE instance) {
     fs::current_path(base);
     fs::create_directories(out);
     if (!fs::is_empty(out)) throw std::runtime_error("Use an empty --out directory to preserve prior evidence");
-    log.open(out/"events.jsonl");
-    log.exceptions(std::ios::failbit|std::ios::badbit);
+    log.open(out / "events.jsonl");
+    log.exceptions(std::ios::failbit | std::ios::badbit);
     epoch = Clock::now();
     verify_runtime();
-    load(input);
+    if (explicit_input) load(*explicit_input);
+    else load_empty();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     WNDCLASSW wc{};
     wc.hInstance = instance;
     wc.lpszClassName = L"GenesisViewport";
     wc.lpfnWndProc = window_proc;
-    wc.hCursor = LoadCursor(nullptr,IDC_ARROW);
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     RegisterClassW(&wc);
-    int width = std::min(1440, GetSystemMetrics(SM_CXSCREEN)*4/5);
-    RECT r{0,0,width,width*5/8};
-    AdjustWindowRectExForDpi(&r,WS_OVERLAPPEDWINDOW,FALSE,0,GetDpiForSystem());
-    HWND h = CreateWindowW(wc.lpszClassName,L"Genesis    /    重力试验台     ·     示例     |     Wicked Engine    DX12",
-                           WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,
-                           nullptr,nullptr,instance,nullptr);
+    int width = std::min(1440, GetSystemMetrics(SM_CXSCREEN) * 4 / 5);
+    RECT r{0, 0, width, width * 5 / 8};
+    AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForSystem());
+    const wchar_t* title = sample_mode
+        ? L"Genesis    /    重力试验台     ·     示例     |     Wicked Engine    DX12"
+        : L"Genesis    /    空白试验台     |     Wicked Engine    DX12";
+    HWND h = CreateWindowW(wc.lpszClassName, title,
+                           WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
+                           nullptr, nullptr, instance, nullptr);
     if (!h) throw std::runtime_error("Win32 CreateWindowW failed");
     // This HWND accepts viewport commands and numeric literals only. Route
     // the current layout directly here so an IME cannot turn an exponent
@@ -397,26 +553,27 @@ int Client::run(HINSTANCE instance) {
     wi::backlog::Lock();
     wi::physics::SetEnabled(false);
     font_setup();
-    viewport.initialize(path,design);
+    viewport.initialize(path, design, sample_mode);
     ActivatePath(&path);
-    ShowWindow(h,SW_SHOWNORMAL);
+    ShowWindow(h, SW_SHOWNORMAL);
     timeBeginPeriod(1);
     auto next = Clock::now();
     int warmup = 0;
     while (!quit) {
         MSG msg{};
-        while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) quit = true;
             if (trace && ready && msg.hwnd == h && (msg.message == WM_KEYDOWN || msg.message == WM_KEYUP))
-                record("key_message",{{"message",msg.message},{"vk",msg.wParam},
-                    {"scan",(msg.lParam >> 16) & 0xff},{"count",LOWORD(msg.lParam)},
-                    {"repeat",msg.message == WM_KEYDOWN && bool(msg.lParam & (1LL << 30))},
-                    {"ime_vk",msg.wParam == VK_PROCESSKEY ? ImmGetVirtualKey(h) : 0},
-                    {"layout",LOWORD(reinterpret_cast<uintptr_t>(GetKeyboardLayout(0)))}});
+                record("key_message", {{"message", msg.message}, {"vk", msg.wParam},
+                    {"scan", (msg.lParam >> 16) & 0xff}, {"count", LOWORD(msg.lParam)},
+                    {"repeat", msg.message == WM_KEYDOWN && bool(msg.lParam & (1LL << 30))},
+                    {"ime_vk", msg.wParam == VK_PROCESSKEY ? ImmGetVirtualKey(h) : 0},
+                    {"layout", LOWORD(reinterpret_cast<uintptr_t>(GetKeyboardLayout(0)))}});
             // Unicode packets carry UTF-16 through WM_CHAR. Physical keys
             // are translated synchronously, in input order, by input_key.
             if (msg.hwnd == h && msg.message == WM_KEYDOWN && msg.wParam == VK_PACKET &&
-                draft && draft->numeric) TranslateMessage(&msg);
+                ((draft && draft->numeric) || creation_numeric_active()))
+                TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
         if (quit) break;
@@ -424,20 +581,28 @@ int Client::run(HINSTANCE instance) {
         render_frame();
         if (++warmup == 6) {
             ready = true;
-            record("ready", {{"session",session},{"work_id","work-"+session},{"hwnd",uintptr_t(h)},{"wicked",wi::version::GetVersionString()},
-                             {"assist_mode",assist_mode},{"provider",inference->name()},{"test_drag",test_drag},
-                             {"gpu",graphicsDevice->GetAdapterName()},{"api","DX12"},{"vsync",swapChain.desc.vsync},
-                             {"slow_ms",slow_ms},{"delay_result_ms",delay_result_ms},{"input_error",diagnostic}});
+            const double startup_ms = std::chrono::duration<double, std::milli>(
+                Clock::now() - startup_begin).count();
+            record("ready", {{"session", session}, {"work_id", "work-" + session}, {"hwnd", uintptr_t(h)},
+                             {"wicked", wi::version::GetVersionString()}, {"sample_mode", sample_mode},
+                             {"design_state", design_state_name()}, {"startup_ms", startup_ms},
+                             {"assist_mode", assist_mode}, {"provider", inference->name()},
+                             {"test_drag", test_drag}, {"gpu", graphicsDevice->GetAdapterName()},
+                             {"api", "DX12"}, {"vsync", swapChain.desc.vsync},
+                             {"slow_ms", slow_ms}, {"delay_result_ms", delay_result_ms},
+                             {"input_error", diagnostic}});
         }
         if (slow_ms && active) Sleep(slow_ms);
-        auto period = std::chrono::nanoseconds(1000000000LL/hz);
+        auto period = std::chrono::nanoseconds(1000000000LL / hz);
         next = std::max(next + period, Clock::now() - period);
         wait_until(next);
     }
-    cancel_edit(h,"close");
+    cancel_edit(h, "close");
+    cancel_creation("close");
     inference.reset();
     release("close");
     harvest(true);
+    harvest_builds(true);
     record("close");
     ready = false;
     timeEndPeriod(1);
@@ -451,7 +616,7 @@ int Client::run(HINSTANCE instance) {
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
     try { return genesis::app.run(instance); }
     catch (const std::exception& error) {
-        MessageBoxA(nullptr,error.what(),"Genesis | Startup or runtime error", MB_OK|MB_ICONERROR);
+        MessageBoxA(nullptr, error.what(), "Genesis | Startup or runtime error", MB_OK | MB_ICONERROR);
         return 2;
     }
 }

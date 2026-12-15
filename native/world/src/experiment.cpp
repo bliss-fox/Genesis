@@ -14,13 +14,16 @@
 #include <cmath>
 #include <format>
 #include <limits>
+#include <set>
 #include <stdexcept>
 
 namespace world {
 struct PreparedView {
+    DesignState state = DesignState::hinged;
     nlohmann::json input;
     nlohmann::json data;
-    MassProperties props;
+    Part part;
+    MassProperties props{};
 };
 
 namespace {
@@ -210,12 +213,40 @@ Simulation validate_request(const json& input) {
 json metadata(const json& design, const json& config, const MassProperties& props,
               std::size_t revision, std::size_t geometry_revision) {
     json geometry{{"revision", geometry_revision}, {"backend", "OCCT " OCC_VERSION_COMPLETE},
+                  {"volume_mm3", props.volume_mm3}, {"solid_count", props.solid_count},
+                  {"brep_valid", props.brep_valid},
                   {"origin_mm", props.origin_mm}, {"local_com_m", props.com_m},
                   {"mass_kg", props.mass_kg}, {"com_m", world_position(props.com_m, props.origin_mm)},
                   {"inertia_kg_m2", props.inertia_kg_m2}};
     return {{"revision", revision}, {"design", design}, {"geometry", std::move(geometry)},
             {"design_fingerprint", fingerprint(design)}, {"simulation", config},
             {"simulation_fingerprint", fingerprint(config)}, {"frame", "world_xy_midplane_z0"}};
+}
+
+json exact_json_number(double x) {
+    if (std::abs(x) <= 0x1p53 && x == std::trunc(x)) return static_cast<std::int64_t>(x);
+    return x;
+}
+
+json normalize_sim_wrapper(const json& simulation_config) {
+    if (simulation_config.is_null() || simulation_config.empty())
+        return default_simulation_config();
+    json wrapper = json::object();
+    if (simulation_config.contains("simulation")) {
+        wrapper["simulation"] = simulation_config.at("simulation");
+        if (simulation_config.contains("trajectory_limits"))
+            wrapper["trajectory_limits"] = simulation_config.at("trajectory_limits");
+        if (simulation_config.contains("target_alpha_rad_s2"))
+            wrapper["target_alpha_rad_s2"] = simulation_config.at("target_alpha_rad_s2");
+        if (simulation_config.contains("observation_hz"))
+            wrapper["observation_hz"] = simulation_config.at("observation_hz");
+    } else {
+        wrapper["simulation"] = simulation_config;
+    }
+    json probe = wrapper;
+    probe["design"] = json::object();
+    validate_request(probe);
+    return wrapper;
 }
 
 std::string geometry_key(const json& data) {
@@ -324,6 +355,27 @@ json run(const json& input, const PreparedView* view, const Publish& publish, st
 
 }  // namespace
 
+GeometryLimits geometry_limits() {
+    return {max_outline_vertices, min_edge_length_mm, min_thickness_mm};
+}
+
+json default_simulation_config() {
+    return {
+        {"simulation", {
+            {"solver", "chrono_sparse_qr"},
+            {"gravity_m_s2", {0, -9.81, 0}},
+            {"step_us", 250},
+            {"steps", 4000}
+        }},
+        {"trajectory_limits", {
+            {"radius_mm", 0.01},
+            {"pin_mm", 0.01},
+            {"angle_deg", 0.25},
+            {"energy_fraction", 0.005}
+        }}
+    };
+}
+
 json run_experiment(const json& input) {
     return run(input, nullptr, {}, {});
 }
@@ -337,15 +389,102 @@ View prepare_view(const json& input) {
     const auto part = parse_part(design.at("part"));
     Mesh mesh;
     auto view = std::make_shared<PreparedView>();
+    view->state = DesignState::hinged;
     view->input = input;
+    view->part = part;
     view->props = compile_geometry(part, &mesh);
     parse_hinge(design.at("hinge"), part, view->props.origin_mm);
     auto& data = view->data;
     data = metadata(design, input.at("simulation"), view->props, 1, 1);
+    data["state"] = "hinged";
     data["experiment_fingerprint"] = fingerprint(input);
     data["mesh"] = {{"part_id", part.id}, {"vertices_mm", mesh.vertices_mm}, {"indices", mesh.indices}};
     data["mesh"]["geometry_key"] = geometry_key(data);
     return view;
+}
+
+View prepare_empty_view() {
+    return prepare_empty_view(default_simulation_config());
+}
+
+View prepare_empty_view(const json& simulation_config) {
+    json input = normalize_sim_wrapper(simulation_config);
+    input["design"] = json::object();
+    auto view = std::make_shared<PreparedView>();
+    view->state = DesignState::empty;
+    view->input = input;
+    view->data = {
+        {"state", "empty"},
+        {"revision", std::size_t{1}},
+        {"design", input.at("design")},
+        {"design_fingerprint", fingerprint(input.at("design"))},
+        {"simulation", input.at("simulation")},
+        {"simulation_fingerprint", fingerprint(input.at("simulation"))},
+        {"experiment_fingerprint", fingerprint(input)},
+        {"frame", "world_xy_midplane_z0"}
+    };
+    return view;
+}
+
+View prepare_part_view(const json& part_design, CompileTimings* timings) {
+    return prepare_part_view(part_design, default_simulation_config(), timings);
+}
+
+View prepare_part_view(const json& part_design, const json& simulation_config, CompileTimings* timings) {
+    json input = normalize_sim_wrapper(simulation_config);
+    const auto part = parse_part(part_design);
+    input["design"] = {{"part", part_design}};
+    Mesh mesh;
+    GeometryTimings g_timings{};
+    auto view = std::make_shared<PreparedView>();
+    view->state = DesignState::part_only;
+    view->input = input;
+    view->part = part;
+    view->props = compile_geometry(part, &mesh, timings ? &g_timings : nullptr);
+    if (timings) {
+        timings->occt_build_ms = g_timings.occt_build_ms;
+        timings->occt_mesh_ms = g_timings.occt_mesh_ms;
+    }
+    auto& data = view->data;
+    data = metadata(input.at("design"), input.at("simulation"), view->props, 1, 1);
+    data["state"] = "part_only";
+    data["experiment_fingerprint"] = fingerprint(input);
+    data["mesh"] = {{"part_id", part.id}, {"vertices_mm", mesh.vertices_mm}, {"indices", mesh.indices}};
+    data["mesh"]["geometry_key"] = geometry_key(data);
+    return view;
+}
+
+DesignState view_state(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    return view->state;
+}
+
+bool view_has_part(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    return view->state == DesignState::part_only || view->state == DesignState::hinged;
+}
+
+bool view_has_hinge(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    return view->state == DesignState::hinged;
+}
+
+void validate_outline(const json& outline_mm) {
+    const auto pts = outline(outline_mm, "outline_mm");
+    Vec3 origin{};
+    if (!pts.empty()) {
+        for (int axis = 0; axis < 2; ++axis) {
+            const auto [lo, hi] = std::ranges::minmax_element(
+                pts, {}, [axis](const auto& p) { return p[axis]; });
+            origin[axis] = std::midpoint((*lo)[axis], (*hi)[axis]);
+        }
+    }
+    validate_simple_polygon(pts, origin, "outline_mm");
+}
+
+bool point_in_part_interior(const View& view, double x_mm, double y_mm) {
+    if (!view || !view_has_part(view)) return false;
+    return point_in_part_strict(view->part, x_mm, y_mm);
 }
 
 const json& view_data(const View& view) {
@@ -359,49 +498,137 @@ const json& view_input(const View& view) {
 }
 
 void validate_view(const json& input, const json& data) {
-    const auto& mesh = data.at("mesh");
     const auto& revision = data.at("revision");
+    const bool rev_valid = revision.is_number_integer() && revision.get<std::int64_t>() >= 1;
     // Initial views retain the original M2.1a wire format. Edited views bind
     // the generation to the input, even when undo restores the same content.
-    const bool identity = revision == 1 ? !data.contains("revision_fingerprint") :
-        revision.is_number_unsigned() && revision > 1 &&
-        data.value("revision_fingerprint", "") == fingerprint({revision, data.at("experiment_fingerprint")});
-    if (data.at("frame") != "world_xy_midplane_z0" ||
-        !identity || data.at("geometry").at("revision") != 1 ||
-        data.at("design") != input.at("design") || data.at("simulation") != input.at("simulation") ||
-        data.at("design_fingerprint") != fingerprint(input.at("design")) ||
-        data.at("simulation_fingerprint") != fingerprint(input.at("simulation")) ||
-        data.at("experiment_fingerprint") != fingerprint(input) ||
-        mesh.at("part_id") != input.at("design").at("part").at("id") ||
+    const bool identity = rev_valid && (revision == 1 ? !data.contains("revision_fingerprint") :
+        data.value("revision_fingerprint", "") == fingerprint({revision, data.at("experiment_fingerprint")}));
+    const std::string state = data.value("state", "hinged");
+    const bool common_ok = data.at("frame") == "world_xy_midplane_z0" && identity &&
+        data.at("design") == input.at("design") && data.at("simulation") == input.at("simulation") &&
+        data.at("design_fingerprint") == fingerprint(input.at("design")) &&
+        data.at("simulation_fingerprint") == fingerprint(input.at("simulation")) &&
+        data.at("experiment_fingerprint") == fingerprint(input);
+    if (!common_ok)
+        throw std::invalid_argument("mesh, design or experiment identity mismatch");
+    if (state == "empty") {
+        if (!input.at("design").is_object() || !input.at("design").empty() ||
+            data.contains("geometry") || data.contains("mesh"))
+            throw std::invalid_argument("empty view cannot carry part, hinge, geometry or mesh");
+        return;
+    }
+    if (state != "part_only" && state != "hinged")
+        throw std::invalid_argument("unsupported view state");
+    const auto& design = input.at("design");
+    if (!design.contains("part"))
+        throw std::invalid_argument("missing part in design");
+    if (state == "part_only" && design.contains("hinge"))
+        throw std::invalid_argument("part_only view cannot contain hinge");
+    if (state == "hinged" && !design.contains("hinge"))
+        throw std::invalid_argument("hinged view requires hinge");
+    const auto& geom = data.at("geometry");
+    const auto& geom_rev = geom.at("revision");
+    const auto& mesh = data.at("mesh");
+    if (!geom_rev.is_number_integer() || geom_rev.get<std::int64_t>() < 1 ||
+        geom_rev.get<std::int64_t>() > revision.get<std::int64_t>() ||
+        geom.value("solid_count", 0) != 1 || !geom.value("brep_valid", false) ||
+        mesh.at("part_id") != design.at("part").at("id") ||
         mesh.at("geometry_key") != geometry_key(data))
         throw std::invalid_argument("mesh, design or experiment identity mismatch");
 }
 
 struct History::State {
-    View current;
-    // The axis point is the entire mutable payload. Keep the exact JSON
-    // number representations so restoring a pivot also restores its digest.
-    std::vector<json> past, future;
+    struct CompiledPart {
+        Part part;
+        MassProperties props;
+        json geometry;
+        json mesh;
+        std::size_t geometry_revision = 0;
+    };
+    struct Entry {
+        DesignState state = DesignState::empty;
+        json input;
+        std::shared_ptr<const CompiledPart> compiled;
+    };
 
-    const json& pivot() const {
-        return current->input.at("design").at("hinge").at("pivot_mm");
+    View current;
+    Entry current_entry;
+    std::vector<Entry> past, future;
+    std::set<std::string> issued_part_ids;
+    std::size_t revision_serial = 1;
+    std::size_t geom_serial = 0;
+    std::size_t part_serial = 0;
+    std::size_t hinge_serial = 0;
+
+    explicit State(View initial) {
+        current = std::move(initial);
+        current_entry.state = current->state;
+        current_entry.input = current->input;
+        revision_serial = current->data.at("revision").get<std::size_t>();
+        if (current->state != DesignState::empty) {
+            auto c = std::make_shared<CompiledPart>();
+            c->part = current->part;
+            c->props = current->props;
+            c->geometry = current->data.at("geometry");
+            c->mesh = current->data.at("mesh");
+            c->geometry_revision = c->geometry.at("revision").get<std::size_t>();
+            geom_serial = std::max(geom_serial, c->geometry_revision);
+            issued_part_ids.insert(c->part.id);
+            current_entry.compiled = std::move(c);
+        }
     }
 
-    void commit(const json& next, std::vector<json>& reverse) {
-        auto updated = std::make_shared<PreparedView>(*current);
-        auto& input = updated->input;
-        input["design"]["hinge"]["pivot_mm"] = next;
-        auto& data = updated->data;
-        const auto revision = data.at("revision").get<std::size_t>() + 1;
-        data["revision"] = revision;
-        data["design"] = input.at("design");
-        data["design_fingerprint"] = fingerprint(data.at("design"));
-        data["experiment_fingerprint"] = fingerprint(input);
-        data["revision_fingerprint"] = fingerprint({revision, data.at("experiment_fingerprint")});
-        validate_view(input, data);
-        // Finish all validation and allocations before exposing the new view.
-        reverse.push_back(pivot());
-        current = std::move(updated);
+    static View materialize(const Entry& entry, std::size_t next_revision) {
+        auto view = std::make_shared<PreparedView>();
+        view->state = entry.state;
+        view->input = entry.input;
+        const auto& design = view->input.at("design");
+        const auto& sim = view->input.at("simulation");
+        if (entry.state == DesignState::empty) {
+            view->data = {
+                {"state", "empty"},
+                {"revision", next_revision},
+                {"design", design},
+                {"design_fingerprint", fingerprint(design)},
+                {"simulation", sim},
+                {"simulation_fingerprint", fingerprint(sim)},
+                {"experiment_fingerprint", fingerprint(view->input)},
+                {"frame", "world_xy_midplane_z0"}
+            };
+        } else {
+            const auto& c = *entry.compiled;
+            view->part = c.part;
+            view->props = c.props;
+            view->data = {
+                {"state", entry.state == DesignState::part_only ? "part_only" : "hinged"},
+                {"revision", next_revision},
+                {"design", design},
+                {"geometry", c.geometry},
+                {"design_fingerprint", fingerprint(design)},
+                {"simulation", sim},
+                {"simulation_fingerprint", fingerprint(sim)},
+                {"experiment_fingerprint", fingerprint(view->input)},
+                {"frame", "world_xy_midplane_z0"},
+                {"mesh", c.mesh}
+            };
+        }
+        if (next_revision > 1) {
+            view->data["revision_fingerprint"] =
+                fingerprint({next_revision, view->data.at("experiment_fingerprint")});
+        }
+        validate_view(view->input, view->data);
+        return view;
+    }
+
+    void commit_entry(Entry next, std::vector<Entry>& reverse) {
+        const auto next_rev = revision_serial + 1;
+        auto view = materialize(next, next_rev);
+        // All validation and allocations finished before exposing the new view.
+        reverse.push_back(current_entry);
+        current_entry = std::move(next);
+        current = std::move(view);
+        revision_serial = next_rev;
     }
 };
 
@@ -414,8 +641,98 @@ View History::current() const { return state ? state->current : View{}; }
 bool History::can_undo() const { return state && !state->past.empty(); }
 bool History::can_redo() const { return state && !state->future.empty(); }
 
+std::string History::next_part_id() const {
+    if (!state) throw std::invalid_argument("history not initialized");
+    auto n = state->part_serial + 1;
+    std::string id;
+    do {
+        id = std::format("part-{:02}", n++);
+    } while (state->issued_part_ids.contains(id));
+    return id;
+}
+
+std::string History::next_hinge_id() const {
+    if (!state) throw std::invalid_argument("history not initialized");
+    return std::format("pin-{:02}", state->hinge_serial + 1);
+}
+
+void History::commit_part(const View& base, const View& candidate) {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    if (!candidate || candidate->state != DesignState::part_only)
+        throw std::invalid_argument("candidate must be a compiled part without hinge");
+    const std::string part_id = candidate->part.id;
+    if (state->issued_part_ids.contains(part_id))
+        throw std::invalid_argument("new creation must use a fresh part id");
+
+    const auto next_geom_rev = state->geom_serial + 1;
+    auto compiled = std::make_shared<State::CompiledPart>();
+    compiled->part = candidate->part;
+    compiled->props = candidate->props;
+    compiled->geometry = candidate->data.at("geometry");
+    compiled->geometry["revision"] = next_geom_rev;
+    compiled->geometry_revision = next_geom_rev;
+    compiled->mesh = candidate->data.at("mesh");
+
+    State::Entry next;
+    next.state = DesignState::part_only;
+    next.input = state->current_entry.input;
+    next.input["design"] = {{"part", candidate->input.at("design").at("part")}};
+    // Recompute geometry_key against the assigned geometry_revision.
+    json key_probe{
+        {"design", next.input.at("design")},
+        {"geometry", compiled->geometry},
+        {"mesh", compiled->mesh}
+    };
+    compiled->mesh["geometry_key"] = geometry_key(key_probe);
+    next.compiled = std::move(compiled);
+
+    state->commit_entry(std::move(next), state->past);
+    state->future.clear();
+    state->geom_serial = next_geom_rev;
+    ++state->part_serial;
+    state->issued_part_ids.insert(part_id);
+}
+
+void History::create_part(const View& base, const json& part_design, CompileTimings* timings) {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    auto candidate = prepare_part_view(part_design, state->current_entry.input, timings);
+    commit_part(base, candidate);
+}
+
+void History::place_hinge(const View& base, Vec3 pivot_mm, const std::string& hinge_id) {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    if (state->current_entry.state != DesignState::part_only)
+        throw std::invalid_argument("first hinge placement requires a part without an existing hinge");
+    if (!std::isfinite(pivot_mm[2]) || pivot_mm[2] != 0.0)
+        throw std::invalid_argument("first hinge pivot must lie on midplane Z=0");
+    validate_pivot(base, pivot_mm);
+    if (!point_in_part_interior(base, pivot_mm[0], pivot_mm[1]))
+        throw std::invalid_argument("first hinge pivot must lie strictly inside the plate face");
+
+    const std::string hid = hinge_id.empty() ? next_hinge_id() : hinge_id;
+    if (hid == state->current_entry.compiled->part.id)
+        throw std::invalid_argument("duplicate hinge and part id");
+
+    State::Entry next = state->current_entry;
+    next.state = DesignState::hinged;
+    next.input["design"]["hinge"] = {
+        {"id", hid},
+        {"part_id", next.compiled->part.id},
+        {"pivot_mm", {exact_json_number(pivot_mm[0]), exact_json_number(pivot_mm[1]), 0}},
+        {"axis", {0, 0, 1}}
+    };
+    // Verify hinge parses cleanly before publishing.
+    parse_hinge(next.input.at("design").at("hinge"), next.compiled->part, next.compiled->props.origin_mm);
+    state->commit_entry(std::move(next), state->past);
+    state->future.clear();
+    ++state->hinge_serial;
+}
+
 void validate_pivot(const View& base, Vec3 pivot_mm) {
-    if (!base) throw std::invalid_argument("missing design");
+    if (!base || !view_has_part(base)) throw std::invalid_argument("missing part design");
     const auto& props = base->props;
     Vec3 local_m;
     for (int i = 0; i < 3; ++i) {
@@ -433,6 +750,7 @@ void validate_pivot(const View& base, Vec3 pivot_mm) {
 }
 
 bool different_axis(const View& base, Vec3 old, Vec3 pivot_mm) {
+    if (!base || !view_has_hinge(base)) throw std::invalid_argument("missing hinge design");
     validate_pivot(base, old);
     validate_pivot(base, pivot_mm);
     const auto& design = base->input.at("design");
@@ -459,37 +777,45 @@ bool different_axis(const View& base, Vec3 old, Vec3 pivot_mm) {
 }
 
 bool History::move(const View& base, Vec3 pivot_mm) {
-    if (!base || base != current()) throw std::invalid_argument("stale hinge edit");
-    const auto old = state->pivot().get<Vec3>();
+    if (!state || !base || base != current()) throw std::invalid_argument("stale hinge edit");
+    if (state->current_entry.state != DesignState::hinged)
+        throw std::invalid_argument("cannot move hinge before placing one");
+    const auto& old_json = state->current_entry.input.at("design").at("hinge").at("pivot_mm");
+    const auto old = old_json.get<Vec3>();
     if (!different_axis(base, old, pivot_mm)) return false;
-    auto next = state->pivot();
+    auto next_pivot = old_json;
     for (int i = 0; i < 3; ++i) {
         const double x = pivot_mm[i];
         if (x == old[i]) continue;
-        if (std::abs(x) <= 0x1p53 && x == std::trunc(x)) next[i] = static_cast<std::int64_t>(x);
-        else next[i] = x;
+        next_pivot[i] = exact_json_number(x);
     }
-    state->commit(next, state->past);
+    State::Entry next = state->current_entry;
+    next.input["design"]["hinge"]["pivot_mm"] = std::move(next_pivot);
+    state->commit_entry(std::move(next), state->past);
     state->future.clear();
     return true;
 }
 
 bool History::undo() {
     if (!can_undo()) return false;
-    state->commit(state->past.back(), state->future);
+    auto target = state->past.back();
+    state->commit_entry(std::move(target), state->future);
     state->past.pop_back();
     return true;
 }
 
 bool History::redo() {
     if (!can_redo()) return false;
-    state->commit(state->future.back(), state->past);
+    auto target = state->future.back();
+    state->commit_entry(std::move(target), state->past);
     state->future.pop_back();
     return true;
 }
 
 json run_experiment(const View& view, const Publish& publish, std::stop_token stop) {
     if (!view) throw std::invalid_argument("missing prepared view");
+    if (view->state != DesignState::hinged)
+        throw std::invalid_argument("trial requires a part and a hinge");
     return run(view->input, view.get(), publish, stop);
 }
 

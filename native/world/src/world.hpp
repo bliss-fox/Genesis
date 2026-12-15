@@ -36,7 +36,14 @@ struct Part {
     std::string density_source;
 };
 
+constexpr std::size_t max_outline_vertices = 4096;
+constexpr double min_edge_length_mm = 1e-6;
+constexpr double min_thickness_mm = 1e-6;
+
 struct MassProperties {
+    double volume_mm3;
+    int solid_count;
+    bool brep_valid;
     double mass_kg;
     Vec3 com_m;
     std::array<Vec3, 3> inertia_kg_m2;
@@ -70,7 +77,16 @@ struct Mesh {
     std::vector<std::uint32_t> indices;
 };
 
-MassProperties compile_geometry(const Part& part, Mesh* mesh = nullptr);
+struct GeometryTimings {
+    double occt_build_ms{};
+    double occt_mesh_ms{};
+};
+
+void validate_simple_polygon(const Outline& points, const Vec3& origin_mm, const std::string& field);
+bool point_in_polygon_strict(const Outline& poly, double x_mm, double y_mm, double margin_mm = 1e-6);
+bool point_in_part_strict(const Part& part, double x_mm, double y_mm, double margin_mm = 1e-6);
+
+MassProperties compile_geometry(const Part& part, Mesh* mesh = nullptr, GeometryTimings* timings = nullptr);
 
 struct Cancelled : std::runtime_error {
     Cancelled() : std::runtime_error("experiment cancelled") {}

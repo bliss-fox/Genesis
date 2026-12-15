@@ -16,6 +16,7 @@
 #include <gp_Vec.hxx>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -24,6 +25,44 @@
 
 namespace world {
 namespace {
+
+using Clock = std::chrono::steady_clock;
+
+std::size_t open_vertex_count(const Outline& points) {
+    auto count = points.size();
+    if (count && points.front() == points.back()) --count;
+    return count;
+}
+
+double point_to_segment_distance(double px, double py, double ax, double ay, double bx, double by) {
+    const double dx = bx - ax, dy = by - ay;
+    const double len2 = dx * dx + dy * dy;
+    if (!(len2 > 0)) return std::hypot(px - ax, py - ay);
+    const double t = std::clamp(((px - ax) * dx + (py - ay) * dy) / len2, 0.0, 1.0);
+    return std::hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+bool segments_intersect_or_touch(double ax, double ay, double bx, double by,
+                                 double cx, double cy, double dx, double dy,
+                                 double tol) {
+    if (std::max(ax, bx) + tol < std::min(cx, dx) || std::max(cx, dx) + tol < std::min(ax, bx) ||
+        std::max(ay, by) + tol < std::min(cy, dy) || std::max(cy, dy) + tol < std::min(ay, by))
+        return false;
+    if (point_to_segment_distance(ax, ay, cx, cy, dx, dy) <= tol ||
+        point_to_segment_distance(bx, by, cx, cy, dx, dy) <= tol ||
+        point_to_segment_distance(cx, cy, ax, ay, bx, by) <= tol ||
+        point_to_segment_distance(dx, dy, ax, ay, bx, by) <= tol)
+        return true;
+    auto orient = [](double ux, double uy, double vx, double vy, double wx, double wy) {
+        return (vx - ux) * (wy - uy) - (vy - uy) * (wx - ux);
+    };
+    const double o1 = orient(ax, ay, bx, by, cx, cy);
+    const double o2 = orient(ax, ay, bx, by, dx, dy);
+    const double o3 = orient(cx, cy, dx, dy, ax, ay);
+    const double o4 = orient(cx, cy, dx, dy, bx, by);
+    return ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) &&
+           ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0));
+}
 
 // Build and integrate near the part to avoid subtracting large moments about
 // the world origin when recovering the centroidal tensor.
@@ -74,9 +113,10 @@ double com_input_error_m(const Part& part, const Vec3& origin_mm, const GProp_GP
 
 TopoDS_Shape extrude(const Outline& points, const Vec3& origin_mm,
                      double thickness, const std::string& field) {
-    auto count = points.size();
-    if (count && points.front() == points.back()) --count;
-    if (count < 3) throw std::runtime_error(field + " requires at least three vertices");
+    if (!std::isfinite(thickness) || thickness < min_thickness_mm)
+        throw std::invalid_argument(field + " thickness_mm is below numerical resolution");
+    validate_simple_polygon(points, origin_mm, field);
+    const auto count = open_vertex_count(points);
 
     BRepBuilderAPI_MakePolygon polygon;
     for (std::size_t i = 0; i < count; ++i) {
@@ -144,7 +184,12 @@ MassProperties to_si(const GProp_GProps& props, double density) {
     // OCCT returns mm^3 and the centroidal tensor in mm^5 at unit density.
     const double kg_per_mm3 = density * 1e-9;
     MassProperties result{};
+    result.volume_mm3 = props.Mass();
+    result.solid_count = 1;
+    result.brep_valid = true;
     result.mass_kg = props.Mass() * kg_per_mm3;
+    if (!std::isfinite(result.volume_mm3) || result.volume_mm3 <= 0)
+        throw std::runtime_error("invalid part volume");
     if (!std::isfinite(result.mass_kg) || result.mass_kg <= 0)
         throw std::runtime_error("invalid part mass");
     const auto center = props.CentreOfMass();
@@ -166,9 +211,135 @@ MassProperties to_si(const GProp_GProps& props, double density) {
 
 }  // namespace
 
-MassProperties compile_geometry(const Part& part, Mesh* mesh) {
+void validate_simple_polygon(const Outline& points, const Vec3& origin_mm, const std::string& field) {
+    const auto count = open_vertex_count(points);
+    if (count < 3)
+        throw std::invalid_argument(field + " requires at least three distinct vertices");
+    if (count > max_outline_vertices)
+        throw std::invalid_argument(field + " exceeds maximum vertex limit (" +
+                                    std::to_string(max_outline_vertices) + ")");
+
+    std::vector<std::array<double, 2>> local(count);
+    double max_err = 0.0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const double x = points[i][0], y = points[i][1];
+        if (!std::isfinite(x) || !std::isfinite(y))
+            throw std::invalid_argument(field + " vertex " + std::to_string(i + 1) + " is non-finite");
+        const double lx = x - origin_mm[0];
+        const double ly = y - origin_mm[1];
+        if (!std::isfinite(lx) || !std::isfinite(ly))
+            throw std::invalid_argument(field + " vertex " + std::to_string(i + 1) + " overflows local coordinates");
+        local[i] = {lx, ly};
+        max_err = std::max(max_err, std::max(localization_error_mm(x, lx), localization_error_mm(y, ly)));
+    }
+    const double tol = std::max(min_edge_length_mm, 16.0 * max_err);
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& a = local[i];
+        const auto& b = local[(i + 1) % count];
+        if (std::hypot(b[0] - a[0], b[1] - a[1]) <= tol) {
+            const std::string tag = (i + 1 == count) ? "closing edge" : ("edge " + std::to_string(i + 1));
+            throw std::invalid_argument(field + " " + tag + " has zero or unresolvable length");
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        for (std::size_t j = i + 1; j < count; ++j) {
+            if (std::hypot(local[j][0] - local[i][0], local[j][1] - local[i][1]) <= tol) {
+                throw std::invalid_argument(field + " has duplicate vertex " + std::to_string(i + 1) +
+                                            " and " + std::to_string(j + 1));
+            }
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& prev = local[(i + count - 1) % count];
+        const auto& curr = local[i];
+        const auto& next = local[(i + 1) % count];
+        const double ux = curr[0] - prev[0], uy = curr[1] - prev[1];
+        const double wx = next[0] - curr[0], wy = next[1] - curr[1];
+        const double lu = std::hypot(ux, uy), lw = std::hypot(wx, wy);
+        const double cross = ux * wy - uy * wx;
+        const double dot = ux * wx + uy * wy;
+        // Same-direction collinear intermediate vertices (dot > 0) are valid and preserved.
+        // Reverse/180-degree foldbacks (dot <= 0) create overlapping edges and must be rejected.
+        if (std::abs(cross) <= 1e-11 * lu * lw && dot <= 0.0) {
+            const std::size_t e1 = (i == 0) ? count : i;
+            const std::size_t e2 = i + 1;
+            throw std::invalid_argument(field + " edges " + std::to_string(e1) + " and " +
+                                        std::to_string(e2) + " fold back or overlap");
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& a = local[i];
+        const auto& b = local[(i + 1) % count];
+        for (std::size_t j = i + 2; j < count; ++j) {
+            if (i == 0 && j == count - 1) continue;
+            const auto& c = local[j];
+            const auto& d = local[(j + 1) % count];
+            if (segments_intersect_or_touch(a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1], tol)) {
+                const std::string second = (j + 1 == count)
+                    ? ("closing edge (" + std::to_string(j + 1) + ")")
+                    : ("edge " + std::to_string(j + 1));
+                throw std::invalid_argument(field + " edge " + std::to_string(i + 1) +
+                                            " intersects or touches " + second);
+            }
+        }
+    }
+    double twice_area = 0.0;
+    double perimeter = 0.0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& a = local[i];
+        const auto& b = local[(i + 1) % count];
+        twice_area += a[0] * b[1] - b[0] * a[1];
+        perimeter += std::hypot(b[0] - a[0], b[1] - a[1]);
+    }
+    const double area = 0.5 * std::abs(twice_area);
+    const double area_tol = std::max(min_edge_length_mm * min_edge_length_mm, tol * perimeter * 0.5);
+    if (!std::isfinite(area) || area <= area_tol)
+        throw std::invalid_argument(field + " has zero or unresolvable area (all collinear)");
+}
+
+bool point_in_polygon_strict(const Outline& poly, double x_mm, double y_mm, double margin_mm) {
+    if (!std::isfinite(x_mm) || !std::isfinite(y_mm)) return false;
+    const auto count = open_vertex_count(poly);
+    if (count < 3) return false;
+    bool inside = false;
+    for (std::size_t i = 0, j = count - 1; i < count; j = i++) {
+        const double xi = poly[i][0], yi = poly[i][1];
+        const double xj = poly[j][0], yj = poly[j][1];
+        if (point_to_segment_distance(x_mm, y_mm, xj, yj, xi, yi) <= margin_mm)
+            return false;
+        const bool intersects = ((yi > y_mm) != (yj > y_mm)) &&
+            (x_mm < (xj - xi) * (y_mm - yi) / (yj - yi) + xi);
+        if (intersects) inside = !inside;
+    }
+    return inside;
+}
+
+bool point_in_part_strict(const Part& part, double x_mm, double y_mm, double margin_mm) {
+    if (!point_in_polygon_strict(part.outline_mm, x_mm, y_mm, margin_mm)) return false;
+    for (const auto& cut : part.cuts_mm) {
+        const auto count = open_vertex_count(cut);
+        if (count < 3) continue;
+        // Must be strictly outside each through-cut (including boundary margin).
+        bool in_cut = false;
+        for (std::size_t i = 0, j = count - 1; i < count; j = i++) {
+            const double xi = cut[i][0], yi = cut[i][1];
+            const double xj = cut[j][0], yj = cut[j][1];
+            if (point_to_segment_distance(x_mm, y_mm, xj, yj, xi, yi) <= margin_mm)
+                return false;
+            const bool intersects = ((yi > y_mm) != (yj > y_mm)) &&
+                (x_mm < (xj - xi) * (y_mm - yi) / (yj - yi) + xi);
+            if (intersects) in_cut = !in_cut;
+        }
+        if (in_cut) return false;
+    }
+    return true;
+}
+
+MassProperties compile_geometry(const Part& part, Mesh* mesh, GeometryTimings* timings) {
     std::string field = "outline_mm";
     try {
+        const auto t0 = Clock::now();
         const auto origin_mm = sketch_origin_mm(part.outline_mm);
         auto shape = extrude(part.outline_mm, origin_mm, part.thickness_mm, field);
         auto props = measure(shape, field);
@@ -188,7 +359,13 @@ MassProperties compile_geometry(const Part& part, Mesh* mesh) {
         auto result = to_si(props, part.density_kg_m3);
         result.origin_mm = origin_mm;
         result.com_input_error_m = com_input_error_m(part, origin_mm, props);
-        if (mesh) *mesh = triangulate(shape);
+        const auto t1 = Clock::now();
+        if (timings) timings->occt_build_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        if (mesh) {
+            *mesh = triangulate(shape);
+            const auto t2 = Clock::now();
+            if (timings) timings->occt_mesh_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+        }
         return result;
     } catch (const Standard_Failure& error) {
         std::ostringstream message;

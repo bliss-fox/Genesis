@@ -2,10 +2,12 @@
 
 #include <nlohmann/json_fwd.hpp>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <stop_token>
+#include <string>
 
 namespace world {
 
@@ -16,13 +18,42 @@ namespace world {
 #endif
 WORLD_API nlohmann::json run_experiment(const nlohmann::json& input);
 
+// Three formal design states, explicitly distinct from a null/failed View.
+enum class DesignState { empty, part_only, hinged };
+
+struct GeometryLimits {
+    std::size_t max_outline_vertices;
+    double min_edge_length_mm;
+    double min_thickness_mm;
+};
+
+struct CompileTimings {
+    double occt_build_ms{};
+    double occt_mesh_ms{};
+};
+
+WORLD_API GeometryLimits geometry_limits();
+WORLD_API nlohmann::json default_simulation_config();
+
 // A single immutable design. Its mass properties and visual triangles are
 // compiled together. Only the opaque handle, never mesh data, enters a run.
 struct PreparedView;
 using View = std::shared_ptr<const PreparedView>;
 WORLD_API View prepare_view(const nlohmann::json& input);
+WORLD_API View prepare_empty_view();
+WORLD_API View prepare_empty_view(const nlohmann::json& simulation_config);
+WORLD_API View prepare_part_view(const nlohmann::json& part_design,
+                                 CompileTimings* timings = nullptr);
+WORLD_API View prepare_part_view(const nlohmann::json& part_design,
+                                 const nlohmann::json& simulation_config,
+                                 CompileTimings* timings = nullptr);
+WORLD_API DesignState view_state(const View& view);
+WORLD_API bool view_has_part(const View& view);
+WORLD_API bool view_has_hinge(const View& view);
 WORLD_API const nlohmann::json& view_data(const View& view);
 WORLD_API const nlohmann::json& view_input(const View& view);
+WORLD_API void validate_outline(const nlohmann::json& outline_mm);
+WORLD_API bool point_in_part_interior(const View& view, double x_mm, double y_mm);
 WORLD_API void validate_pivot(const View& base, std::array<double, 3> pivot_mm);
 // Validate both points and compare the ideal lines for this design's axis.
 WORLD_API bool different_axis(const View& base, std::array<double, 3> from_mm,
@@ -40,6 +71,13 @@ public:
     History& operator=(const History&) = delete;
     WORLD_API void reset(View view);
     WORLD_API View current() const;
+    WORLD_API std::string next_part_id() const;
+    WORLD_API std::string next_hinge_id() const;
+    WORLD_API void commit_part(const View& base, const View& candidate);
+    WORLD_API void create_part(const View& base, const nlohmann::json& part_design,
+                               CompileTimings* timings = nullptr);
+    WORLD_API void place_hinge(const View& base, std::array<double, 3> pivot_mm,
+                               const std::string& hinge_id = {});
     WORLD_API bool move(const View& base, std::array<double, 3> pivot_mm);
     WORLD_API bool undo();
     WORLD_API bool redo();

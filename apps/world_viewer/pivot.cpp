@@ -17,7 +17,7 @@ void Client::pointer_down(HWND h, POINT pos) {
     if (!design || orbiting || grabbed) return;
     const float x = float(pos.x), y = float(pos.y);
     const auto hit = viewport.overlay_at(x,y);
-    if (hit == Overlay::assist) { toggle_assist(); return; }
+    if (hit == Overlay::assist && !creation) { toggle_assist(); return; }
     if (draft) {
         switch (hit) {
         case Overlay::field_x: number_entry(h,0); break;
@@ -28,15 +28,16 @@ void Client::pointer_down(HWND h, POINT pos) {
         }
         return;
     }
+    if (!active && creation_pointer_down(h, pos, hit, click)) return;
     edit_error.clear();
     if (hit != Overlay::none) {
-        if (hit == Overlay::label) number_entry(h,0);
+        if (hit == Overlay::label && world::view_has_hinge(design)) number_entry(h,0);
         if (hit == Overlay::undo || hit == Overlay::redo) navigate(hit == Overlay::undo);
         return;
     }
     viewport.selected = viewport.pick(x,y,canvas.GetDPIScaling()*ui_scale());
     record("pick",{{"x",pos.x},{"y",pos.y},{"id",viewport.selected}});
-    if (active || viewport.selected != viewport.hinge_id) return;
+    if (active || !world::view_has_hinge(design) || viewport.selected != viewport.hinge_id) return;
     auto grab = viewport.plane_hit(x,y,pivot,normal);
     if (!grab) { reject_edit(edge_on); return; }
     draft = Edit{design,generation,++edit_serial,0,pivot,*grab,pos};
@@ -92,7 +93,7 @@ void Client::reject_edit(const std::string& reason) {
 }
 
 void Client::number_entry(HWND h, int field) {
-    if (!design || active || orbiting) return;
+    if (!design || !world::view_has_hinge(design) || active || orbiting || creation) return;
     if (draft && draft->composing) return;
     if (!draft) {
         viewport.selected = viewport.hinge_id;
@@ -211,70 +212,131 @@ void Client::apply_edit(HWND h, bool accept) {
 }
 
 void Client::navigate(bool undo) {
-    if (active || draft || orbiting) return;
+    if (active || draft || creation || orbiting) return;
     auto action = undo ? "undo" : "redo";
     if (undo ? history.undo() : history.redo()) changed(action,action);
 }
 
-void Client::changed(const char* action, const std::string& source) {
+void Client::changed(const char* action, const std::string& source, const json* raw_override) {
     const auto base = world::view_data(design).at("revision");
+    const bool had_hinge = world::view_has_hinge(design);
+    const auto old_pivot = pivot;
     const int request_id = request ? request->id : 0;
     invalidate(source == "manual" ? "release" : "commit");
-    previous_pin = pivot;
     design = history.current();
     const auto& view = world::view_data(design);
-    auto revision = view.at("revision").get<size_t>();
+    const auto revision = view.at("revision").get<size_t>();
+    const auto dstate = world::view_state(design);
     ++generation;
-    pivot = view.at("design").at("hinge").at("pivot_mm").get<XYZ>();
-    viewport.set_pivot(pivot);
-    frame = initial;
-    state = "design";
+
+    if (dstate == world::DesignState::empty) {
+        viewport.sync_view(design, graphicsDevice.get());
+        previous_pin.reset();
+        hinge_outside_part = false;
+        pivot = {};
+        initial = {0, {0, 0, 0}, {1, 0, 0, 0}};
+        frame = initial;
+        state = "empty";
+    } else if (dstate == world::DesignState::part_only) {
+        viewport.sync_view(design, graphicsDevice.get());
+        previous_pin.reset();
+        hinge_outside_part = false;
+        pivot = {};
+        initial = {0, view.at("geometry").at("com_m").get<XYZ>(), {1, 0, 0, 0}};
+        frame = initial;
+        viewport.pose(frame);
+        state = "part_only";
+    } else {
+        pivot = view.at("design").at("hinge").at("pivot_mm").get<XYZ>();
+        if (had_hinge && std::string(action) == "move") previous_pin = old_pivot;
+        else previous_pin.reset();
+        viewport.sync_view(design, graphicsDevice.get());
+        hinge_outside_part = !world::point_in_part_interior(design, pivot[0], pivot[1]);
+        initial = {0, view.at("geometry").at("com_m").get<XYZ>(), {1, 0, 0, 0}};
+        frame = initial;
+        viewport.pose(frame);
+        state = "design";
+    }
+
+    step_us = view.at("simulation").at("step_us");
+    end_s = step_us * 1e-6 * view.at("simulation").at("steps").get<int>();
     edit_error.clear();
     diagnostic.clear();
     evaluation.clear();
     trajectory.clear();
     last_alpha.reset();
-    save(out/std::format("input-{}.json",revision),world::view_input(design));
-    save(out/std::format("view-{}.json",revision),view);
-    record("commit",{{"action",action},{"source",source},{"request_id",request_id},
-                     {"base_revision",base},{"draft_id",draft ? draft->id : 0}});
+
+    save_design_artifact(revision, design, raw_override);
+    save(out/std::format("view-{}.json",revision), view);
+    if (dstate == world::DesignState::hinged)
+        save(out/std::format("input-{}.json",revision), world::view_input(design));
+
+    json commit_data{{"action",action},{"source",source},{"request_id",request_id},
+                     {"base_revision",base},{"draft_id",draft ? draft->id : (creation ? creation->id : 0)},
+                     {"design_state",design_state_name()},
+                     {"hinge_outside_part",hinge_outside_part},
+                     {"formal_part_count",viewport.formal_part_count()},
+                     {"scene_object_count",viewport.scene_object_count()}};
+    if (dstate != world::DesignState::empty)
+        commit_data["geometry_revision"] = view.at("geometry").at("revision");
+    record("commit", std::move(commit_data));
 }
 
 void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
     const bool repeat = (flags & (1LL << 30)) != 0;
     if (key == VK_F8) { if (!repeat) toggle_assist(); return; }
-    if (!draft || !draft->numeric) {
+    const bool in_pivot_num = draft && draft->numeric;
+    const bool in_create_num = creation_numeric_active();
+    if (!in_pivot_num && !in_create_num) {
+        if (creation) { creation_key_down(h, key, repeat); return; }
         if (!repeat) key_down(h,key);
         return;
     }
     if (key == VK_PACKET) return;
-    if (key == VK_BACK) { edit_char(VK_BACK,LOWORD(flags)); return; }
+    if (key == VK_BACK) {
+        if (in_pivot_num) edit_char(VK_BACK, LOWORD(flags));
+        else creation_edit_char(VK_BACK, LOWORD(flags));
+        return;
+    }
     // A held E can open the editor. Its repeats still belong to that
     // shortcut, whereas repeated digits are part of the numeric literal.
-    if (repeat && key == 'E' && draft->replace) return;
+    if (repeat && key == 'E' && (in_pivot_num ? draft->replace : creation->replace)) return;
     if (key == VK_ESCAPE || key == VK_RETURN || key == VK_TAB || key == VK_DELETE ||
         (GetKeyState(VK_CONTROL) & 0x8000)) {
-        if (!repeat) key_down(h,key);
+        if (!repeat) {
+            if (in_pivot_num) key_down(h, key);
+            else creation_key_down(h, key, false);
+        }
         return;
     }
     // A deferred WM_CHAR could arrive after an already queued Tab or
     // Enter. Resolve text using this message's keyboard state and layout.
-    BYTE state[256]{};
-    if (key == VK_PROCESSKEY || !GetKeyboardState(state)) {
-        draft->replace = false;
-        draft->unconfirmed[draft->field] = true;
-        parse_entry();
+    BYTE kstate[256]{};
+    if (key == VK_PROCESSKEY || !GetKeyboardState(kstate)) {
+        if (in_pivot_num) {
+            draft->replace = false;
+            draft->unconfirmed[draft->field] = true;
+            parse_entry();
+        } else {
+            creation->replace = false;
+            creation->unconfirmed[creation->field] = true;
+            creation_parse_entry();
+        }
         return;
     }
     wchar_t text[8];
-    const int n = ToUnicodeEx(UINT(key), UINT(flags >> 16) & 0xff, state, text, 8,
+    const int n = ToUnicodeEx(UINT(key), UINT(flags >> 16) & 0xff, kstate, text, 8,
                               4 /* leave keyboard state unchanged */, GetKeyboardLayout(0));
-    if (n < 0) edit_char(L'?');
-    else if (n == 1) edit_char(text[0],LOWORD(flags));
+    auto emit = [&](wchar_t c, unsigned cnt = 1) {
+        if (in_pivot_num) edit_char(c, cnt);
+        else creation_edit_char(c, cnt);
+    };
+    if (n < 0) emit(L'?');
+    else if (n == 1) emit(text[0], LOWORD(flags));
     else if (n > 1) {
-        const auto count = std::max(1,int(LOWORD(flags)));
+        const auto count = std::max(1, int(LOWORD(flags)));
         for (int k = 0; k < count; ++k)
-            for (int i = 0; i < n && i < 8; ++i) edit_char(text[i]);
+            for (int i = 0; i < n && i < 8; ++i) emit(text[i]);
     }
 }
 
@@ -299,8 +361,29 @@ void Client::key_down(HWND h, WPARAM key) {
     switch (key) {
     case VK_ESCAPE: quit = true; break;
     case VK_HOME: case '1': viewport.reset(key == '1'); edit_error.clear(); break;
-    case VK_SPACE: start(); break;
-    case 'E': number_entry(h,0); break;
+    case 'F': viewport.fit_part(); edit_error.clear(); break;
+    case VK_SPACE:
+        if (!design) break;
+        if (world::view_state(design) == world::DesignState::hinged) start();
+        else if (world::view_state(design) == world::DesignState::part_only)
+            show_notice("先放试摆轴：请点击「放试摆轴」或按 P");
+        else
+            show_notice("空白试验台：请先在 XY 创作面绘制零件并放置试摆轴");
+        break;
+    case 'E':
+        if (!design) break;
+        if (world::view_state(design) == world::DesignState::empty) begin_sketch(true);
+        else if (world::view_state(design) == world::DesignState::part_only) begin_place_hinge(true);
+        else number_entry(h,0);
+        break;
+    case 'P':
+        if (design && world::view_state(design) == world::DesignState::part_only)
+            begin_place_hinge(false);
+        break;
+    case 'N':
+        if (design && world::view_state(design) != world::DesignState::empty)
+            begin_sketch(false);
+        break;
     case 'Z': case 'Y': navigate(key == 'Z'); break;
     }
 }

@@ -185,3 +185,12 @@ for s in (0, 100000, -100000):
 [world_history_contract](tests/history_contract.cpp) 覆盖原点、平移件、正交及斜轴、同轴虚移动、撤销后过期句柄、非有限值、分支与逐帧复算。构建后执行 `.venv\Scripts\python.exe -m pytest tests/test_world_view.py`，无需图形设备。
 
 M2.1c 将原有的同轴判定提取为只读接口 `different_axis(base, from_mm, to_mm)`。两个点均须通过原坐标预检，实际轴方向由不可变设计提供。沿轴平移返回 false。该接口同时用于提交及候选的两两校验。世界库不加载模型，不识别提示、按键或推理来源。[ADR-009](../../docs/DECISIONS.md#adr-009) 规定窗口侧的权限。
+
+<a id="m22"></a>
+
+## M2.2 三类正式状态、简单多边形校验与全状态历史
+
+- `DesignState` 显式区分 `empty`、`part_only` 与 `hinged`，与空指针（未初始化或加载失败）彻底隔离。`prepare_empty_view()` 建立有效空台；`prepare_part_view(part, sim, &timings)` 独立执行 OCCT 构形、体积积分与三角化并返回耗时分解。缺少转轴时 `run_experiment` 与 `world_release.exe` 均拒绝求解，绝不伪造转轴。
+- `geometry_limits()` 暴露可查上限（最多 `4096` 顶点，最小边长与厚度 `1e-6 mm`）。`validate_outline()` 与 `compile_geometry()` 在局部坐标下严格校验简单多边形：支持凸凹形状、正逆绕序、负坐标、小数与同向共线中间顶点（不删点、不求凸包、不吸格），定位并拒绝自交、自触、闭合边相交、回折重叠、重复顶点、零长边与全共线零面积。`metadata()` 在 `geometry` 中直接输出 OCCT 积分体积 `volume_mm3`、`solid_count: 1` 与 `brep_valid: true`。
+- `point_in_part_interior(view, x_mm, y_mm)` 用于首次放轴的严格板面内部校验（排除凹口、切口与边界）。`History` 新增 `next_part_id()`、`next_hinge_id()`、`commit_part()`、`create_part()`、`place_hinge()`，支持空台 ↔ 无轴实体 ↔ 有轴实体全链路撤销重做；撤销恢复原件保留原 `part_id` 与 `geometry.revision`，重画同形件分配全新 `part_id` 与递增 `geometry.revision`。
+- 无窗口门禁新增 [world_creation_contract](tests/creation_contract.cpp) 与 `tests/test_m22_world_creation.py`，通过 `.venv\Scripts\python.exe -m pytest tests/test_m22_world_creation.py tests/test_world_view.py tests/test_world_release.py tests/test_world_translation.py tests/test_world_trajectory.py` 复现。
