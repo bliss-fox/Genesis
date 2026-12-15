@@ -60,7 +60,7 @@
 
 ### M2.2 空白试验台从无到有创作
 
-[ADR-010](DECISIONS.md#adr-010) 将无参启动切至空白试验台，拆分 `empty` / `part_only` / `hinged` 三类正式世界状态，打通竖直 XY (`Z=0`) 创作面直边落点、±Z 对称拉厚、显式材料与来源、异步 OCCT 建形与积分、端面法向投中面首轴与全状态撤销重做。详见[世界库说明](../native/world/README.md#m22)与[客户端操作与复验](../apps/world_viewer/README.md#m22)。当前处于 M2.2 开发自验候选版，待独立架构审核与真人陌生题复验。
+[ADR-010](DECISIONS.md#adr-010) 与 [ADR-011](DECISIONS.md#adr-011) 将无参启动切至空白试验台，拆分 `empty` / `part_only` / `hinged` 三类正式世界状态，打通竖直 XY (`Z=0`) 创作面直边落点、±Z 对称拉厚、显式材料与来源、严格 JSON/UTF-8 预检、四阶段原子 OCCT+GPU 建形、端面法向投中面首轴、瞬态 HUD 遮挡闭环与全状态撤销重做。详见[世界库说明](../native/world/README.md#m22)与[客户端操作与复验](../apps/world_viewer/README.md#m22)。当前处于 M2.2 首轮退回修复后的开发自验候选版，待独立架构复验与真人陌生题复验。
 
 ### 后续验收顺序
 

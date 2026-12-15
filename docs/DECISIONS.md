@@ -188,3 +188,24 @@
 6. **AI 权限边界**：既有 `PivotIntent-MLP-4x8x3-v1-0a97a8d3aca3` 严格限定在 `hinged` 状态拖动已有支点时生效；空白落点、闭合、厚度、密度及首次放轴零模型调用。
 
 **代价与复审**　本片不含曲线、布尔加工、任意工作面、多体接触或跨进程编辑重开。后续 M2.3+ 引入先锚点后铺料、局部特征编辑与多体装配前，需复审局部工作面坐标、增量拓扑演进与持久化格式。
+
+---
+
+## ADR-011
+
+**M2.2 首轮独立验收退回修复：严格数值/文本边界、四阶段原子提交、瞬态 HUD 遮挡闭环与单次冻结交付**
+
+**状态**　2026-12-15 已采纳（对应对 `a862402` 首轮独立验收 7 项退回问题的定向修复；待独立架构复验与 D12 真人复核）。延续 ADR-006 至 ADR-010，不推翻原架构，不引入 M2.3 功能。
+
+**动因**　`a862402` 在首轮独立验收中 D01/D02/D07/D09/D11 通过，但暴露出 7 类真实边界漏洞（D03 调厚手势失焦未回滚与未改字段精度截断、D04 Unicode 空白/控制字符与 `1e-999` 静默下溢为 `0`、D05 历史先提交于 GPU 准备导致失败回滚失真、D06 首轴读数卡片鼠标穿透与仅改 X 时截断 Y、D08 异步建形中失焦未撤权与关窗迟到试验结果标 `applied=true`、D10 瞬态提示条覆盖 AI 候选菱形却仍报告未遮挡并放行 Tab、D14 二次打包覆写客户端 ZIP 与 `RECHECK.ps1` 漏检缺文件），另需补齐 D11 165 个单调互异厚度采样计量与 D12/D13 验收准备。
+
+**决定**
+
+1. **共享严格 JSON 与 UTF-8 文本校验（D04）**：世界库导出 `world::parse_strict_json(std::string_view)`，在 `nlohmann::json::parse` 之前以无正则 RFC 8259 词法扫描校验每个数字字面量，凡非零尾数发生 IEEE-754 下溢归零（如 `1e-999`、`-1e-400`）或上溢（如 `1e309`）即抛带字段路径的异常；合法零值（`0`、`0.0`）与正常科学计数法保持放行。`text()` 解码完整 UTF-8 码点，拒绝全部 ASCII/C1 控制字符（含 `\0`、`\f`、`\v`）以及全由 Unicode 空白/不可见格式字符（如 `U+3000`、`U+00A0`、`U+200B`）构成的字段。`world_release.exe`（文件与 stdin）与 `Genesis.exe`（显式文件加载）强制共用该入口。
+2. **几何、GPU 渲染资源与历史的四阶段原子提交（D05）**：`world::History` 新增无副作用两阶段接口 `prepare_part_commit` / `publish_part_commit` 以及只读 `peek_undo` / `peek_redo`；`Viewport` 新增离屏不可见且不可拾取的暂存资源接口 `prepare_part_gpu` / `activate_prepared_part` / `discard_prepared_part`。异步建形及跨几何撤销/重做均遵循「准备历史候选 → 暂存独立 GPU 实体 → 发布前终检 → 单点原子发布与旧 GPU 资源安全回收」；任一前置阶段失败或中止均不修改 `History`、不清空重做栈、不销毁原可见实体。
+3. **调厚手势统一回滚与按字段编辑保真（D03 / D06）**：鼠标拖厚与按住 `D` 拖厚共用开始/正常结束/回滚状态机；正常松手先清拖动标志再 `ReleaseCapture()`（避免同步 `WM_CAPTURECHANGED` 误回滚），而 `WM_KILLFOCUS`、`WM_CANCELMODE`、外部丢失捕获、最小化及拖动中按 `Esc` 均将厚度与预览缩放精确恢复至手势起点。数值输入按字段维护 `field_edited[2]` 与精确初值，仅修改单个字段（如仅改密度或仅改首轴 X）时未改字段保持原始 IEEE-754 精度与来源不变。
+4. **首轴读数卡片遮挡登记与瞬态 HUD 参与 AI 布局避让（D06 / D10）**：首轴预览读数卡以 `panel(Overlay::block, ...)` 登记为有效遮挡区并输出物理像素矩形，彻底阻断点击穿透至板面。状态切换时自动清理过期 `status_notice`；凡当前帧实际绘制的瞬态提示条（`status_notice` / `edit_error`）与扩展面板矩形均传入 `hud::place(...)` 参与避让与遮挡判定，一旦遮挡候选菱形或手下环即标记 `suppression_reason = "transient_hud"`、禁止绘制并立即撤销 Tab 采纳资格。
+5. **异步建形失焦撤权与关窗迟到结果隔离（D08）**：`WM_KILLFOCUS` 与最小化期间撤销在途 `BuildJob` 提交资格、递增 `generation` 并退回可编辑 `extrude` 草稿（保留轮廓与参数供重试，迟到或乱序完成的旧任务统一落盘 `applied=false`）。窗口关闭进入 `closing_state` 并先递增 `generation`，`harvest(true)` 与 `harvest_builds(true)` 强制判定 `applied=false` 与 `reason="close"`。
+6. **单次冻结交付、递归去样本与严格自检复验（D11 / D12 / D14）**：`package_m22.py` 将 `--freeze-client` 与 `--pack-evidence` 彻底分离，证据打包严禁重写客户端 ZIP 或 `version.json`。`RECHECK.ps1` 采用纯 .NET SHA-256 与解压接口、脱离硬编码用户路径，强制核验全部必需文件、实际传入的 `-Client`/`-Evidence` 哈希、包内 `Genesis/version.json` 全部文件清单、20 组+4 篡改数值检查以及从证据包解压并由 `events.jsonl` 推导修订号的全部 D09 实窗记录，任一缺失或错配均以非零码退出。`stage_blank_client` 递归移除 `cases/`、`sessions/` 与全部 `*.json`；`record_m22_session.py` 升级连续 H.264 录屏与双向审计且永不自动置 `human_verified=true`。
+
+**代价与复审**　新增测试故障钩子（`--test-gpu-prep-fail-once`/`-at`、`--test-publish-abort-once`/`-at`、`--test-persist-notice`）均严格限制在 `--out` 实验模式内，普通启动禁用。独立架构复验与 D12 真人陌生题仍由独立验收方执行并签署。

@@ -28,8 +28,10 @@ struct CreationDraft {
     double thickness_mm = 10.0;
     std::string thickness_raw = "10";
     bool thickness_dragging = false;
+    bool thickness_drag_by_key = false;
     POINT drag_anchor{};
     double drag_start_thickness = 10.0;
+    std::string drag_start_thickness_raw = "10";
     uint64_t received_moves = 0;
 
     bool density_confirmed = false;
@@ -39,12 +41,17 @@ struct CreationDraft {
 
     std::optional<XYZ> hinge_preview_mm;
     std::optional<XYZ> hinge_face_hit_mm;
+    std::array<std::string, 2> hinge_raw{};
     std::string hinge_face_side; // "front" | "back" | "numeric"
     bool hinge_pinned = false;
 
     bool numeric = false;
     int field = 0;
     std::array<std::string, 2> buffer;
+    std::array<bool, 2> field_edited{false, false};
+    std::array<bool, 2> has_initial_numeric{false, false};
+    std::array<double, 2> initial_numeric_values{0.0, 0.0};
+    std::array<std::string, 2> initial_numeric_raw{};
     bool replace = false, composing = false;
     std::array<bool, 2> unconfirmed{};
     std::string error;
@@ -59,6 +66,7 @@ struct BuildJob {
     world::CompileTimings timings{};
     world::View candidate;
     std::string error;
+    std::string cancel_reason;
     std::atomic_bool done{false};
     std::atomic_bool cancelled{false};
     bool reported = false;

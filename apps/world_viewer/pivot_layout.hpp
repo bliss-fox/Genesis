@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <optional>
+#include <vector>
 
 namespace genesis::hud {
 // Everything here is in HUD units. The renderer and the trace use the same
@@ -29,6 +30,8 @@ inline std::array<Rect,6> panels(float w, float h) {
 
 struct Layout {
     std::array<Rect,6> fixed{};
+    std::vector<Rect> extra_fixed{};
+    std::vector<Rect> transient{};
     Rect grip, readout, marker, hint, origin_label;
     std::optional<Point> target;
     const char* reason = "";
@@ -40,16 +43,28 @@ struct Layout {
 // Reserve both marks before choosing either label. A near-coincident pair
 // uses a larger open diamond around the solid grip, not two filled symbols.
 inline Layout place(float W, float H, float px, Point pin, Point free, Point a, Point b,
-                    Point com, Point tip, std::optional<Point> target, int previous) {
+                    Point com, Point tip, std::optional<Point> target, int previous,
+                    std::vector<Rect> extra_fixed = {},
+                    std::vector<Rect> transient = {}) {
     Layout out;
     out.fixed = panels(W,H);
+    out.extra_fixed = std::move(extra_fixed);
+    out.transient = std::move(transient);
     out.grip = around(free,17);
     out.target = target;
     const auto origin = around(pin,12);
-    auto clear = [&](Rect box) {
+    auto clear_fixed = [&](Rect box) {
         if (!box.inside(W,H)) return false;
         for (auto p : out.fixed) if (box.overlaps(p,3)) return false;
+        for (auto p : out.extra_fixed) if (box.overlaps(p,3)) return false;
         return true;
+    };
+    auto clear_transient = [&](Rect box) {
+        for (auto p : out.transient) if (box.overlaps(p,3)) return false;
+        return true;
+    };
+    auto clear = [&](Rect box) {
+        return clear_fixed(box) && clear_transient(box);
     };
     auto axis = Rect{std::min(a.x,b.x)-4,std::min(a.y,b.y)-4,
                      std::abs(a.x-b.x)+8,std::abs(a.y-b.y)+8};
@@ -58,7 +73,8 @@ inline Layout place(float W, float H, float px, Point pin, Point free, Point a, 
         float d = distance(t,free);
         out.marker = around(t,d < 17 ? 26.f : 19.f);
         if (!out.marker.inside(W,H) || !out.grip.inside(W,H)) out.reason = "clipped";
-        else if (!clear(out.grip) || !clear(out.marker)) out.reason = "fixed_hud";
+        else if (!clear_fixed(out.grip) || !clear_fixed(out.marker)) out.reason = "fixed_hud";
+        else if (!clear_transient(out.grip) || !clear_transient(out.marker)) out.reason = "transient_hud";
         else if (out.marker.overlaps(origin)) out.reason = "origin_overlap";
         else if (d*px < 2) out.reason = "indistinguishable";
     }

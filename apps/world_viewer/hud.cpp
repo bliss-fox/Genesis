@@ -115,6 +115,17 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     };
 
     const bool has_part = design && world::view_has_part(design);
+    hinge_readout_rect = {};
+    const bool show_edit_error = !edit_error.empty();
+    const bool show_notice = !show_edit_error && notice_active();
+    std::vector<hud::Rect> extra_fixed_rects;
+    std::vector<hud::Rect> transient_rects;
+    if (has_part && !sample_mode && !draft && !creation && !active) {
+        const float card_h = (last_alpha ? 238.f : 210.f) + (hinge_outside_part ? 24.f : 0.f);
+        extra_fixed_rects.push_back({22.f, 80.f, 266.f, card_h});
+    }
+    if (show_edit_error) transient_rects.push_back({W * .5f - 250.f, 76.f, 500.f, 42.f});
+    else if (show_notice) transient_rects.push_back({W * .5f - 230.f, 76.f, 460.f, 38.f});
     if (!ready) {
         // Pre-warm glyph atlas for all UI strings before `ready` so the very first
         // frame of every state transition renders complete Chinese & ASCII text.
@@ -336,7 +347,8 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                     std::optional<hud::Point> candidate;
                     if (ghost && current_request()) candidate = pos(ui(viewport.project_mm(ghost->point)));
                     layout = hud::place(W, H, px, pos(pin), pos(q), pos(ui(proposed[1])), pos(ui(proposed[2])),
-                                        pos(c), pos(g), candidate, draft->readout_side);
+                                        pos(c), pos(g), candidate, draft->readout_side,
+                                        extra_fixed_rects, transient_rects);
                     draft->readout_side = layout.side;
                     layout_ms = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
                 }
@@ -413,7 +425,8 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                 if (visible(q)) {
                     const float rx = std::clamp(q.x + 18, 14.f, W - 246);
                     const float ry = std::clamp(q.y - 56, 68.f, H - 120);
-                    box(rx, ry, 234, 46, ink, 6);
+                    hinge_readout_rect = {rx, ry, 234.f, 46.f};
+                    panel(Overlay::block, rx, ry, 234, 46, ink, 6);
                     text(rx + 10, ry + 14, L"试摆轴预览 (+Z · 中面 Z=0)", 14, mint);
                     text(rx + 10, ry + 34,
                          std::format(L"X {:.3f}  Y {:.3f} mm", (*creation->hinge_preview_mm)[0], (*creation->hinge_preview_mm)[1]),
@@ -560,7 +573,8 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             text(cx + 16, cy + 52, L"总厚度 (mm)", 14, muted);
             panel(Overlay::field_thickness, cx + 116, cy + 38, cw - 132, 30,
                   hot(cx + 116, cy + 38, cw - 132, 30) ? key : Color(32, 53, 69), 4);
-            text(cx + cw - 24, cy + 53, wide(creation->thickness_raw) + L" mm", 15, white, mono, wi::font::WIFALIGN_RIGHT);
+            const std::wstring thick_disp = std::format(L"{:.6g}", creation->thickness_mm);
+            text(cx + cw - 24, cy + 53, thick_disp + L" mm", 15, white, mono, wi::font::WIFALIGN_RIGHT);
             text(cx + 16, cy + 78, L"按住 D 上下拖改厚 · 点击或按 E 精确键入", 13, muted);
 
             text(cx + 16, cy + 104, L"示例材料参数 (可改手动输入)", 14, muted);
@@ -755,10 +769,10 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         text(x + 198, y + 150, L"确认  Enter", 16, ink, chinese, wi::font::WIFALIGN_CENTER);
     }
 
-    if (!edit_error.empty()) {
+    if (show_edit_error) {
         panel(Overlay::block, W * .5f - 250, 76, 500, 42, ink);
         text(W * .5f, 97, wide(edit_error), 15, danger, chinese, wi::font::WIFALIGN_CENTER);
-    } else if (!status_notice.empty() && Clock::now() < notice_until) {
+    } else if (show_notice) {
         panel(Overlay::block, W * .5f - 230, 76, 460, 38, ink);
         text(W * .5f, 95, wide(status_notice), 15, amber, chinese, wi::font::WIFALIGN_CENTER);
     }

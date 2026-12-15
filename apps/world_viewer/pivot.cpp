@@ -38,6 +38,7 @@ void Client::pointer_down(HWND h, POINT pos) {
     viewport.selected = viewport.pick(x,y,canvas.GetDPIScaling()*ui_scale());
     record("pick",{{"x",pos.x},{"y",pos.y},{"id",viewport.selected}});
     if (active || !world::view_has_hinge(design) || viewport.selected != viewport.hinge_id) return;
+    clear_notice();
     auto grab = viewport.plane_hit(x,y,pivot,normal);
     if (!grab) { reject_edit(edge_on); return; }
     draft = Edit{design,generation,++edit_serial,0,pivot,*grab,pos};
@@ -89,6 +90,8 @@ void Client::cancel_edit(HWND h, const char* reason) {
 
 void Client::reject_edit(const std::string& reason) {
     edit_error = reason;
+    layout_request = 0;
+    if (ghost) ghost->presented = false;
     record("edit_reject",{{"draft_id",draft ? draft->id : 0},{"reason",reason}});
 }
 
@@ -214,10 +217,30 @@ void Client::apply_edit(HWND h, bool accept) {
 void Client::navigate(bool undo) {
     if (active || draft || creation || orbiting) return;
     auto action = undo ? "undo" : "redo";
-    if (undo ? history.undo() : history.redo()) changed(action,action);
+    world::View target = undo ? history.peek_undo() : history.peek_redo();
+    if (!target) return;
+    PreparedPartGpu staged;
+    if (viewport.needs_part_gpu_rebuild(target)) {
+        try {
+            staged = viewport.prepare_part_gpu(target, false);
+        } catch (const std::exception& ex) {
+            reject_edit(std::string("切换历史几何失败：") + ex.what());
+            return;
+        }
+    }
+    const bool ok = undo ? history.undo() : history.redo();
+    if (!ok) {
+        viewport.discard_prepared_part(staged, graphicsDevice.get());
+        return;
+    }
+    if (staged.valid()) {
+        viewport.activate_prepared_part(staged, history.current(), graphicsDevice.get());
+    }
+    changed(action,action);
 }
 
 void Client::changed(const char* action, const std::string& source, const json* raw_override) {
+    clear_notice();
     const auto base = world::view_data(design).at("revision");
     const bool had_hinge = world::view_has_hinge(design);
     const auto old_pivot = pivot;

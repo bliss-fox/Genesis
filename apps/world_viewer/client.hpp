@@ -49,10 +49,14 @@ class Client final : public wi::Application {
     int build_serial = 0, completed_builds = 0;
     int test_build_delay_ms = 0;
     bool test_build_fail_once = false, test_build_fail = false;
+    int test_gpu_prep_fail_at = 0, test_publish_abort_at = 0;
+    bool test_persist_notice = false;
+    bool closing_state = false;
     bool sample_mode = false;
     bool hinge_outside_part = false;
     std::string status_notice;
     Clock::time_point notice_until{};
+    hud::Rect hinge_readout_rect{};
     std::unique_ptr<assist::Dispatcher> inference;
     std::string assist_mode = "model", enabled_mode;
     bool test_drag{}, answered{};
@@ -122,6 +126,10 @@ class Client final : public wi::Application {
     void creation_pointer_move(POINT pos, Clock::time_point input);
     bool creation_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_point input);
     void creation_pointer_up(HWND h, POINT pos);
+    void creation_begin_thickness_drag(HWND h, POINT anchor, bool by_key);
+    void creation_finish_thickness_drag(HWND h, bool by_key);
+    void creation_revert_thickness_drag(HWND h, const char* reason);
+    void revoke_active_build(const char* reason, bool return_to_extrude);
     void creation_number_entry(int field);
     void creation_edit_char(wchar_t c, unsigned count = 1);
     bool creation_parse_entry(bool confirming = false);
@@ -133,9 +141,11 @@ class Client final : public wi::Application {
     void creation_begin_build();
     void creation_confirm_hinge();
     bool creation_key_down(HWND h, WPARAM key, bool repeat);
-    void creation_key_up(WPARAM key);
+    void creation_key_up(HWND h, WPARAM key);
     void creation_composition(bool start);
     void show_notice(const std::string& text, int ms = 2400);
+    void clear_notice();
+    bool notice_active() const;
     std::string design_state_name() const;
     float ui_scale() const;
     void font_setup();

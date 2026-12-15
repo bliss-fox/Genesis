@@ -5,6 +5,7 @@
 #include <mmsystem.h>
 #include <imm.h>
 #include <format>
+#include <iterator>
 
 namespace genesis {
 namespace {
@@ -106,16 +107,18 @@ void Client::load(fs::path file) {
     sample_mode = true;
     json input;
     try {
-        std::ifstream in(file);
+        std::ifstream in(file, std::ios::binary);
         if (!in) throw std::runtime_error("cannot open experiment JSON");
-        input = json::parse(in);
+        const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        input = world::parse_strict_json(raw);
         design = world::prepare_view(input);
         const auto& data = world::view_data(design);
         world::validate_view(input, data);
         if (!verify.empty()) {
             // A supplied artifact is an assertion, never a source of geometry or motion.
-            std::ifstream stream(verify);
-            auto expected = json::parse(stream);
+            std::ifstream stream(verify, std::ios::binary);
+            const std::string expected_raw((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+            auto expected = world::parse_strict_json(expected_raw);
             world::validate_view(input, expected);
             if (data != expected) throw std::invalid_argument("view differs from the compiled solid");
         }
@@ -145,6 +148,7 @@ void Client::load(fs::path file) {
 
 void Client::start() {
     if (active || !design || !world::view_has_hinge(design) || draft || creation || orbiting) return;
+    clear_notice();
     invalidate("start");
     ++generation;
     ++serial;
@@ -176,14 +180,19 @@ void Client::harvest(bool closing) {
     auto finish = [&](Trial& run) {
         if (run.reported) return;
         run.reported = true;
-        // A release may still receive its own final verdict. A new design,
-        // even an undo to identical coordinates, always has a different View.
-        const bool applicable = run.source == design && run.id == serial &&
+        // A release may still receive its own final verdict while the window stays open.
+        // Closing or any revision/generation advance strictly revokes application rights.
+        const bool applicable = !closing && !closing_state &&
+            run.source == design && run.id == serial &&
             generation == run.generation + (active.get() == &run ? 0 : 1);
-        record("result", {{"result_run", run.id}, {"status", run.status}, {"diagnostic", run.diagnostic},
-                          {"result_revision", world::view_data(run.source).at("revision")},
-                          {"result_generation", run.generation}, {"applied", applicable},
-                          {"evaluation", run.evaluation}, {"trajectory", run.trajectory}});
+        json ev{{"result_run", run.id}, {"status", run.status}, {"diagnostic", run.diagnostic},
+                {"result_revision", world::view_data(run.source).at("revision")},
+                {"result_generation", run.generation}, {"applied", applicable},
+                {"evaluation", run.evaluation}, {"trajectory", run.trajectory}};
+        if (!applicable) {
+            ev["reason"] = (closing || closing_state) ? "close" : "stale";
+        }
+        record("result", std::move(ev));
         if (applicable) {
             last_alpha = run.alpha;
             state = run.status;
@@ -248,10 +257,16 @@ void Client::render_frame() {
               {"part_id", viewport.part_id}, {"hinge_id", viewport.hinge_id},
               {"formal_part_count", viewport.formal_part_count()},
               {"scene_object_count", viewport.scene_object_count()},
+              {"can_undo", history.can_undo()}, {"can_redo", history.can_redo()},
               {"evaluation", evaluation}, {"trajectory", trajectory},
               {"edit_error", edit_error},
+              {"status_notice", notice_active() ? status_notice : ""},
               {"creation_stage", stage_name(creation)},
               {"creation_seq", creation ? creation->seq : preview_serial}};
+    if (hinge_readout_rect.w > 0) {
+        const float px = canvas.GetDPIScaling() * ui_scale();
+        data["hinge_readout_rect"] = hinge_readout_rect.pixels(px);
+    }
     if (creation) {
         data["creation_draft_id"] = creation->id;
         data["creation_points"] = creation->points.size();
@@ -308,6 +323,9 @@ void Client::render_frame() {
                         data["suggestion_px"] = {layout.target->x * px, layout.target->y * px};
                     data["origin_label_rect"] = rect(layout.origin_label);
                     for (auto r : layout.fixed) data["fixed_hud_rects"].push_back(rect(r));
+                    if (!layout.transient.empty()) {
+                        for (auto r : layout.transient) data["transient_hud_rects"].push_back(rect(r));
+                    }
                     data["layout_ms"] = layout_ms;
                     data["layout_avoided"] = layout.avoided();
                     data["candidate_visible"] = ghost && ghost->presented;
@@ -344,7 +362,10 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         if (ready && test_drag && grabbed && !orbiting)
             preview({int32_t(w) * .001, int32_t(p) * .001, pivot[2]}, input, true);
         return 0;
-    case WM_CLOSE: case WM_DESTROY: quit = true; return 0;
+    case WM_CLOSE: case WM_DESTROY:
+        closing_state = true;
+        quit = true;
+        return 0;
     case WM_GETMINMAXINFO:
         reinterpret_cast<MINMAXINFO*>(p)->ptMinTrackSize = {800, 560};
         return 0;
@@ -362,31 +383,30 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         if (ready && w != SIZE_MINIMIZED) SetWindow(h);
         if (w == SIZE_MINIMIZED) {
             cancel_edit(h, "minimize");
-            if (creation) creation->thickness_dragging = false;
+            creation_revert_thickness_drag(h, "minimize");
+            revoke_active_build("minimize", true);
             release("minimize");
         }
         break;
     case WM_KILLFOCUS:
         orbiting = false;
         cancel_edit(h, "focus");
-        // Active drag reverts; unconfirmed multi-point sketch/extrude drafts pause
-        // cleanly without auto-committing.
-        if (creation) {
-            creation->thickness_dragging = false;
-            if (creation->numeric) creation->composing = false;
-        }
+        // Active drag reverts; in-flight build job is revoked back to editable extrude draft.
+        creation_revert_thickness_drag(h, "focus");
+        revoke_active_build("focus", true);
+        if (creation && creation->numeric) creation->composing = false;
         if (GetCapture() == h) ReleaseCapture();
         release("focus");
         break;
     case WM_CANCELMODE:
         orbiting = false;
         cancel_edit(h, "cancelmode");
-        if (creation) creation->thickness_dragging = false;
+        creation_revert_thickness_drag(h, "cancelmode");
         break;
     case WM_CAPTURECHANGED:
         orbiting = false;
         if (grabbed) cancel_edit(h, "capture");
-        if (creation) creation->thickness_dragging = false;
+        creation_revert_thickness_drag(nullptr, "capture");
         break;
     case WM_MOUSELEAVE:
         if (!grabbed && !orbiting && !(creation && creation->thickness_dragging)) mouse = {-1, -1};
@@ -461,7 +481,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         return 0;
     case WM_KEYUP:
         if (w == VK_SPACE) release("space");
-        else creation_key_up(w);
+        else creation_key_up(h, w);
         break;
     }
     return DefWindowProcW(h, m, w, p);
@@ -492,11 +512,17 @@ int Client::run(HINSTANCE instance) {
         else if (arg == L"--test-build-delay-ms" && i + 1 < argc) test_build_delay_ms = std::stoi(argv[++i]);
         else if (arg == L"--test-build-fail") test_build_fail = true;
         else if (arg == L"--test-build-fail-once") test_build_fail_once = true;
+        else if (arg == L"--test-gpu-prep-fail-once") test_gpu_prep_fail_at = 1;
+        else if (arg == L"--test-gpu-prep-fail-at" && i + 1 < argc) test_gpu_prep_fail_at = std::stoi(argv[++i]);
+        else if (arg == L"--test-publish-abort-once") test_publish_abort_at = 1;
+        else if (arg == L"--test-publish-abort-at" && i + 1 < argc) test_publish_abort_at = std::stoi(argv[++i]);
+        else if (arg == L"--test-persist-notice") test_persist_notice = true;
         else if (!arg.starts_with(L"--")) explicit_input = fs::absolute(arg);
         else throw std::runtime_error("Usage: Genesis.exe [input.json] [--assist model|off|rule] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json] [--delay-result-ms N]");
     }
     LocalFree(argv);
-    if (!trace && (!fault.empty() || test_drag || test_build_delay_ms || test_build_fail || test_build_fail_once))
+    if (!trace && (!fault.empty() || test_drag || test_build_delay_ms || test_build_fail || test_build_fail_once ||
+                   test_gpu_prep_fail_at || test_publish_abort_at || test_persist_notice))
         throw std::invalid_argument("test inputs require --out");
     if (test_build_delay_ms < 0 || test_build_delay_ms > 60000)
         throw std::runtime_error("Expected --test-build-delay-ms 0..60000");
@@ -597,6 +623,7 @@ int Client::run(HINSTANCE instance) {
         next = std::max(next + period, Clock::now() - period);
         wait_until(next);
     }
+    closing_state = true;
     cancel_edit(h, "close");
     cancel_creation("close");
     inference.reset();

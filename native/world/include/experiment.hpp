@@ -8,6 +8,7 @@
 #include <memory>
 #include <stop_token>
 #include <string>
+#include <string_view>
 
 namespace world {
 
@@ -16,6 +17,7 @@ namespace world {
 #else
 #define WORLD_API __declspec(dllimport)
 #endif
+WORLD_API nlohmann::json parse_strict_json(std::string_view raw);
 WORLD_API nlohmann::json run_experiment(const nlohmann::json& input);
 
 // Three formal design states, explicitly distinct from a null/failed View.
@@ -60,11 +62,19 @@ WORLD_API bool different_axis(const View& base, std::array<double, 3> from_mm,
                               std::array<double, 3> to_mm);
 WORLD_API void validate_view(const nlohmann::json& input, const nlohmann::json& data);
 
+struct PreparedPartCommit {
+    struct Impl;
+    std::shared_ptr<const Impl> impl;
+    WORLD_API View view() const;
+    explicit operator bool() const { return static_cast<bool>(impl); }
+};
+
 // One owner commits edits. Each immutable View can outlive its history entry
 // and run on another thread. Undo and redo both issue fresh handles.
 class History {
     struct State;
     std::shared_ptr<State> state;
+    friend struct PreparedPartCommit;
 public:
     History() = default;
     History(const History&) = delete;
@@ -73,12 +83,16 @@ public:
     WORLD_API View current() const;
     WORLD_API std::string next_part_id() const;
     WORLD_API std::string next_hinge_id() const;
+    WORLD_API PreparedPartCommit prepare_part_commit(const View& base, const View& candidate) const;
+    WORLD_API void publish_part_commit(const PreparedPartCommit& prepared);
     WORLD_API void commit_part(const View& base, const View& candidate);
     WORLD_API void create_part(const View& base, const nlohmann::json& part_design,
                                CompileTimings* timings = nullptr);
     WORLD_API void place_hinge(const View& base, std::array<double, 3> pivot_mm,
                                const std::string& hinge_id = {});
     WORLD_API bool move(const View& base, std::array<double, 3> pivot_mm);
+    WORLD_API View peek_undo() const;
+    WORLD_API View peek_redo() const;
     WORLD_API bool undo();
     WORLD_API bool redo();
     WORLD_API bool can_undo() const;

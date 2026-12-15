@@ -11,11 +11,13 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <format>
 #include <limits>
 #include <set>
 #include <stdexcept>
+#include <vector>
 
 namespace world {
 struct PreparedView {
@@ -36,10 +38,200 @@ void fields(const json& object, std::initializer_list<std::string_view> allowed)
             throw std::invalid_argument("unsupported field " + key);
 }
 
-std::string text(const json& object, const char* key) {
-    auto value = object.at(key).get<std::string>();
-    if (value.find_first_not_of(" \t\r\n") == std::string::npos)
+bool is_unicode_blank_or_invisible(char32_t cp) {
+    if (cp == 0x0020 || cp == 0x00A0 || cp == 0x1680 || cp == 0x180E ||
+        cp == 0x034F || cp == 0x061C || cp == 0xFEFF)
+        return true;
+    if (cp >= 0x2000 && cp <= 0x200F) return true;
+    if (cp >= 0x2028 && cp <= 0x202F) return true;
+    if (cp >= 0x205F && cp <= 0x206F) return true;
+    if (cp == 0x3000) return true;
+    return false;
+}
+
+void validate_utf8_text(std::string_view value, const char* key) {
+    bool has_visible = false;
+    std::size_t i = 0;
+    const std::size_t n = value.size();
+    while (i < n) {
+        const unsigned char b0 = static_cast<unsigned char>(value[i]);
+        char32_t cp = 0;
+        std::size_t len = 0;
+        if (b0 < 0x80) {
+            cp = b0;
+            len = 1;
+        } else if ((b0 & 0xE0) == 0xC0 && i + 1 < n) {
+            const unsigned char b1 = static_cast<unsigned char>(value[i + 1]);
+            if ((b1 & 0xC0) != 0x80) throw std::invalid_argument(std::string(key) + " has invalid UTF-8");
+            cp = ((b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
+            if (cp < 0x80) throw std::invalid_argument(std::string(key) + " has overlong UTF-8");
+            len = 2;
+        } else if ((b0 & 0xF0) == 0xE0 && i + 2 < n) {
+            const unsigned char b1 = static_cast<unsigned char>(value[i + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(value[i + 2]);
+            if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80)
+                throw std::invalid_argument(std::string(key) + " has invalid UTF-8");
+            cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+            if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))
+                throw std::invalid_argument(std::string(key) + " has invalid UTF-8 codepoint");
+            len = 3;
+        } else if ((b0 & 0xF8) == 0xF0 && i + 3 < n) {
+            const unsigned char b1 = static_cast<unsigned char>(value[i + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(value[i + 2]);
+            const unsigned char b3 = static_cast<unsigned char>(value[i + 3]);
+            if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80)
+                throw std::invalid_argument(std::string(key) + " has invalid UTF-8");
+            cp = ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+            if (cp < 0x10000 || cp > 0x10FFFF)
+                throw std::invalid_argument(std::string(key) + " has out-of-range UTF-8 codepoint");
+            len = 4;
+        } else {
+            throw std::invalid_argument(std::string(key) + " has truncated or invalid UTF-8");
+        }
+        i += len;
+        if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp <= 0x9F))
+            throw std::invalid_argument(std::string(key) + " must not contain control characters");
+        if (!is_unicode_blank_or_invisible(cp)) has_visible = true;
+    }
+    if (!has_visible)
         throw std::invalid_argument(std::string(key) + " must not be blank");
+}
+
+void validate_strict_json_numbers(std::string_view raw) {
+    struct Frame {
+        bool is_object = false;
+        std::string key;
+        std::size_t index = 0;
+        bool expect_key = false;
+        bool after_colon = false;
+    };
+    std::vector<Frame> stack;
+    auto current_path = [&]() {
+        std::string p = "$";
+        for (const auto& f : stack) {
+            if (f.is_object) {
+                if (!f.key.empty()) {
+                    p.push_back('.');
+                    p += f.key;
+                }
+            } else {
+                p += "[" + std::to_string(f.index) + "]";
+            }
+        }
+        return p;
+    };
+
+    std::size_t i = 0;
+    const std::size_t n = raw.size();
+    while (i < n) {
+        const char ch = raw[i];
+        if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+            ++i;
+            continue;
+        }
+        if (ch == '"') {
+            const bool capture_key = !stack.empty() && stack.back().is_object && stack.back().expect_key;
+            std::string key_buf;
+            ++i;
+            while (i < n) {
+                const char c = raw[i++];
+                if (c == '\\') {
+                    if (i < n) {
+                        if (capture_key) key_buf.push_back(raw[i]);
+                        ++i;
+                    }
+                    continue;
+                }
+                if (c == '"') break;
+                if (capture_key) key_buf.push_back(c);
+            }
+            if (capture_key) {
+                stack.back().key = std::move(key_buf);
+                stack.back().expect_key = false;
+            }
+            continue;
+        }
+        if (ch == '{') {
+            stack.push_back(Frame{true, {}, 0, true, false});
+            ++i;
+            continue;
+        }
+        if (ch == '[') {
+            stack.push_back(Frame{false, {}, 0, false, false});
+            ++i;
+            continue;
+        }
+        if (ch == '}' || ch == ']') {
+            if (!stack.empty()) stack.pop_back();
+            ++i;
+            continue;
+        }
+        if (ch == ':') {
+            if (!stack.empty() && stack.back().is_object) stack.back().after_colon = true;
+            ++i;
+            continue;
+        }
+        if (ch == ',') {
+            if (!stack.empty()) {
+                if (stack.back().is_object) {
+                    stack.back().key.clear();
+                    stack.back().expect_key = true;
+                    stack.back().after_colon = false;
+                } else {
+                    ++stack.back().index;
+                }
+            }
+            ++i;
+            continue;
+        }
+        if (ch == '-' || (ch >= '0' && ch <= '9')) {
+            const std::size_t start = i;
+            if (raw[i] == '-') ++i;
+            bool has_nonzero_mantissa = false;
+            while (i < n && raw[i] >= '0' && raw[i] <= '9') {
+                if (raw[i] != '0') has_nonzero_mantissa = true;
+                ++i;
+            }
+            if (i < n && raw[i] == '.') {
+                ++i;
+                while (i < n && raw[i] >= '0' && raw[i] <= '9') {
+                    if (raw[i] != '0') has_nonzero_mantissa = true;
+                    ++i;
+                }
+            }
+            if (i < n && (raw[i] == 'e' || raw[i] == 'E')) {
+                ++i;
+                if (i < n && (raw[i] == '+' || raw[i] == '-')) ++i;
+                while (i < n && raw[i] >= '0' && raw[i] <= '9') ++i;
+            }
+            const std::string_view token = raw.substr(start, i - start);
+            double val = 0.0;
+            const auto [ptr, ec] = std::from_chars(token.data(), token.data() + token.size(), val);
+            if (ptr == token.data() + token.size()) {
+                if (has_nonzero_mantissa) {
+                    if (ec == std::errc::result_out_of_range || !std::isfinite(val) || val == 0.0) {
+                        throw std::invalid_argument(
+                            std::format("numeric value out of finite double range at {}: {}",
+                                        current_path(), token));
+                    }
+                } else if (ec == std::errc::result_out_of_range && !std::isfinite(val)) {
+                    throw std::invalid_argument(
+                        std::format("numeric value out of finite double range at {}: {}",
+                                    current_path(), token));
+                }
+            }
+            continue;
+        }
+        ++i;
+    }
+}
+
+std::string text(const json& object, const char* key) {
+    const auto& field = object.at(key);
+    if (!field.is_string())
+        throw std::invalid_argument(std::string(key) + " must be a string");
+    auto value = field.get<std::string>();
+    validate_utf8_text(value, key);
     return value;
 }
 
@@ -376,6 +568,11 @@ json default_simulation_config() {
     };
 }
 
+json parse_strict_json(std::string_view raw) {
+    validate_strict_json_numbers(raw);
+    return json::parse(raw);
+}
+
 json run_experiment(const json& input) {
     return run(input, nullptr, {}, {});
 }
@@ -656,7 +853,20 @@ std::string History::next_hinge_id() const {
     return std::format("pin-{:02}", state->hinge_serial + 1);
 }
 
-void History::commit_part(const View& base, const View& candidate) {
+struct PreparedPartCommit::Impl {
+    View base;
+    History::State::Entry entry;
+    View view;
+    std::size_t next_rev = 0;
+    std::size_t next_geom_rev = 0;
+    std::string part_id;
+};
+
+View PreparedPartCommit::view() const {
+    return impl ? impl->view : View{};
+}
+
+PreparedPartCommit History::prepare_part_commit(const View& base, const View& candidate) const {
     if (!state || !base || base != current())
         throw std::invalid_argument("stale design base");
     if (!candidate || candidate->state != DesignState::part_only)
@@ -666,6 +876,7 @@ void History::commit_part(const View& base, const View& candidate) {
         throw std::invalid_argument("new creation must use a fresh part id");
 
     const auto next_geom_rev = state->geom_serial + 1;
+    const auto next_rev = state->revision_serial + 1;
     auto compiled = std::make_shared<State::CompiledPart>();
     compiled->part = candidate->part;
     compiled->props = candidate->props;
@@ -678,7 +889,6 @@ void History::commit_part(const View& base, const View& candidate) {
     next.state = DesignState::part_only;
     next.input = state->current_entry.input;
     next.input["design"] = {{"part", candidate->input.at("design").at("part")}};
-    // Recompute geometry_key against the assigned geometry_revision.
     json key_probe{
         {"design", next.input.at("design")},
         {"geometry", compiled->geometry},
@@ -687,11 +897,45 @@ void History::commit_part(const View& base, const View& candidate) {
     compiled->mesh["geometry_key"] = geometry_key(key_probe);
     next.compiled = std::move(compiled);
 
-    state->commit_entry(std::move(next), state->past);
-    state->future.clear();
-    state->geom_serial = next_geom_rev;
-    ++state->part_serial;
-    state->issued_part_ids.insert(part_id);
+    View materialized = State::materialize(next, next_rev);
+    auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->base = base;
+    impl->entry = std::move(next);
+    impl->view = std::move(materialized);
+    impl->next_rev = next_rev;
+    impl->next_geom_rev = next_geom_rev;
+    impl->part_id = part_id;
+    return PreparedPartCommit{std::move(impl)};
+}
+
+void History::publish_part_commit(const PreparedPartCommit& prepared) {
+    if (!state || !prepared || !prepared.impl)
+        throw std::invalid_argument("missing prepared part commit");
+    const auto& p = *prepared.impl;
+    if (!p.base || p.base != state->current ||
+        p.next_rev != state->revision_serial + 1 ||
+        p.next_geom_rev != state->geom_serial + 1 ||
+        state->issued_part_ids.contains(p.part_id)) {
+        throw std::invalid_argument("stale design base");
+    }
+    state->past.reserve(state->past.size() + 1);
+    auto inserted = state->issued_part_ids.insert(p.part_id);
+    try {
+        state->past.push_back(state->current_entry);
+        state->current_entry = p.entry;
+        state->current = p.view;
+        state->revision_serial = p.next_rev;
+        state->future.clear();
+        state->geom_serial = p.next_geom_rev;
+        ++state->part_serial;
+    } catch (...) {
+        if (inserted.second) state->issued_part_ids.erase(inserted.first);
+        throw;
+    }
+}
+
+void History::commit_part(const View& base, const View& candidate) {
+    publish_part_commit(prepare_part_commit(base, candidate));
 }
 
 void History::create_part(const View& base, const json& part_design, CompileTimings* timings) {
@@ -794,6 +1038,16 @@ bool History::move(const View& base, Vec3 pivot_mm) {
     state->commit_entry(std::move(next), state->past);
     state->future.clear();
     return true;
+}
+
+View History::peek_undo() const {
+    if (!can_undo()) return {};
+    return State::materialize(state->past.back(), state->revision_serial + 1);
+}
+
+View History::peek_redo() const {
+    if (!can_redo()) return {};
+    return State::materialize(state->future.back(), state->revision_serial + 1);
 }
 
 bool History::undo() {

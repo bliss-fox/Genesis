@@ -204,6 +204,50 @@ int main() try {
         world::view_data(r16).at("geometry").at("revision") == 3;
     require(distinct_redraw, "redrawing identical shape did not mint new identity");
 
+    // 8. D04 strict JSON underflow/overflow & D05 two-phase prepare/abort/publish contract.
+    expect_throw([] { (void)world::parse_strict_json(R"({"x": 1e-999})"); }, "parse_strict_json accepted 1e-999");
+    expect_throw([] { (void)world::parse_strict_json(R"({"x": -1e-400})"); }, "parse_strict_json accepted -1e-400");
+    expect_throw([] { (void)world::parse_strict_json(R"({"x": 1e309})"); }, "parse_strict_json accepted 1e309");
+    const auto ok_json = world::parse_strict_json(R"({"z": 0, "zf": 0.0, "sci": 1.2e+2})");
+    require(ok_json.at("z") == 0 && ok_json.at("sci").get<double>() == 120.0, "parse_strict_json mangled valid JSON");
+
+    // Undo once so redo stack is non-empty, then prepare_part_commit and ABORT (drop without publish).
+    require(history.undo() && history.can_redo(), "undo before prepare_part_commit abort");
+    const auto pre_abort_view = history.current();
+    const std::string pre_abort_next_id = history.next_part_id();
+    json wing_abort = req.at("wing");
+    wing_abort["id"] = pre_abort_next_id;
+    auto abort_cand = world::prepare_part_view(wing_abort, sim_wrapper);
+    auto prepared_abort = history.prepare_part_commit(pre_abort_view, abort_cand);
+    require(static_cast<bool>(prepared_abort) && prepared_abort.view(), "prepare_part_commit returned empty");
+    require(world::view_data(prepared_abort.view()).at("revision") ==
+            world::view_data(pre_abort_view).at("revision").get<std::size_t>() + 1,
+            "prepared view revision mismatch");
+    // Drop prepared_abort without calling publish_part_commit -> state & redo stack MUST be untouched!
+    prepared_abort = {};
+    require(history.current() == pre_abort_view, "aborted prepare_part_commit mutated current");
+    require(history.can_redo(), "aborted prepare_part_commit cleared redo stack");
+    require(history.next_part_id() == pre_abort_next_id, "aborted prepare_part_commit consumed part_id");
+    require(history.peek_redo() && world::view_state(history.peek_redo()) == world::DesignState::part_only,
+            "peek_redo failed after abort");
+    require(history.current() == pre_abort_view, "peek_redo mutated history");
+
+    // Prepare again, move history via redo -> stale prepared commit MUST throw on publish!
+    auto stale_prepared = history.prepare_part_commit(pre_abort_view, abort_cand);
+    require(history.redo(), "redo after prepare");
+    expect_throw([&] { history.publish_part_commit(stale_prepared); }, "stale PreparedPartCommit published");
+
+    // Now prepare & publish cleanly from current view -> exact prepared view becomes current!
+    const auto base_for_pub = history.current();
+    json wing_pub = req.at("wing");
+    wing_pub["id"] = history.next_part_id();
+    auto pub_cand = world::prepare_part_view(wing_pub, sim_wrapper);
+    auto prepared_pub = history.prepare_part_commit(base_for_pub, pub_cand);
+    const auto expected_pub_view = prepared_pub.view();
+    history.publish_part_commit(prepared_pub);
+    require(history.current() == expected_pub_view, "publish_part_commit did not publish exact prepared view");
+    const bool two_phase_atomic_ok = true;
+
     std::cout << json{
         {"empty_revision", 1},
         {"triangle_volume_mm3", tri_vol},
@@ -211,7 +255,8 @@ int main() try {
         {"wing_volume_mm3", wing_vol},
         {"wing_mesh_signed_volume_mm3", wing_mesh_vol},
         {"restored_original_part_id", restored_original},
-        {"distinct_redraw_part_ids", distinct_redraw}
+        {"distinct_redraw_part_ids", distinct_redraw},
+        {"two_phase_atomic_ok", two_phase_atomic_ok}
     }.dump();
     return 0;
 } catch (const std::exception& error) {

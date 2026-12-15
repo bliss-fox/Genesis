@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <string>
 
 int main(int argc, char** argv) {
     using nlohmann::json;
@@ -32,10 +34,12 @@ int main(int argc, char** argv) {
         }
         std::ifstream file;
         if (std::string_view(argv[1]) != "-") {
-            file.open(argv[1]);
+            file.open(argv[1], std::ios::binary);
             if (!file) throw std::runtime_error("cannot open experiment file");
         }
-        result = world::run_experiment(json::parse(file.is_open() ? file : std::cin));
+        std::istream& in = file.is_open() ? static_cast<std::istream&>(file) : std::cin;
+        const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        result = world::run_experiment(world::parse_strict_json(raw));
     } catch (const std::exception& error) {
         result = {{"records", json::array()}, {"evaluation", {{"status", "incomplete"}}},
                   {"trajectory", {{"status", "incomplete"}}},
