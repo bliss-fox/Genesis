@@ -1,0 +1,120 @@
+"""Third independent audit. The complete two-session byte mutations are in check_m22_replay."""
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+
+def trial(*, after_release=True, revoke=False):
+    session = "100-33"
+    target = dict(work_id="work-" + session, run_id=session + "-1", part_id="part-01",
+                  geometry_revision=1, geometry_key="geometry", experiment_fingerprint="experiment")
+    rows = []
+
+    def add(kind, run, generation, **extra):
+        rows.append(dict(event=kind, event_number=len(rows)+1, wall_ms=len(rows), revision=1,
+                         run=run, generation=generation, **extra))
+
+    add("ready", 0, 0, session=session, work_id=target["work_id"])
+    add("start", 1, 1, source="Chrono", **target)
+
+    def result():
+        refs = {"result_" + k: v for k, v in target.items() if k not in ("work_id", "run_id")}
+        add("result", int(not after_release), 1 + int(after_release), result_revision=1,
+            result_generation=1, result_run=1, work_id=target["work_id"], run_id=target["run_id"],
+            applied=not revoke, **refs, **({"reason": "focus"} if revoke else {}))
+
+    if not after_release:
+        result()
+    add("release", 1, 1, reason="space")
+    if revoke:
+        add("result_revoke", 0, 2, reason="focus", result_run=1, result_generation=1)
+    add("assist_invalidate", 0, 2, reason="resize")
+    if after_release:
+        result()
+    add("closing_begin", 0, 3)
+    add("close", 0, 3)
+    return rows
+
+
+@pytest.mark.parametrize("after_release,revoke", [(False, False), (True, False), (True, True)])
+def test_trial_authority_controls(after_release, revoke):
+    from check_viewer import check_shutdown
+
+    check_shutdown(trial(after_release=after_release, revoke=revoke))
+
+
+@pytest.mark.parametrize("after_release,kind,field,value,cause", [
+    (False, "result", "generation", 3, "generation"),
+    (True, "result", "generation", 3, "generation"),
+    (True, "result", "result_generation", 5, "result generation"),
+    (True, "result", "wall_ms", 999, "ordering"),
+    (False, "result", "wall_ms", 999, "ordering"),
+    (True, "release", "reason", "focus", "revocation"),
+    (True, "result", "applied", 1, "applied"),
+    (True, "result", "result_run", True, "result_run"),
+    (True, "result", "revision", True, "revision"),
+    (True, "result", "event_number", 5.0, "event_number"),
+    (True, "result", "run_id", "old", "run_id"),
+])
+def test_trial_authority_rejects_single_change(after_release, kind, field, value, cause):
+    from check_viewer import check_shutdown
+
+    rows = trial(after_release=after_release)
+    next(event for event in rows if event["event"] == kind)[field] = value
+    with pytest.raises(ValueError, match=cause):
+        check_shutdown(rows)
+
+
+def test_trial_never_regains_rights_after_focus_revocation():
+    from check_viewer import check_shutdown
+
+    rows = trial(revoke=True)
+    next(event for event in rows if event["event"] == "result")["applied"] = True
+    with pytest.raises(ValueError, match="stale application"):
+        check_shutdown(rows)
+
+
+@pytest.mark.parametrize("status", ["completed", "cancelled", "computation_failed"])
+@pytest.mark.parametrize("field,value", [
+    ("time_us", False), ("time_us", 0.0), ("rotation_wxyz", [True, 0.0, 0.0, 0.0]),
+    ("rotation_wxyz", [1.0, 0.0, 0.0]), ("omega_rad_s", False),
+])
+def test_raw_report_rejects_json_type_or_dimension(tmp_path, status, field, value):
+    from audit_m22 import check_report
+
+    st, result = [event for event in trial() if event["event"] in ("start", "result")]
+    diag = "" if status == "completed" else "stopped"
+    result.update(evaluation="incomplete", trajectory="incomplete", diagnostic=diag, status=status)
+    view = dict(design={}, geometry={"revision": 1}, revision=1, simulation={"step_us": 250, "steps": 0},
+                design_fingerprint="d", simulation_fingerprint="s", frame="world_xy_midplane_z0")
+    frame = dict(time_us=0, rotation_wxyz=[1., 0., 0., 0.], omega_rad_s=0., velocity_m_s=[0.] * 3,
+                 omega_body_rad_s=[0.] * 3, com_m=[0.] * 3)
+    record = dict(view, status=status, snapshots=[frame], clock={"end_us": 0})
+    if diag:
+        record["last_valid_snapshot"] = frame
+    outcome = dict(status="incomplete", revision=1)
+    report = dict(records=[record], diagnostic=diag, evaluation=outcome, trajectory=outcome)
+    path = tmp_path / "run-1.json"
+    path.write_text(json.dumps(report))
+    check_report(tmp_path, st, result, view)
+    frame[field] = value
+    path.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match=field):
+        check_report(tmp_path, st, result, view)
+
+
+def test_discovery_counts_orphan_reports_and_runtime_only(tmp_path):
+    import replay_m22_runs
+
+    for i, item in enumerate(("run-3.json", "runtime.json", "events.jsonl", "design-r1.json",
+                              "input-2.json", "view-2.json", "session.json", "posted-inputs.json")):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        (folder / item).write_text("{}")
+    assert set(replay_m22_runs.discover([tmp_path])) == set(tmp_path.iterdir())
+    with pytest.raises(ValueError, match="duplicate session"):
+        replay_m22_runs.discover([tmp_path, tmp_path / "0"])

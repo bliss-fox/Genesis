@@ -1,23 +1,172 @@
-"""Recompute every M2.2 creation trial under the specified raw session roots.
-
-Use only fresh, unmodified test directories for --roots. Legacy explicit samples
-have their own checker since they can have cuts, different axes and step sizes.
-"""
+"""Replay every Genesis session in unmodified raw roots. Write a coverage index even on rejection."""
 import argparse
 from collections import Counter
 from datetime import datetime
-from pathlib import Path
+import json
+from pathlib import Path, PureWindowsPath
+import re
 import subprocess
 import sys
 
-from audit_m22 import audit_history, read_events, verify_prefix
+from audit_m22 import (IDENTITY, audit_history, check_report, field, hash_text, read,
+                       read_events, same, verify_record)
 from check_viewer import check_shutdown
-from recheck_m22 import decode, digest, require, verify_kit
-from record_m22_session import write_json
+from recheck_m22 import digest, require, verify_kit
 
 
-def read(path):
-    return decode(path.read_bytes())
+def write_json(path, obj):
+    with path.open("x", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, allow_nan=False, indent=2)
+
+
+SESSION_FILES = {"events.jsonl", "runtime.json", "posted-inputs.json", "session.json", "source.json"}
+ARTIFACT = re.compile(r"(?:(?:design-r|run-|input-|view-).*|input|view|error)\.json", re.I)
+
+
+def discover(roots):
+    """Collect producers independently of events. Do not discard an orphaned group."""
+    sessions = set()
+    for root in roots:
+        folders = {p.parent.resolve() for p in root.resolve(strict=True).rglob("*")
+                   if p.is_file() and (p.name.lower() in SESSION_FILES or ARTIFACT.fullmatch(p.name))}
+        require(folders, f"no sessions {root}")
+        require(not sessions & folders, f"duplicate session roots {sessions & folders}")
+        sessions.update(folders)
+    return sorted(sessions)
+
+
+def inventory(folder):
+    """Use design-r1 only as a hint for IDs when missing events preclude authentication."""
+    reports = sorted(p.name for p in folder.glob("run-*.json"))
+    events = read_events(folder) if (folder / "events.jsonl").exists() else []
+    ready = next((e for e in events if e["event"] == "ready"), None)
+    initial = folder / "design-r1.json"
+    session = ready["session"] if ready else (
+        read(initial)["work_id"].removeprefix("work-") if initial.exists() else str(folder))
+    starts = [e for e in events if e["event"] == "start"]
+    named = {f"run-{e['run']}.json" for e in starts}
+    unassigned = [f"{session}-{Path(n).stem[4:]}" for n in reports if n not in named]
+    return dict(folder=str(folder), reports=reports, required=[e["run_id"] for e in starts] + unassigned,
+                unassigned=unassigned, missing=sorted(named - set(reports)), session=session)
+
+
+def check_runtime(folder, ready, version, version_hash):
+    require((folder / "runtime.json").is_file(), f"{folder}: missing runtime.json")
+    meta = read(folder / "runtime.json")
+    require(type(meta["pid"]) is int and meta["pid"] > 0 and ready["session"].endswith(f"-{meta['pid']}")
+            and type(meta["hwnd"]) is int and meta["hwnd"] == ready["hwnd"] > 0,
+            f"{folder}: process or session identity")
+    paths = {k: PureWindowsPath(p) for k, p in meta["paths"].items()}
+    for name in ("Genesis.exe", "world.dll"):
+        path = paths[name]
+        require(path.is_absolute() and ".." not in path.parts and path.name == name
+                and path.parent == paths["Genesis.exe"].parent
+                and meta["sha256"][name] == version["sha256"][name], f"{folder}: loaded {name}")
+    if (folder / "session.json").exists():
+        session = read(folder / "session.json")
+        same(session, meta, ("hwnd", "pid"), str(folder))
+        same(session, version["sha256"], ("Genesis.exe", "world.dll", "world_release.exe"), str(folder))
+    if (folder / "source.json").exists():
+        source = read(folder / "source.json")
+        require(source["identity"]["version_sha256"] == version_hash, f"{folder}: version mismatch")
+        same(source["loaded"], meta["paths"], ("Genesis.exe", "world.dll"), str(folder))
+    if meta.get("source") == "targeted Win32" or (folder / "posted-inputs.json").exists():
+        require(type(meta["thread"]) is int and meta["thread"] > 0, f"{folder}: missing target thread")
+        sent = read(folder / "posted-inputs.json")
+        require(all(m["pid"] == meta["pid"] and m["hwnd"] == meta["hwnd"] for m in sent)
+                and all(a["tick_ns"] <= b["tick_ns"] for a, b in zip(sent, sent[1:])),
+                f"{folder}: posted input identity")
+
+
+def explicit_history(folder, rows, ready):
+    """Explicit fixtures may have cuts and non-Z axes. Bind their own inputs and replay via CLI."""
+    check_shutdown(rows, folder.name)
+    actual = {p.name for p in folder.iterdir() if ARTIFACT.fullmatch(p.name)}
+    if ready["design_state"] == "invalid":
+        error = read(folder / "error.json")
+        require(actual == {"input.json", "error.json"} and not error["records"]
+                and error["diagnostic"] == ready["input_error"] and ready["input_error"]
+                and not any(r["event"] in {"start", "commit"} for r in rows)
+                and error["evaluation"]["status"] == error["trajectory"]["status"] == "incomplete"
+                and all(r["state"] == "invalid" and not r["formal_part_count"] and
+                        r["evaluation"] == r["trajectory"] == "incomplete"
+                        for r in rows if r["event"] == "present"), f"{folder}: invalid sample side effects")
+        return []
+
+    require(ready["design_state"] == "hinged" and not ready["input_error"], f"{folder}: sample_mode mismatch")
+    expected, views, starts, results = set(), {}, {}, {}
+    for row in rows:
+        rev, kind = row["revision"], row["event"]
+        if kind in ("ready", "commit"):
+            require(rev == len(views) + 1, f"{folder}: sample revision {rev}")
+            suffix = "" if rev == 1 else f"-{rev}"
+            input_name, view_name, design_name = f"input{suffix}.json", f"view{suffix}.json", f"design-r{rev}.json"
+            expected.update((input_name, view_name, design_name))
+            doc, inp = read(folder / design_name), read(folder / input_name)
+            view = views[rev] = read(folder / view_name)
+            same(doc, view, IDENTITY + ("state", "design", "simulation"), str(folder))
+            same(doc, inp, ("design", "simulation"), str(folder))
+            require(doc["sample_mode"] is True and doc["state"] == "hinged" and
+                    doc["work_id"] == ready["work_id"] and doc["revision"] == rev and
+                    doc["experiment_fingerprint"] == digest(folder / input_name) and
+                    doc["geometry_revision"] == view["geometry"]["revision"] and
+                    doc["geometry_key"] == view["mesh"]["geometry_key"], f"{folder}: sample R{rev} binding")
+            text = (folder / view_name).read_text(encoding="utf-8")
+            for key in ("design", "simulation"):
+                require(hash_text(field(text, key)) == doc[key + "_fingerprint"], f"{folder}: {key} hash")
+            parts = [field(text, key) for key in ("part", "geometry", "vertices_mm", "indices")]
+            require(hash_text("[" + ",".join(parts) + "]") == doc["geometry_key"], f"{folder}: sample mesh")
+        if kind in ("start", "commit"):
+            view = views[rev]
+            same(row, view, IDENTITY, str(folder))
+            require(row["geometry_revision"] == view["geometry"]["revision"] and
+                    row["geometry_key"] == view["mesh"]["geometry_key"] and
+                    row["part_id"] == view["design"]["part"]["id"] and
+                    row["hinge_id"] == view["design"]["hinge"]["id"] and
+                    row["pivot_mm"] == view["design"]["hinge"]["pivot_mm"], f"{folder}: sample source R{rev}")
+        if kind == "start":
+            starts[row["run"]] = row
+            expected.add(f"run-{row['run']}.json")
+        if kind == "result":
+            rid = row["result_run"]
+            results[rid] = row
+            check_report(folder, starts[rid], row, views[starts[rid]["revision"]])
+    require(actual == expected, f"{folder}: orphan or missing files {actual ^ expected}")
+    return [(st, results[i]) for i, st in starts.items()]
+
+
+def replay(folder, sample, start, result, dest, cli, kit):
+    rid, rev, geom = start["run"], start["revision"], start["geometry_revision"]
+    approved = folder / ("input.json" if sample and rev == 1 else f"input-{rev}.json")
+    report = folder / f"run-{rid}.json"
+    data = read(report)
+    row = dict(folder=str(folder), run=rid, work_id=start["work_id"], run_id=start["run_id"],
+               revision=rev, geometry_revision=geom, status=result["status"], sample_mode=sample,
+               applied=result["applied"], reason=result.get("reason"),
+               input_sha256=digest(approved), report_sha256=digest(report),
+               snapshots=len(data["records"][0]["snapshots"]))
+    print(dest.name, row, flush=True)
+    dest.mkdir()
+    prefix = verify_record(cli, approved, data, rev, geom, dest)
+    if prefix is not None:
+        row["matching_prefix"] = prefix
+    elif not sample and result["status"] == "completed":
+        cmd = [sys.executable, "-B", "-u", "-I", str(kit / "verify_prism.py"), str(cli),
+               "--input", str(approved), "--record", str(report), "--rev", str(rev),
+               "--geom-rev", str(geom), "--out", str(dest / "numbers.json")]
+        info = dict(start=datetime.now().astimezone().isoformat(), command=cmd, cwd=str(Path.cwd()))
+        log = dest / "verify.log"
+        with log.open("xb") as fp:
+            code = subprocess.run(cmd, stdout=fp, stderr=subprocess.STDOUT).returncode
+        info.update(end=datetime.now().astimezone().isoformat(), exit=code, log_sha256=digest(log))
+        write_json(dest / "command.json", info)
+        if code:
+            raise ValueError(f"{folder}: verify_prism.py failed for {rid}, exit {code}, "
+                             f"{log.read_text('utf-8', errors='replace')[-600:]}")
+        row.update(read(dest / "numbers.json")["checks"]["custom"])
+        require(row["main_ticks"] == 4001 and row["extra_ticks"] == 8001, "missing main or half-step")
+    write_json(dest / "result.json", row)
+    return row
 
 
 def main():
@@ -30,64 +179,56 @@ def main():
     out, kit = args.out.resolve(), args.kit.resolve(strict=True)
     out.mkdir(parents=True)
     cli = args.client.resolve(strict=True) / "world_release.exe"
-    version = read(cli.with_name("version.json"))
-    for name in ("world_release.exe", "world.dll", "Genesis.exe"):
-        require(digest(cli.with_name(name)) == version["sha256"][name], name)
-    verify_kit(kit)
-    sessions = set()
-    samples = []
-    runs = []
-    for root in args.roots:
-        folders = sorted({p.parent.resolve() for p in root.resolve(strict=True).rglob("events.jsonl")})
-        require(folders, f"no sessions {root}")
+    index = dict(complete=False, first_mismatch=None, sessions=[], legacy_sessions=[], runs=[])
+    runs, samples = index["runs"], index["legacy_sessions"]
+    try:
+        version_path = cli.with_name("version.json")
+        version = read(version_path)
+        for name in ("world_release.exe", "world.dll", "Genesis.exe"):
+            require(digest(cli.with_name(name)) == version["sha256"][name], name)
+        verify_kit(kit)
+        folders = discover(args.roots)
         for folder in folders:
-            require(folder not in sessions, f"duplicate session {folder}")
-            sessions.add(folder)
-            events = read_events(folder)
-            check_shutdown(events)
-            ready, = [e for e in events if e["event"] == "ready"]
-            if ready["sample_mode"]:
+            index["sessions"].append(inventory(folder))
+        seen = set()
+        for folder, inv in zip(folders, index["sessions"], strict=True):
+            require((folder / "events.jsonl").is_file(), f"{folder}: missing events.jsonl for {inv['unassigned']}")
+            require(not inv["missing"], f"{folder}: missing {inv['missing']}")
+            require(not inv["unassigned"], f"{folder}: orphan reports {inv['unassigned']}")
+            rows = read_events(folder)
+            ready, = [e for e in rows if e["event"] == "ready"]
+            require(ready["session"] not in seen, f"duplicate session {ready['session']}")
+            seen.add(ready["session"])
+            check_runtime(folder, ready, version, digest(version_path))
+            sample = ready["sample_mode"]
+            require(type(sample) is bool and all(e.get("sample_mode", sample) is sample for e in rows)
+                    and any(e["event"] == "present" for e in rows), f"{folder}: sample_mode mismatch")
+            if sample:
+                pairs = explicit_history(folder, rows, ready)
                 samples.append(str(folder))
-                continue
-            starts = [e for e in events if e["event"] == "start"]
-            if not starts:
-                require(not list(folder.glob("run-*.json")) and not any(e["event"] == "result" for e in events),
-                        f"{folder}: unexpected trial material")
-                continue
-            for start, result in audit_history(folder):
-                rid, rev, geom = start["run"], start["revision"], start["geometry_revision"]
-                approved = folder / f"input-{rev}.json"
-                report = folder / f"run-{rid}.json"
-                data = read(report)
-                row = dict(folder=str(folder), run=rid, work_id=start["work_id"], run_id=start["run_id"],
-                           revision=rev, geometry_revision=geom, status=result["status"],
-                           applied=result["applied"], reason=result.get("reason"),
-                           input_sha256=digest(approved), report_sha256=digest(report),
-                           snapshots=len(data["records"][0]["snapshots"]))
-                print(len(runs)+1, row, flush=True)
-                dest = out / f"{len(runs)+1:03d}"
-                dest.mkdir()
-                if result["status"] == "cancelled":
-                    row["matching_prefix"] = verify_prefix(cli, approved, data, rev, geom)
-                else:
-                    require(result["status"] == "completed", f"{folder}: unexpected failure run {rid}")
-                    cmd = [sys.executable, "-B", "-u", "-I", str(kit / "verify_prism.py"), str(cli),
-                           "--input", str(approved), "--record", str(report), "--rev", str(rev),
-                           "--geom-rev", str(geom), "--out", str(dest / "numbers.json")]
-                    info = dict(start=datetime.now().astimezone().isoformat(), command=cmd)
-                    with (dest / "verify.log").open("xb") as fp:
-                        code = subprocess.run(cmd, stdout=fp, stderr=subprocess.STDOUT).returncode
-                    info.update(end=datetime.now().astimezone().isoformat(), exit=code)
-                    write_json(dest / "command.json", info)
-                    require(code == 0, f"{folder}: verify_prism.py failed for {rid}")
-                    row.update(read(dest / "numbers.json")["checks"]["custom"])
-                    require(row["main_ticks"] == 4001 and row["extra_ticks"] == 8001, "missing main or half-step")
-                write_json(dest / "result.json", row)
-                runs.append(row)
-    require(runs and len({r["run_id"] for r in runs}) == len(runs), "no runs or repeated run identities")
-    counts = dict(Counter(r["status"] for r in runs))
-    write_json(out / "index.json", dict(counts=counts, legacy_sessions=samples, runs=runs))
-    print(counts, len(samples), "explicit sample sessions require legacy checks")
+            else:
+                require(not any((folder / n).exists() for n in ("input.json", "view.json", "error.json")),
+                        f"{folder}: unexpected explicit input")
+                pairs = audit_history(folder, allow_edits=True)
+            for st, result in pairs:
+                runs.append(replay(folder, sample, st, result, out / f"{len(runs)+1:03d}", cli, kit))
+            inv["kind"] = "explicit" if sample else "creation" if pairs else "edit_only"
+            inv["verified"] = True
+        require(runs and len({r["run_id"] for r in runs}) == len(runs), "no runs or repeated run identities")
+        require(Counter(r["run_id"] for r in runs) ==
+                Counter(rid for s in index["sessions"] for rid in s["required"]), "incomplete replay")
+        index["complete"] = True
+    except Exception as exc:
+        index["first_mismatch"] = str(exc)
+        raise
+    finally:
+        index["required"] = [rid for s in index["sessions"] for rid in s["required"]]
+        index["verified"] = [r["run_id"] for r in runs]
+        index["unverified"] = list((Counter(index["required"]) - Counter(index["verified"])).elements())
+        index["unassigned"] = [rid for s in index["sessions"] for rid in s["unassigned"]]
+        index["counts"] = dict(Counter(r["status"] for r in runs))
+        write_json(out / "index.json", index)
+    print(index["counts"], len(samples), "explicit sample sessions verified with the CLI")
 
 
 if __name__ == "__main__":

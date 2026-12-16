@@ -11,8 +11,7 @@ import math
 from pathlib import Path
 import subprocess
 
-import numpy as np
-from scipy.spatial.transform import Rotation
+from recheck_m22 import decode, identical
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / "apps/world_viewer/cases"
@@ -35,7 +34,7 @@ def require(condition, reason):
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return decode(path.read_bytes())
 
 
 def digest(path):
@@ -45,13 +44,16 @@ def digest(path):
 
 def reference(exe, path):
     proc = subprocess.run([exe, "-"], input=path.read_bytes(), capture_output=True, timeout=90)
-    report = json.loads(proc.stdout)
+    report = decode(proc.stdout)
     require(proc.returncode == int("diagnostic" in report), "headless exit/report mismatch")
     return report
 
 
 def projection_errors(event, view, pose):
     """Pinhole projection in physical pixels, independent of the renderer's matrices."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+
     geometry = view["geometry"]
     origin = np.array(geometry["origin_mm"])
     pin = (np.array(view["design"]["hinge"]["pivot_mm"]) - origin) / 1000
@@ -88,25 +90,114 @@ def match_report(raw, expected, displayed):
         require(all(raw[k]["status"] == "incomplete" for k in ("evaluation", "trajectory")),
                 "cancelled run carries a verdict")
         sample = record["snapshots"]
-        require(sample and sample == expected["records"][0]["snapshots"][:len(sample)],
+        require(sample and identical(sample, expected["records"][0]["snapshots"][:len(sample)]),
                 "cancelled run diverged from primary trajectory")
-        require(record.get("last_valid_snapshot", sample[-1]) == sample[-1],
+        require(identical(record.get("last_valid_snapshot"), sample[-1]),
                 "cancelled at an invalid primary state")
         require(not displayed or displayed[-1]["time_us"] <= sample[-1]["time_us"],
                 "displayed beyond cancellation")
         for field in ("design_fingerprint", "simulation_fingerprint", "geometry", "backend"):
-            require(record[field] == expected["records"][0][field], f"cancelled run changed {field}")
+            require(identical(record[field], expected["records"][0][field]), f"cancelled run changed {field}")
     else:
         # Full ordered records, including every velocity, time, event and both verdicts.
-        require(raw == expected, "window report differs from the fresh CLI report")
+        require(identical(raw, expected), "window report differs from the fresh CLI report")
     return record["status"], raw["evaluation"]["status"], raw["trajectory"]["status"]
 
 
-def check_shutdown(events):
+def check_authority(events, label):
+    """Replay generation changes. Normal Space release grants just one final settlement."""
+    starts, revoked, results = {}, {}, set()
+    active = generation = 0
+    closing = False
+    ready, = (r for r in events if r["event"] == "ready")
+    session = ready["session"]
+    revision = ready["revision"]
+    parts = session.split("-")
+    require(len(parts) == 2 and all(p.isascii() and p.isdecimal() for p in parts), f"{label}: invalid session")
+    require(ready["work_id"] == "work-" + session, f"{label}: work_id")
+    for i, row in enumerate(events, 1):
+        kind = row["event"]
+        where = f"{label} event {i}"
+        for key in ("event_number", "run", "revision", "generation", "result_run", "result_generation",
+                    "result_revision", "result_geometry_revision", "geometry_revision", "time_us"):
+            if key in row:
+                require(type(row[key]) is int, f"{where}: {key} must be an integer")
+        require(row.get("event_number") == i, f"{where}: event order/gap")
+        stamp = row["wall_ms"]
+        require(type(stamp) in (int, float) and math.isfinite(stamp) and stamp >= 0, f"{where}: wall_ms")
+        if i > 1 and stamp < events[i - 2]["wall_ms"]:
+            prev = events[i - 2]
+            raise ValueError(f"{where}: {prev['event']} ordering, clock regressed after event {i - 1}")
+        rid = row["run"]
+        if kind == "close":
+            require(i == len(events) and closing, f"{where}: unexpected close")
+        if kind == "start":
+            require(not active and not closing and rid == len(starts) + 1, f"{where}: run order")
+            require(row["source"] == "Chrono" and row["run_id"] == f"{session}-{rid}", f"{where}: run_id")
+            require(row["work_id"] == ready["work_id"], f"{where}: work_id mismatch")
+            starts[rid] = row
+            active = rid
+            generation += 1
+        elif kind == "closing_begin":
+            closing = True
+            generation += 1
+        elif kind == "build_cancel":
+            generation += 1
+        elif kind == "commit":
+            require(not active and not closing, f"{where}: commit outside edit")
+            revision += 1
+            generation += 1
+        elif kind == "gpu_retire" and row["revision"] == revision + 1:
+            # Atomic swaps publish new handles immediately before retirement and commit logging.
+            require(i < len(events) and events[i]["event"] == "commit" and
+                    row["generation"] == generation + 1 and rid == active, f"{where}: unmatched retirement")
+            continue
+        if kind == "result":
+            target = row["result_run"]
+            where = f"{label} run {target} R{row['result_revision']}"
+            require(target in starts and target not in results, f"{where}: orphan result")
+            source = starts[target]
+            for key in ("work_id", "run_id"):
+                require(row[key] == source[key], f"{where}: {key} mismatch")
+            for key in ("generation", "revision", "part_id", "geometry_key", "geometry_revision",
+                        "experiment_fingerprint"):
+                require(row["result_" + key] == source[key], f"{where}: result {key}")
+            require(row["generation"] == generation, f"{where}: stale application generation")
+            if closing and target == len(starts) and source["revision"] == revision:
+                require(target in revoked, f"{where}: missing close revocation")
+            applicable = (not closing and target not in revoked and target == len(starts)
+                          and source["revision"] == revision
+                          and generation == source["generation"] + int(active != target))
+            require(row["applied"] is applicable, f"{where}: stale application or wrong applied flag")
+            reason = None if applicable else "close" if closing else revoked.get(target, "stale")
+            require(row.get("reason") == reason, f"{where}: result reason")
+            results.add(target)
+        elif kind == "result_revoke":
+            target = row["result_run"]
+            require(target in starts and target == len(starts) and target not in revoked and target not in results
+                    and row["result_generation"] == starts[target]["generation"]
+                    and revision == starts[target]["revision"]
+                    and row["reason"] in {"focus", "cancelmode", "minimize", "close"}
+                    and (row["reason"] == "close") == closing, f"{where}: invalid revocation")
+            revoked[target] = row["reason"]
+        require(row["revision"] == revision and row["generation"] == generation and rid == active,
+                f"{where}: inactive run, revision or generation")
+        if kind == "release":
+            reason = row["reason"]
+            require(active and reason in {"space", "focus", "cancelmode", "minimize", "close"}
+                    and (reason == "close") == closing, f"{where}: invalid release")
+            if active not in results:
+                require(revoked.get(active, "space") == reason, f"{where}: release without matching revocation")
+            active = 0
+            generation += 1
+    require(not active and results == starts.keys(), f"{label}: missing release or result")
+
+
+def check_shutdown(events, label="session"):
     """New logs give the exact close boundary, including synchronous WM_CLOSE."""
-    if not any("event_number" in row for row in events):
+    if not any("event_number" in row or "sample_mode" in row for row in events):
         return  # older unnumbered M2.1 sessions
-    require(all(r["event_number"] == i for i, r in enumerate(events, 1)), "event order/gap")
+    check_authority(events, label)
     first, = [i for i, r in enumerate(events) if r["event"] == "closing_begin"]
     require(first and events[first]["generation"] == events[first-1]["generation"] + 1 +
             int(events[first-1]["event"] == "release"),
@@ -124,6 +215,8 @@ def check_shutdown(events):
 
 
 def check_framing(row, view):
+    import numpy as np
+
     forward = np.asarray(row["at"])
     right = np.cross([0.,1.,0.],forward)
     right /= np.linalg.norm(right)
@@ -135,6 +228,8 @@ def check_framing(row, view):
 
 
 def metrics(frames, start_ms, end_us):
+    import numpy as np
+
     if not frames:
         return "no active Present"
     # A held terminal frame must not lengthen the measured swing.
@@ -159,10 +254,12 @@ def metrics(frames, start_ms, end_us):
 
 
 def audit(folder, exe):
+    import numpy as np
+
     data = read(folder / "input.json")
     fixture = next((p.stem for p in CASES.glob("*.json") if read(p) == data), "custom")
     expected = reference(exe, folder / "input.json")
-    events = [json.loads(line) for line in (folder / "events.jsonl").read_bytes().splitlines()]
+    events = [decode(line) for line in (folder / "events.jsonl").read_bytes().splitlines()]
     check_shutdown(events)
     require(any(row["event"] == "present" for row in events), "no recorded Present")
     require(events[-1]["event"] == "close", "incomplete session")

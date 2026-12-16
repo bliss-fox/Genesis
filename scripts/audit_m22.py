@@ -1,12 +1,14 @@
 """Audit M2.2 blank-stage sessions from their actual histories, independent of the GUI."""
 from collections import Counter
 from hashlib import sha256
+import datetime
 import json
 import math
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 import subprocess
 
-from recheck_m22 import decode, require
+from check_viewer import check_shutdown
+from recheck_m22 import decode, identical, require
 
 
 LIMITS = {"angle_deg": 0.25, "energy_fraction": 0.005, "pin_mm": 0.01, "radius_mm": 0.01}
@@ -18,7 +20,7 @@ HEPTAGON = "d09_heptagon_regression"
 
 def same(left, right, fields, where):
     for name in fields:
-        require(left[name] == right[name], f"{where}: {name} mismatch")
+        require(identical(left[name], right[name]), f"{where}: {name} mismatch")
 
 
 def read(path):
@@ -139,7 +141,7 @@ def check_revision(folder, doc, ev, work):
         hinge = design["hinge"]
         require(ev["hinge_id"] == hinge["id"] and hinge["part_id"] == part["id"] and
                 ev["pivot_mm"] == hinge["pivot_mm"] and hinge["axis"] == [0, 0, 1], f"{where}: hinge")
-        require(read(folder / f"input-{revision}.json") == decode(experiment), f"{where}: input mismatch")
+        require(identical(read(folder / f"input-{revision}.json"), decode(experiment)), f"{where}: input mismatch")
     else:
         require(state == "part_only" and not ev["hinge_id"] and "hinge" not in design, f"{where}: state")
     return view
@@ -197,28 +199,75 @@ def check_creation(events, commit, doc):
             and begin["wall_ms"] <= commit["wall_ms"] <= built["wall_ms"], f"{where}: build identity")
 
 
+def check_snapshot(item, where):
+    fields = {"rotation_wxyz": 4, "com_m": 3, "velocity_m_s": 3, "omega_body_rad_s": 3}
+    require(type(item) is dict and item.keys() == fields.keys() | {"omega_rad_s", "time_us"},
+            f"{where}: full record mismatch, snapshot fields")
+    require(type(item["time_us"]) is int, f"{where}: missing snapshot integer time_us")
+
+    def number(x):
+        return type(x) in (int, float) and math.isfinite(x)
+
+    require(number(item["omega_rad_s"]), f"{where}: invalid omega_rad_s")
+    for name, length in fields.items():
+        values = item[name]
+        require(type(values) is list and len(values) == length and all(map(number, values)),
+                f"{where}: full record mismatch, invalid {name}")
+
+
+def verify_record(cli, inp, report, rev, geom_rev, dest=None):
+    """Strict replay before the independently locked K (which uses Python equality)."""
+    require(type(rev) is type(geom_rev) is int and 1 <= geom_rev <= rev, "invalid revision")
+    cmd = [str(cli), "-"]
+    begin = datetime.datetime.now().astimezone().isoformat()
+    proc = subprocess.run(cmd, input=inp.read_bytes(), capture_output=True, timeout=90,
+                          creationflags=subprocess.CREATE_NO_WINDOW)
+    if dest is not None:
+        (dest / "cli.stdout").write_bytes(proc.stdout)
+        (dest / "cli.stderr").write_bytes(proc.stderr)
+        metadata = dict(command=cmd, cwd=str(Path.cwd()), start=begin,
+                        end=datetime.datetime.now().astimezone().isoformat(), exit=proc.returncode,
+                        input=str(inp), input_sha256=sha256(inp.read_bytes()).hexdigest(),
+                        stdout_sha256=sha256(proc.stdout).hexdigest(), stderr_sha256=sha256(proc.stderr).hexdigest())
+        (dest / "cli.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    require(proc.returncode in (0, 1), f"{inp}: CLI process failure {proc.returncode}")
+    expected = decode(proc.stdout)
+    require(proc.returncode == int("diagnostic" in expected), f"{inp}: unexpected CLI exit")
+    record, = expected["records"]
+    for section in (record, expected["evaluation"], expected["trajectory"]):
+        require(identical(section["revision"], 1), f"{inp}: CLI revision")
+        section["revision"] = rev
+    require(identical(record["geometry"]["revision"], 1), f"{inp}: CLI geometry revision")
+    record["geometry"]["revision"] = geom_rev
+    if report["records"][0]["status"] == "cancelled":
+        return _match_prefix(report, record, rev, geom_rev)
+    require(identical(report, expected), f"{inp}: full record mismatch (field, type or value)")
+
+
 def verify_prefix(cli, inp, report, rev, geom_rev):
     """Recompute this exact design even if there was no prior complete trial."""
-    result = subprocess.run([str(cli), "-"], input=inp.read_bytes(), capture_output=True,
-                            timeout=90, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
-    full, = decode(result.stdout)["records"]
+    require(report["records"][0]["status"] == "cancelled", "expected cancellation")
+    return verify_record(cli, inp, report, rev, geom_rev)
+
+
+def _match_prefix(report, full, rev, geom_rev):
     partial, = report["records"]
     frames = partial["snapshots"]
     n = len(frames)
     require(full["status"] == "completed" and 0 < n <= len(full["snapshots"])
-            and frames == full["snapshots"][:n], "not a complete CLI prefix")
+            and identical(frames, full["snapshots"][:n]), "not a complete CLI prefix")
     full.update(status="cancelled", revision=rev, snapshots=frames, last_valid_snapshot=frames[-1])
     full["geometry"]["revision"] = geom_rev
     # Cancellation can occur during primary stepping or later during half-step checks.
-    if n < 4001 or "end_us" not in partial["clock"]:
+    if n < full["simulation"]["steps"] + 1 or "end_us" not in partial["clock"]:
         full["clock"].pop("end_us")
     if n == 1:
         for key in ("initial_alpha_rad_s2", "reference_alpha_rad_s2", "absolute_error_rad_s2",
                     "tolerance_rad_s2"):
             full.pop(key)
     incomplete = dict(revision=rev, status="incomplete")
-    require(report == dict(diagnostic="experiment cancelled", records=[full], trajectory=incomplete,
-                           evaluation=incomplete), "invalid cancellation metadata")
+    expected = dict(diagnostic="experiment cancelled", records=[full], trajectory=incomplete, evaluation=incomplete)
+    require(identical(report, expected), "invalid cancellation metadata")
     return n
 
 
@@ -238,21 +287,27 @@ def check_report(folder, start, result, view):
     same(record, view, ("revision", "design", "simulation", "design_fingerprint",
                         "simulation_fingerprint", "geometry", "frame"), where)
     for name in ("evaluation", "trajectory"):
-        require(result[name] == report[name]["status"] and report[name]["revision"] == revision, f"{where}: {name}")
+        require(result[name] == report[name]["status"] and identical(report[name]["revision"], revision), f"{where}: {name}")
     diagnostic = report.get("diagnostic", report["trajectory"].get("diagnostic", ""))
     require(record["status"] == result["status"] and result["diagnostic"] == diagnostic,
             f"{where}: status")
     snapshots = record["snapshots"]
     step = record["simulation"]["step_us"]
     total = record["simulation"]["steps"] + 1
-    require(0 < len(snapshots) <= total and
-            all(item["time_us"] == i * step for i, item in enumerate(snapshots)), f"{where}: missing snapshot")
+    require(type(step) is int and type(record["simulation"]["steps"]) is int and
+            type(snapshots) is list and 0 < len(snapshots) <= total, f"{where}: missing snapshots")
+    for i, item in enumerate(snapshots):
+        check_snapshot(item, f"{where} snapshot {i}")
+        require(item["time_us"] == i * step, f"{where}: missing snapshot {i}")
+    for key in ("actual_step_us", "requested_step_us", "end_us"):
+        if key in record["clock"]:
+            require(type(record["clock"][key]) is int, f"{where}: non-integer clock {key}")
     if record["status"] == "completed":
         require(len(snapshots) == total and record["clock"]["end_us"] == snapshots[-1]["time_us"],
                 f"{where}: truncated report")
     else:
         require(record["status"] in {"cancelled", "computation_failed"} and
-                record["last_valid_snapshot"] == snapshots[-1] and report["diagnostic"]
+                identical(record["last_valid_snapshot"], snapshots[-1]) and report["diagnostic"]
                 and result["evaluation"] == result["trajectory"] == "incomplete", f"{where}: invalid prefix")
 
 
@@ -260,7 +315,7 @@ def read_events(folder):
     return [decode(line) for line in (folder / "events.jsonl").read_bytes().splitlines() if line.strip()]
 
 
-def audit_history(folder):
+def audit_history(folder, *, allow_edits=False):
     rows = read_events(folder)
     # Never collapse duplicate keys by indexing raw events directly.
     for kind, key in (("start", "run"), ("start", "run_id"), ("commit", "revision"),
@@ -268,12 +323,14 @@ def audit_history(folder):
         counts = Counter(e[key] for e in rows if e["event"] == kind)
         for value, count in counts.items():
             require(count == 1, f"{folder.name}: duplicate {kind} {key}={value}")
+    check_shutdown(rows, folder.name)
     ready, = [e for e in rows if e["event"] == "ready"]
     rev, work = ready["revision"], ready["work_id"]
     require(work == "work-" + ready["session"] and ready["design_state"] == "empty" and
             ready["sample_mode"] is False and rows[-1]["event"] == "close", f"{folder.name}: session boundary")
     initial = read(folder / f"design-r{rev}.json")
-    require(initial["work_id"] == work and initial["revision"] == rev and initial["state"] == "empty" and
+    require(rev == 1 and initial["sample_mode"] is False and initial["work_id"] == work
+            and identical(initial["revision"], rev) and initial["state"] == "empty" and
             initial["design"] == {} and initial["simulation"] == SIMULATION, f"{folder.name}: initial state")
     expected = {f"design-r{rev}.json"}
     current = initial
@@ -303,7 +360,7 @@ def audit_history(folder):
                 src, dest = (history, redo) if action == "undo" else (redo, history)
                 require(src, f"{folder.name}: invalid {action} R{rev}")
                 restored = src.pop()
-                require(doc == dict(restored, revision=rev), f"{folder.name}: {action} restoration R{rev}")
+                require(identical(doc, dict(restored, revision=rev)), f"{folder.name}: {action} restoration R{rev}")
                 dest.append(current)
             else:
                 history.append(current)
@@ -354,7 +411,7 @@ def audit_history(folder):
                 require(ev["applied"] is False, f"{folder.name}: stale application {rid}")
             check_report(folder, starts[rid], ev, views[starts[rid]["revision"]])
             results[rid] = ev
-    require(closing and starts and starts.keys() == results.keys() == released,
+    require(closing and (starts or allow_edits) and starts.keys() == results.keys() == released,
             f"{folder.name}: missing close/run/result/release")
     actual = {p.relative_to(folder).as_posix() for p in folder.rglob("*.json")
               if p.name.lower().startswith(("run-", "design-r", "input-", "view-"))}
