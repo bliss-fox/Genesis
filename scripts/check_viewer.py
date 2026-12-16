@@ -112,6 +112,8 @@ def check_authority(events, label):
     ready, = (r for r in events if r["event"] == "ready")
     session = ready["session"]
     revision = ready["revision"]
+    require(not any(r["event"] in {"commit", "start", "closing_begin"} for r in events[:events.index(ready)]),
+            f"{label}: unexpected business event before ready")
     parts = session.split("-")
     require(len(parts) == 2 and all(p.isascii() and p.isdecimal() for p in parts), f"{label}: invalid session")
     require(ready["work_id"] == "work-" + session, f"{label}: work_id")

@@ -118,3 +118,39 @@ def test_discovery_counts_orphan_reports_and_runtime_only(tmp_path):
     assert set(replay_m22_runs.discover([tmp_path])) == set(tmp_path.iterdir())
     with pytest.raises(ValueError, match="duplicate session"):
         replay_m22_runs.discover([tmp_path, tmp_path / "0"])
+
+
+def test_trial_cannot_start_before_ready():
+    from check_viewer import check_shutdown
+
+    rows = trial()
+    rows[0], rows[1] = rows[1], rows[0]
+    for index, row in enumerate(rows, 1):
+        row.update(event_number=index, wall_ms=index)
+    with pytest.raises(ValueError, match="before ready"):
+        check_shutdown(rows)
+
+
+def test_malformed_events_preserve_inventory(tmp_path):
+    from replay_m22_runs import inventory
+
+    (tmp_path / "events.jsonl").write_text('{"event":')
+    (tmp_path / "design-r1.json").write_text('{"work_id":"work-100-33"}')
+    for n in (1, 2):
+        (tmp_path / f"run-{n}.json").write_text("{}")
+    info = inventory(tmp_path)
+    assert info["unassigned"] == info["required"] == ["100-33-1", "100-33-2"]
+    assert "invalid events.jsonl" in info["error"]
+
+
+def test_reject_runtime_provider_from_another_version(tmp_path):
+    from replay_m22_runs import check_runtime
+
+    files = {"Genesis.exe": "a", "world.dll": "b"}
+    meta = dict(hwnd=1, pid=33, paths={name: "C:\\test\\" + name for name in files}, sha256=files)
+    (tmp_path / "runtime.json").write_text(json.dumps(meta))
+    version = dict(sha256=files, model_id="current")
+    ready = dict(session="100-33", hwnd=1, assist_mode="model", provider="current")
+    check_runtime(tmp_path, ready, version, "unused")
+    with pytest.raises(ValueError, match="model identity"):
+        check_runtime(tmp_path, dict(ready, provider="old"), version, "unused")

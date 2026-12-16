@@ -38,24 +38,35 @@ def discover(roots):
 def inventory(folder):
     """Use design-r1 only as a hint for IDs when missing events preclude authentication."""
     reports = sorted(p.name for p in folder.glob("run-*.json"))
-    events = read_events(folder) if (folder / "events.jsonl").exists() else []
-    ready = next((e for e in events if e["event"] == "ready"), None)
-    initial = folder / "design-r1.json"
-    session = ready["session"] if ready else (
-        read(initial)["work_id"].removeprefix("work-") if initial.exists() else str(folder))
-    starts = [e for e in events if e["event"] == "start"]
+    error = None
+    try:
+        events = read_events(folder) if (folder / "events.jsonl").exists() else []
+        ready = next((e for e in events if e["event"] == "ready"), None)
+        starts = [e for e in events if e["event"] == "start"]
+        require(all(type(e["run"]) is int and type(e["run_id"]) is str for e in starts), "invalid start ID")
+        session = ready["session"] if ready else None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        error = f"{folder}: invalid events.jsonl: {exc}"
+        starts, session = [], None
+    if not session:
+        try:
+            session = read(folder / "design-r1.json")["work_id"].removeprefix("work-")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            session = str(folder)
     named = {f"run-{e['run']}.json" for e in starts}
     unassigned = [f"{session}-{Path(n).stem[4:]}" for n in reports if n not in named]
     return dict(folder=str(folder), reports=reports, required=[e["run_id"] for e in starts] + unassigned,
-                unassigned=unassigned, missing=sorted(named - set(reports)), session=session)
+                unassigned=unassigned, missing=sorted(named - set(reports)), session=session, error=error)
 
 
 def check_runtime(folder, ready, version, version_hash):
     require((folder / "runtime.json").is_file(), f"{folder}: missing runtime.json")
     meta = read(folder / "runtime.json")
     require(type(meta["pid"]) is int and meta["pid"] > 0 and ready["session"].endswith(f"-{meta['pid']}")
-            and type(meta["hwnd"]) is int and meta["hwnd"] == ready["hwnd"] > 0,
+            and type(meta["hwnd"]) is type(ready["hwnd"]) is int and meta["hwnd"] == ready["hwnd"] > 0,
             f"{folder}: process or session identity")
+    if ready["assist_mode"] == "model":
+        require(ready["provider"] == version["model_id"], f"{folder}: model identity")
     paths = {k: PureWindowsPath(p) for k, p in meta["paths"].items()}
     for name in ("Genesis.exe", "world.dll"):
         path = paths[name]
@@ -182,17 +193,18 @@ def main():
     index = dict(complete=False, first_mismatch=None, sessions=[], legacy_sessions=[], runs=[])
     runs, samples = index["runs"], index["legacy_sessions"]
     try:
+        folders = discover(args.roots)
+        for folder in folders:
+            index["sessions"].append(inventory(folder))
         version_path = cli.with_name("version.json")
         version = read(version_path)
         for name in ("world_release.exe", "world.dll", "Genesis.exe"):
             require(digest(cli.with_name(name)) == version["sha256"][name], name)
         verify_kit(kit)
-        folders = discover(args.roots)
-        for folder in folders:
-            index["sessions"].append(inventory(folder))
         seen = set()
         for folder, inv in zip(folders, index["sessions"], strict=True):
             require((folder / "events.jsonl").is_file(), f"{folder}: missing events.jsonl for {inv['unassigned']}")
+            require(not inv["error"], inv["error"])
             require(not inv["missing"], f"{folder}: missing {inv['missing']}")
             require(not inv["unassigned"], f"{folder}: orphan reports {inv['unassigned']}")
             rows = read_events(folder)
