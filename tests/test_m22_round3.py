@@ -138,3 +138,45 @@ def test_d11_pivot_reject_repeated_continuous_position():
     m = metrics.cadence(samples, shown, [0, 0])
     with pytest.raises(ValueError, match="sample count"):
         metrics.check_performance([dict(m, mode="off", requests=0) for _ in range(3)])
+
+
+@desktop
+def test_d03_orbit_does_not_contribute_thickness(m22_blank_exe, tmp_path):
+    from test_m22_authority_window import extrude
+
+    with ex.LiveDriver(m22_blank_exe, tmp_path / "trace", "--assist", "off") as w:
+        extrude(w)
+        start, end = (720, 450), (710, 390)
+        w.move(start)
+        w.send(ex.WM_KEYDOWN, ord("D"))
+        begin = gesture.observe(w, "D-down")
+        w.send(ex.WM_RBUTTONDOWN, 2, start)
+        w.move(end, 2)
+        orbit = gesture.observe(w, "orbit")
+        assert orbit["capture"] == w.hwnd and orbit["frame"]["at"] != begin["frame"]["at"]
+        w.send(ex.WM_RBUTTONUP, 0, end)
+        released = gesture.observe(w, "right-release")
+        assert released["capture"] is None and released["frame"]["creation_thickness_mm"] == 8
+        w.move((740, 390))  # Only horizontal motion after the camera orbit.
+        flat = gesture.observe(w, "horizontal")
+        assert flat["frame"]["creation_thickness_mm"] == 8
+        w.move((740, 378))
+        active = gesture.observe(w, "resumed")
+        assert active["frame"]["creation_thickness_mm"] == 8 + 12 * (24 / begin["frame"]["dpi"])
+        w.key(ex.VK_ESCAPE)
+        w.send(ex.WM_KEYUP, ord("D"))
+        assert gesture.observe(w, "rollback")["frame"]["creation_thickness_mm"] == 8
+
+        # The other release order must preserve the pointer's pre-orbit delta.
+        w.send(ex.WM_LBUTTONDOWN, 1, start)
+        w.move((720, 438), 1)
+        previous = gesture.observe(w, "left")
+        w.send(ex.WM_RBUTTONDOWN, 3, (720, 438))
+        w.move(end, 3)
+        w.send(ex.WM_LBUTTONUP, 2, end)
+        right = gesture.observe(w, "left-release")
+        assert right["capture"] == w.hwnd
+        assert right["frame"]["creation_thickness_mm"] == previous["frame"]["creation_thickness_mm"]
+        w.send(ex.WM_RBUTTONUP, 0, end)
+        assert gesture.observe(w, "done")["capture"] is None
+        assert not any(r["event"] in ("commit", "start") for r in w.rows())

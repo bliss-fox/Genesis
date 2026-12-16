@@ -195,7 +195,8 @@ void Client::creation_begin_thickness_drag(HWND h, POINT anchor, bool by_key) {
     creation->drag_owner = h;
     ++creation->gesture;
     creation->drag_dpi = canvas.GetDPI();
-    creation->drag_anchor = anchor;
+    creation->drag_last_y = anchor.y;
+    creation->drag_delta_px = 0;
     creation->drag_start_thickness = creation->thickness_mm;
     creation->drag_start_thickness_raw = creation->thickness_raw;
     creation->drag_start_source = creation->thickness_source;
@@ -360,8 +361,9 @@ void Client::creation_pointer_move(POINT pos, Clock::time_point input) {
     if (creation->stage == CreationStage::extrude) {
         if (!creation->thickness_dragging || creation->numeric) return;
         ++creation->received_moves;
-        const double delta_px = double(creation->drag_anchor.y - pos.y);
-        const double next_t = thickness_from_pixels(creation->drag_start_thickness, delta_px,
+        creation->drag_delta_px += creation->drag_last_y - pos.y;
+        creation->drag_last_y = pos.y;
+        const double next_t = thickness_from_pixels(creation->drag_start_thickness, double(creation->drag_delta_px),
             creation->drag_dpi, world::geometry_limits().min_thickness_mm);
         if (next_t != creation->thickness_mm) {
             creation->thickness_mm = next_t;
@@ -584,7 +586,7 @@ bool Client::creation_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_p
 void Client::creation_pointer_up(HWND h, POINT pos) {
     if (!creation || !creation->thickness_dragging || creation->thickness_drag_by_key ||
         creation->drag_owner != h) return;
-    creation_pointer_move(pos, Clock::now());
+    if (!orbiting) creation_pointer_move(pos, Clock::now());
     creation_finish_thickness_drag(h, false);
 }
 

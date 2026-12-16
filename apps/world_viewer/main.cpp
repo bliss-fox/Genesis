@@ -498,6 +498,9 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         orbiting = GetCapture() == h;
         break;
     case WM_RBUTTONUP:
+        // Resume from the camera endpoint without applying the orbit to thickness.
+        if (orbiting && creation && creation->thickness_dragging)
+            creation->drag_last_y = pos.y;
         orbiting = false;
         release_unused_capture(h);
         break;
