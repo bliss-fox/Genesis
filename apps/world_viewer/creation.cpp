@@ -220,12 +220,11 @@ void Client::creation_finish_thickness_drag(HWND h, bool by_key) {
     record("thickness_drag_end", {{"draft_id", creation->id}, {"gesture", creation->gesture},
             {"thickness_mm", creation->thickness_mm}, {"thickness_raw", creation->thickness_raw},
             {"source", creation->thickness_source}});
-    if (!by_key && h && !orbiting && !grabbed && GetCapture() == h) ReleaseCapture();
+    release_unused_capture(h);
 }
 
 void Client::creation_revert_thickness_drag(HWND, const char* reason) {
     if (!creation || !creation->thickness_dragging) return;
-    const bool was_key = creation->thickness_drag_by_key;
     HWND h = creation->drag_owner;
     creation->drag_owner = nullptr;
     creation->thickness_dragging = false;
@@ -235,7 +234,7 @@ void Client::creation_revert_thickness_drag(HWND, const char* reason) {
     creation->thickness_source = creation->drag_start_source;
     creation->thickness_typed = creation->drag_start_typed;
     viewport.set_preview_thickness(creation->thickness_mm);
-    if (!was_key && h && !orbiting && !grabbed && GetCapture() == h) ReleaseCapture();
+    release_unused_capture(h);
     record("thickness_drag_revert", {{"draft_id", creation->id}, {"reason", reason},
                                      {"thickness_mm", creation->thickness_mm}});
 }
@@ -319,8 +318,9 @@ void Client::creation_pointer_move(POINT pos, Clock::time_point input) {
     if (!creation) {
         if (design && world::view_state(design) == world::DesignState::empty && !orbiting && !over_hud) {
             auto hit = viewport.plane_hit(x, y, xy_origin, xy_normal);
-            if (hit && trace) {
+            if (hit) {
                 const int seq = ++preview_serial;
+                if (!trace) return;
                 record("sketch_hover", {{"seq", seq}, {"input_ms", elapsed_ms(input)},
                                         {"x", pos.x}, {"y", pos.y}, {"point_mm", *hit}});
             }
@@ -532,7 +532,8 @@ bool Client::creation_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_p
                 {"source", "pointer"}, {"width", canvas.GetPhysicalWidth()},
                 {"height", canvas.GetPhysicalHeight()}, {"dpi", canvas.GetDPI()}};
         ev.update(pt.provenance);
-        record("sketch_point", std::move(ev), input);
+        ev["input_ms"] = elapsed_ms(input);
+        record("sketch_point", std::move(ev));
         return true;
     }
 
@@ -572,7 +573,8 @@ bool Client::creation_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_p
                 {"midplane_mm", face.midplane_mm},
                 {"width", canvas.GetPhysicalWidth()}, {"height", canvas.GetPhysicalHeight()}};
         viewport.camera_info(ev);
-        record("hinge_preview", std::move(ev), input);
+        ev["input_ms"] = elapsed_ms(input);
+        record("hinge_preview", std::move(ev));
         return true;
     }
 
@@ -873,9 +875,9 @@ void Client::creation_pop_point() {
 
 void Client::creation_back_to_sketch() {
     if (!creation || creation->stage != CreationStage::extrude) return;
+    creation_revert_thickness_drag(nullptr, "reopen");
     creation->stage = CreationStage::sketch;
     creation->numeric = false;
-    creation->thickness_dragging = false;
     creation->error.clear();
     edit_error.clear();
     viewport.clear_preview(graphicsDevice.get());

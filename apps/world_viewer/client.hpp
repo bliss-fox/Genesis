@@ -3,6 +3,7 @@
 #include "assist.hpp"
 #include "pivot_layout.hpp"
 #include "creation.hpp"
+#include "event_journal.hpp"
 #include <unordered_map>
 
 namespace genesis {
@@ -84,12 +85,18 @@ class Client final : public wi::Application {
     std::string edit_error;
     int edit_serial = 0, preview_serial = 0, delay_result_ms = 0;
     bool grabbed = false;
+    bool releasing_capture = false;
+    void release_unused_capture(HWND h);
     world::Frame initial{}, frame{};
     std::unique_ptr<Trial> active;
     std::vector<std::unique_ptr<Trial>> retired;
     fs::path out, verify;
     Clock::time_point epoch;
-    std::ofstream log;
+    EventJournal log;
+    Clock::time_point pump_begin, deadline;
+    DWORD queue_age_ms = 0;
+    size_t dispatched = 0;
+    uint64_t pump_cycles = 0;
     int hz = 60, slow_ms = 0, serial = 0, generation = 0;
     uint64_t event_number = 0;
     bool ready = false, orbiting = false, trace = false, quit = false;
