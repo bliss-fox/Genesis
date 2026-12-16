@@ -104,6 +104,32 @@ def match_report(raw, expected, displayed):
     return record["status"], raw["evaluation"]["status"], raw["trajectory"]["status"]
 
 
+def check_event_types(row, where):
+    """Validate every event before filtering applied jobs or sampling running frames."""
+    def vector(value, size):
+        # Both numeric and pointer input emit double coordinates on the event wire.
+        return (type(value) is list and len(value) == size
+                and all(type(x) is float and math.isfinite(x) for x in value))
+
+    kind = row["event"]
+    if kind == "sketch_point":
+        require(type(row.get("index")) is int, f"{where}: sketch_point.index must be integer")
+        require(vector(row.get("point_mm"), 3), f"{where}: sketch_point.point_mm must contain three finite doubles")
+    elif kind == "sketch_closed":
+        outline = row.get("outline_mm")
+        require(type(outline) is list and all(vector(xy, 2) for xy in outline),
+                f"{where}: sketch_closed.outline_mm must contain pairs of finite doubles")
+    elif kind in ("build_begin", "build_result"):
+        require(type(row.get("job_id")) is int, f"{where}: {kind}.job_id must be integer")
+        if kind == "build_result":
+            require(type(row.get("applied")) is bool, f"{where}: build_result.applied must be boolean")
+    elif kind == "commit":
+        require(type(row.get("base_revision")) is int, f"{where}: commit.base_revision must be integer")
+    elif kind == "present":
+        require(type(row.get("primary_finished")) is bool,
+                f"{where}: present.primary_finished must be boolean")
+
+
 def check_authority(events, label):
     """Replay generation changes. Normal Space release grants just one final settlement."""
     starts, revoked, results = {}, {}, set()
@@ -120,6 +146,7 @@ def check_authority(events, label):
     for i, row in enumerate(events, 1):
         kind = row["event"]
         where = f"{label} event {i}"
+        check_event_types(row, where)
         for key in ("event_number", "run", "revision", "generation", "result_run", "result_generation",
                     "result_revision", "result_geometry_revision", "geometry_revision", "time_us"):
             if key in row:

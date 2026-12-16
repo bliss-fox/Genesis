@@ -100,8 +100,8 @@ def synthetic_video(tmp_path):
     events = [
         dict(event="ready", session=rec["session"], hwnd=42, provider="test", wall_ms=1000, startup_ms=1000, assist_mode="off",
              design_state="empty", sample_mode=False, input_error="", delay_result_ms=0, slow_ms=0),
-        dict(event="present", wall_ms=1004, width=96, height=64, dpi=96, design_state="empty"),
-        dict(event="sketch_point", wall_ms=1400, generation=0),
+        dict(event="present", wall_ms=1004, width=96, height=64, dpi=96, design_state="empty", primary_finished=False),
+        dict(event="sketch_point", wall_ms=1400, generation=0, index=0, point_mm=[0.0, 0.0, 0.0]),
         dict(event="closing_begin", revision=1, generation=1, wall_ms=2090),
         dict(event="close", wall_ms=2110, revision=1)
     ]

@@ -115,7 +115,8 @@ def check_revision(folder, doc, ev, work):
     where = f"{folder.name} R{revision}"
     design, state = doc["design"], doc["state"]
     require(doc["sample_mode"] is False and doc["work_id"] == ev["work_id"] == work
-            and ev["design_state"] == state and doc["simulation"] == SIMULATION, f"{where}: identity")
+            and ev["design_state"] == state, f"{where}: identity")
+    require(identical(doc["simulation"], SIMULATION), f"{where}: simulation mismatch")
     same(doc, ev, IDENTITY, where)
     text = (folder / f"view-{revision}.json").read_text(encoding="utf-8")
     view = decode(text)
@@ -343,7 +344,8 @@ def audit_history(folder, *, allow_edits=False):
     initial = read(folder / f"design-r{rev}.json")
     require(rev == 1 and initial["sample_mode"] is False and initial["work_id"] == work
             and identical(initial["revision"], rev) and initial["state"] == "empty" and
-            initial["design"] == {} and initial["simulation"] == SIMULATION, f"{folder.name}: initial state")
+            initial["design"] == {}, f"{folder.name}: initial state")
+    require(identical(initial["simulation"], SIMULATION), f"{folder.name}: initial simulation mismatch")
     expected = {f"design-r{rev}.json"}
     current = initial
     history, redo = [], []

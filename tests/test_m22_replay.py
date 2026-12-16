@@ -184,3 +184,62 @@ def test_model_drag_coordinate_encoding():
         compare([1, 30, 0], [1.0, 30.0, 0.0], [1.0, 30.0, False])
     with pytest.raises(ValueError, match="revision"):
         audit.same({"revision": 1.0}, {"revision": 1}, ("revision",), "trial")
+
+
+def test_replay_checks_event_types_before_filtering_or_truth_tests(tmp_path):
+    from audit_m22 import SIMULATION, audit_history
+    from check_viewer import check_shutdown
+
+    rows = trial()
+    for row in rows[1:]:
+        row["revision"] += 1
+        row["generation"] += 1
+        if row["event"] == "result":
+            row.update(result_revision=2, result_generation=2)
+    rows[1:1] = [
+        dict(event="sketch_point", run=0, revision=1, generation=0, index=0, point_mm=[0.0, 0.0, 0.0]),
+        dict(event="sketch_closed", run=0, revision=1, generation=0,
+             outline_mm=[[0.0, 0.0], [120.0, 0.0], [0.0, 90.0]]),
+        dict(event="build_begin", run=0, revision=1, generation=0, job_id=1),
+        dict(event="commit", run=0, revision=2, generation=1, base_revision=1),
+        dict(event="build_result", run=0, revision=2, generation=1, job_id=1, applied=True),
+    ]
+    rows[7:7] = [dict(event="present", run=1, revision=2, generation=2, time_us=t,
+                      primary_finished=False) for t in (250, 499000, 750000)]
+    for i, row in enumerate(rows, 1):
+        row.update(event_number=i, wall_ms=i)
+    check_shutdown(rows)
+    accepted = []
+    for index, field, value in (
+        (1, "point_mm", [0.0, 0.0, False]), (1, "index", False),
+        (2, "outline_mm", [[False, 0.0], [120.0, 0.0], [0.0, 90.0]]),
+        (3, "job_id", True), (4, "base_revision", True),
+        (5, "applied", 1), (8, "primary_finished", 0),
+    ):
+        altered = rows.copy()
+        altered[index] = dict(rows[index], **{field: value})
+        try:
+            check_shutdown(altered)
+        except ValueError as exc:
+            assert field in str(exc)
+        else:
+            accepted.append(field)
+
+    ready = dict(rows[0], sample_mode=False, design_state="empty")
+    shutdown = [dict(event=kind, event_number=i, wall_ms=i, run=0, revision=1, generation=1)
+                for i, kind in enumerate(("closing_begin", "close"), 2)]
+    (tmp_path / "events.jsonl").write_text("\n".join(map(json.dumps, [ready, *shutdown])))
+    design = dict(revision=1, state="empty", work_id=ready["work_id"], sample_mode=False,
+                  design={}, simulation=SIMULATION)
+    initial = tmp_path / "design-r1.json"
+    initial.write_text(json.dumps(design))
+    assert audit_history(tmp_path, allow_edits=True) == []
+    design["simulation"] = dict(SIMULATION, gravity_m_s2=[False, -9.81, 0])
+    initial.write_text(json.dumps(design))
+    try:
+        audit_history(tmp_path, allow_edits=True)
+    except ValueError as exc:
+        assert "simulation" in str(exc)
+    else:
+        accepted.append("gravity_m_s2")
+    assert not accepted
