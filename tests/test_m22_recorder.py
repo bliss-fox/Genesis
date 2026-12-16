@@ -9,6 +9,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import record_m22_session as recorder
 
 
+def test_rehearsal_null_video_reports_original_audit_failure():
+    import exercise_m22_recorder as exercise
+
+    audit = dict(human_verified=False, audit_status="incomplete", video=None,
+                 issues=["invalid_recording:WGC helper did not exit normally"])
+    with pytest.raises(ValueError, match="WGC helper did not exit normally"):
+        exercise._validate_rehearsal(audit, 37)
+
+
 def test_raw_log_alone_is_no_recording(tmp_path):
     folder = tmp_path / "developer_fixture"
     (folder / "raw").mkdir(parents=True)

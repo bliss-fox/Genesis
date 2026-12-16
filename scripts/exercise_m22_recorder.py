@@ -94,14 +94,19 @@ def rehearsal(folder, client):
     else:
         raise ValueError("Developer material was accepted")
     audit = decode(out.read_bytes())
-    require(audit["human_verified"] is False and audit["audit_status"] == "incomplete"
-            and audit["video"]["decoded_frames"] == len(table["timestamps"])
-            and audit["video"]["wgc_epoch"] == "ready_qpc"
-            and audit["issues"] == ["invalid_recording:developer_material_only",
-                                    "no_completed_verified_trial (starts=0, completed_verified=0)"]
-            and audit["start_count"] == 0, "Unexpected rehearsal audit failure")
+    _validate_rehearsal(audit, len(table["timestamps"]))
     return dict(control=evidence, overlap_frames=checks, video=audit["video"],
                 strict_exit=1, no_input=True, test_driver_close="WM_CLOSE")
+
+
+def _validate_rehearsal(audit, expected_frames):
+    require(isinstance(audit.get("video"), dict), f"Rehearsal video rejected: {audit.get('issues')}")
+    require(audit["human_verified"] is False and audit["audit_status"] == "incomplete"
+            and audit["video"].get("decoded_frames") == expected_frames
+            and audit["video"].get("wgc_epoch") == "ready_qpc"
+            and audit["issues"] == ["invalid_recording:developer_material_only",
+                                    "no_completed_verified_trial (starts=0, completed_verified=0)"]
+            and audit["start_count"] == 0, f"Unexpected rehearsal audit failure: {audit.get('issues')}")
 
 
 def main():
