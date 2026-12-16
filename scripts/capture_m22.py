@@ -1,20 +1,28 @@
 """Win32 HWND-only WGC capture. No desktop pixel or input API is used."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import ctypes as ct
 from ctypes.wintypes import HWND, POINT, RECT
 from fractions import Fraction
 import hashlib
 from importlib import metadata, util
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 import threading
 import time
+from uuid import uuid4
 
 from PIL import Image
 from recheck_m22 import decode, digest, require
 
 USER = ct.WinDLL("user32", use_last_error=True)
 DWM = ct.WinDLL("dwmapi")
+KERNEL = ct.WinDLL("kernel32", use_last_error=True)
+KERNEL.OpenProcess.restype = ct.c_void_p
+OLE = ct.WinDLL("ole32")
 USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
 USER.WindowFromPoint.restype = HWND
 USER.GetForegroundWindow.restype = HWND
@@ -71,8 +79,49 @@ def _client_offset(hwnd, width, height, rect):
     return None  # A stale-size frame during a resize is not a client image.
 
 
-class WindowCapture:
-    """Bind once to the child window. Every grab waits for a fresh client frame."""
+def _birth(proc):
+    created, exited, kernel, user = (ct.c_uint64() for _ in range(4))
+    if not KERNEL.GetProcessTimes(ct.c_void_p(int(proc._handle)), ct.byref(created), ct.byref(exited),
+                                  ct.byref(kernel), ct.byref(user)):
+        raise ct.WinError(ct.get_last_error())
+    return created.value
+
+
+def _module_path(handle, module):
+    path = ct.create_unicode_buffer(32768)
+    if not KERNEL.K32GetModuleFileNameExW(handle, ct.c_void_p(module), path, len(path)):
+        raise ct.WinError(ct.get_last_error())
+    return path.value
+
+
+def _modules(proc):
+    """Resolve trusted image paths once. Recheck the live mappings on every callback."""
+    handle = ct.c_void_p(int(proc._handle))
+    modules, n = (ct.c_void_p * 1024)(), ct.c_ulong()
+    require(KERNEL.K32EnumProcessModules(handle, modules, ct.sizeof(modules), ct.byref(n))
+            and 0 < n.value <= ct.sizeof(modules), "WGC cannot enumerate target modules")
+    exe = Path(proc.args[0]).resolve()
+    expected = {exe, exe.with_name("world.dll")}
+    require(exe.name.lower() == "genesis.exe" and Path(_module_path(handle, None)).resolve() == exe,
+            "WGC target executable mismatch")
+    paths = {}
+    for module in modules[:n.value // ct.sizeof(ct.c_void_p)]:
+        raw = _module_path(handle, module)
+        if Path(raw).name.lower() in ("genesis.exe", "world.dll"):
+            require(Path(raw).resolve() in expected, "WGC target module mismatch")
+            paths[module] = raw
+    require(len(paths) == 2 and {Path(v).resolve() for v in paths.values()} == expected,
+            "WGC target DLL missing or duplicate")
+    return paths
+
+
+def _apartment():
+    kind, qualifier = ct.c_int(), ct.c_int()
+    hr = OLE.CoGetApartmentType(ct.byref(kind), ct.byref(qualifier))
+    return dict(hr=hr, apartment=kind.value, qualifier=qualifier.value)
+
+
+class _Target:
 
     def __init__(self, hwnd, proc, *, cursor=False):
         self.hwnd = hwnd
@@ -88,12 +137,22 @@ class WindowCapture:
         self.surface_time = None
         self.rect = None
         self._control = None
+        self._paths = {}
+        self._log = None
+
+    def _trace(self, event, **details):
+        if self._log is not None:
+            print(json.dumps(dict(event=event, at_ns=time.time_ns(), qpc_ns=time.perf_counter_ns(),
+                                  pid=os.getpid(), tid=threading.get_native_id(), **details)),
+                  file=self._log, flush=True)
 
     def _owner(self):
         pid = ct.c_ulong()
         tid = USER.GetWindowThreadProcessId(HWND(self.hwnd), ct.byref(pid))
-        if not tid or pid.value != self.proc.pid or self.proc.poll() is not None:
-            raise RuntimeError("HWND absent, owner changed or process exited")
+        if not tid:
+            raise _WindowClosed("HWND absent")
+        if pid.value != self.proc.pid or self.proc.poll() is not None:
+            raise RuntimeError("HWND owner changed or process exited")
         return tid
 
     def check_owner(self):
@@ -101,15 +160,33 @@ class WindowCapture:
             raise RuntimeError(self.stop_reason or "Capture ended")
         if self._owner() != self.thread_id:
             raise RuntimeError("HWND creator thread changed")
+        if self._paths:
+            handle = ct.c_void_p(int(self.proc._handle))
+            for module, path in self._paths.items():
+                if _module_path(handle, module) != path:
+                    raise RuntimeError("WGC live module changed")
 
     def _end(self, reason="window_closed"):
         if not self.closed.is_set():
             self.stop_reason = reason
+            self._trace("closed", reason=reason)
         self.closed.set()
         self._ready.set()
 
+    def bind_modules(self):
+        self._paths = _modules(self.proc)
+        self.check_owner()
+
+
+class _NativeCapture(_Target):
     def _frame(self, frame, length, fw, fh, ctl, timestamp):
+        if self._stopping or self.closed.is_set():
+            self._late += 1
+            return
         try:
+            self._callbacks += 1
+            if self._callbacks == 1:
+                self._trace("callback_begin", com=_apartment())
             self.check_owner()
             if not self._requested.is_set() or USER.IsIconic(HWND(self.hwnd)):
                 return
@@ -128,20 +205,39 @@ class WindowCapture:
             buf = frame.buffer_view()[start:start + h * stride]
             image = Image.frombytes("RGB", (w, h), buf, "raw", "BGRX", stride, 1)
             self.check_owner()
-            if rect != client_rect(self.hwnd):
+            if self._stopping or rect != client_rect(self.hwnd):
                 return
+            self._trace("frame", at_qpc_ns=now, surface_ticks=timestamp, rect=rect)
             self._image, self.frame_time, self.surface_time, self.rect = image, now, timestamp, rect
             self._requested.clear()
             self._ready.set()
         except Exception as exc:
-            self._end(str(exc))
+            if isinstance(exc, _WindowClosed) or (isinstance(exc, OSError) and not USER.IsWindow(HWND(self.hwnd))):
+                self._end()
+            else:
+                self._end(str(exc))
             ctl[0] = True
 
     def __enter__(self):
-        self.check_owner()
-        self._native = native_capture()(self._frame, self._end, self.cursor, None, None,
-                                        None, None, None, None, self.hwnd)
-        self._control = self._native.start_free_threaded()
+        self._stopping = False
+        self._callbacks = self._late = 0
+        self.bind_modules()
+        init = OLE.CoInitializeEx(None, 0)  # COINIT_MULTITHREADED
+        self._trace("com_initialize", init=init, com=_apartment(), hwnd=self.hwnd, owner=self.proc.pid,
+                    owner_thread=self.thread_id, loaded=self._paths, created=_birth(self.proc))
+        require(init in (0, 1), f"COM MTA initialization failed: {init}")
+        try:
+            self._native = native_capture()(self._frame, self._end, self.cursor, None, None,
+                                            None, None, None, None, self.hwnd)
+            self.check_owner()
+            self._trace("start_free_threaded")
+            self._control = self._native.start_free_threaded()
+            self._trace("started")
+        except BaseException:
+            self._native = None
+            OLE.CoUninitialize()
+            self._trace("start_failed", com=_apartment())
+            raise
         return self
 
     def grab(self, timeout=3.0):
@@ -159,11 +255,206 @@ class WindowCapture:
         return self._image
 
     def __exit__(self, *args):
-        if self._control.is_finished():
-            self._control.wait()
+        self._stopping = True
+        self._requested.clear()
+        self._trace("stop_requested")
+        try:
+            if self._control.is_finished():
+                self._control.wait()
+            else:
+                self._control.stop()
+            self._end("capture_stopped")
+            self._trace("stopped", callbacks=self._callbacks, late=self._late, reason=self.stop_reason)
+            if self.stop_reason not in ("capture_stopped", "window_closed"):
+                raise RuntimeError(self.stop_reason)
+        finally:
+            self._control = self._native = None
+            OLE.CoUninitialize()
+            self._trace("com_uninitialize", com=_apartment())
+
+
+class _Worker:
+    """A private, bounded request/reply pipe. Native crashes must fail the caller."""
+
+    def __init__(self, cmd, path):
+        self.cmd = cmd
+        self.path = path
+
+    def __enter__(self):
+        self.start = time.time_ns()
+        with self.path.with_suffix(".stderr").open("xb") as err:
+            self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                                         creationflags=subprocess.CREATE_NO_WINDOW)
+        self.pool = ThreadPoolExecutor(1)
+        return self
+
+    def send(self, command):
+        self.proc.stdin.write(json.dumps(command).encode() + b"\n")
+        self.proc.stdin.flush()
+
+    def _read(self, expected):
+        line = self.proc.stdout.readline(65536)
+        if not line.endswith(b"\n"):
+            raise RuntimeError("WGC helper exited without result")
+        row = decode(line)
+        if row["event"] == "window_closed":
+            raise _WindowClosed("window_closed")
+        if row["event"] != expected:
+            raise RuntimeError(f"Unexpected WGC reply: {row}")
+        if expected == "frame":
+            count = row["bytes"]
+            if type(count) is not int or count <= 0:
+                raise RuntimeError("Missing WGC pixels")
+            pixels = self.proc.stdout.read(count)
+            if len(pixels) != count:
+                raise RuntimeError("Truncated WGC frame")
+            x, y, w, h = row["rect"]
+            require(w * h * 3 == count, "WGC size mismatch")
+            row["image"] = Image.frombytes("RGB", (w, h), pixels)
+        return row
+
+    def receive(self, expected, timeout):
+        try:
+            return self.pool.submit(self._read, expected).result(timeout)
+        except TimeoutError as exc:
+            self.proc.kill()
+            raise TimeoutError(f"WGC helper timed out waiting for {expected}") from exc
+
+    def __exit__(self, exc_type, exc, tb):
+        p = self.proc
+        timed_out = isinstance(exc, TimeoutError)
+        try:
+            try:
+                p.stdin.close()
+            except BrokenPipeError:
+                pass
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                p.kill()
+                p.wait()
+        finally:
+            self.pool.shutdown()
+            p.stdout.close()
+            with self.path.with_suffix(".exit.json").open("x", encoding="utf-8") as out:
+                code = p.returncode
+                json.dump(dict(pid=p.pid, start_ns=self.start, end_ns=time.time_ns(), cwd=os.getcwd(),
+                               command=self.cmd, exit=code, signed_exit=ct.c_int32(code).value, timed_out=timed_out,
+                               exception=repr(exc) if exc else None), out)
+        if p.returncode or timed_out:
+            raise RuntimeError(f"WGC helper exit {p.returncode}, see {self.path}.stderr") from exc
+
+
+class _WindowClosed(RuntimeError):
+    pass
+
+
+class _ChildTarget:
+    def __init__(self, args):
+        self.pid, self.args = args["pid"], [args["exe"]]
+        # SYNCHRONIZE, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ
+        self._handle = KERNEL.OpenProcess(0x100000 | 0x0400 | 0x0010, False, self.pid)
+        if not self._handle:
+            raise ct.WinError(ct.get_last_error())
+
+    def poll(self):
+        return None if KERNEL.WaitForSingleObject(ct.c_void_p(self._handle), 0) == 258 else 1
+
+
+def _reply(event, **fields):
+    sys.stdout.buffer.write(json.dumps(dict(event=event, **fields)).encode() + b"\n")
+    sys.stdout.buffer.flush()
+
+
+def _serve():
+    request = decode(sys.stdin.buffer.readline())
+    target = _ChildTarget(request)
+    try:
+        with Path(request["log"]).open("x", encoding="utf-8") as log:
+            cap = _NativeCapture(request["hwnd"], target, cursor=request["cursor"])
+            require(_birth(target) == request["created"] and cap.thread_id == request["thread"],
+                    "WGC target was replaced")
+            cap._log = log
+            with cap:
+                _reply("ready", thread=cap.thread_id)
+                for line in sys.stdin.buffer:
+                    try:
+                        image = cap.grab(decode(line)["grab"])
+                    except RuntimeError:
+                        if cap.stop_reason == "window_closed" or not USER.IsWindow(HWND(cap.hwnd)):
+                            _reply("window_closed")
+                            break
+                        raise
+                    pixels = image.tobytes()
+                    _reply("frame", rect=cap.rect, frame_time=cap.frame_time,
+                           surface_time=cap.surface_time, bytes=len(pixels))
+                    sys.stdout.buffer.write(pixels)
+                    sys.stdout.buffer.flush()
+            _reply("stopped", reason=cap.stop_reason)
+    finally:
+        KERNEL.CloseHandle(ct.c_void_p(target._handle))
+
+
+class WindowCapture(_Target):
+    """One WGC process per session. The parent remains responsible for every assertion."""
+
+    def __enter__(self):
+        self.check_owner()
+        args = list(map(str, self.proc.args))
+        out = Path(args[args.index("--out")+1]).resolve()
+        path = out / ("wgc-" + uuid4().hex)
+        self.trace_path = path.with_suffix(".jsonl")
+        with ExitStack() as stack:
+            if os.environ.get("GENESIS_WGC_IN_PROCESS") == "1":
+                direct = _NativeCapture(self.hwnd, self.proc, cursor=self.cursor)
+                direct._log = stack.enter_context(self.trace_path.open("x", encoding="utf-8"))
+                self.direct = stack.enter_context(direct)
+            else:
+                self.direct = None
+                cmd = [sys.executable, "-B", "-X", "faulthandler", str(Path(__file__).resolve()), "--wgc-worker"]
+                self.worker = stack.enter_context(_Worker(cmd, path))
+                self.worker.send(dict(hwnd=self.hwnd, pid=self.proc.pid, thread=self.thread_id,
+                                      created=_birth(self.proc), exe=str(Path(args[0]).resolve()),
+                                      cursor=self.cursor, log=str(self.trace_path)))
+                row = self.worker.receive("ready", timeout=10)
+                require(row["thread"] == self.thread_id, "wrong capture thread")
+            self.check_owner()
+            self.stack = stack.pop_all()
+        return self
+
+    def grab(self, timeout=3.0):
+        self.check_owner()
+        if self.direct:
+            image = self.direct.grab(timeout)
+            cap = self.direct
+            self.rect, self.frame_time, self.surface_time = cap.rect, cap.frame_time, cap.surface_time
         else:
-            self._control.stop()
+            self.worker.send({"grab": timeout})
+            try:
+                row = self.worker.receive("frame", timeout=timeout + 1)
+            except _WindowClosed:
+                self._end()
+                raise
+            image = row["image"]
+            self.rect, self.frame_time, self.surface_time = tuple(row["rect"]), row["frame_time"], row["surface_time"]
+        self.check_owner()
+        return image
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is not None:
+            return self.stack.__exit__(exc_type, exc, tb)
+        with self.stack:
+            if self.direct is None:
+                self.worker.proc.stdin.close()
+                row = self.worker.receive("stopped", timeout=5)
+                require(row["reason"] in ("window_closed", "capture_stopped"), "WGC worker aborted")
         self._end("capture_stopped")
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--wgc-worker"]:
+    _serve()
+    sys.exit()
 
 
 def screenshot(hwnd, proc):

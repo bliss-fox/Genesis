@@ -12,11 +12,11 @@ from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
-import platform
 import re
 import runpy
 import shutil
 import subprocess
+import sys
 import time
 from types import SimpleNamespace
 
@@ -114,9 +114,11 @@ def _screen(hwnd):
         hz = gdi.GetDeviceCaps(dc, 116)
     finally:
         USER.ReleaseDC(HWND(hwnd), dc)
+    version = sys.getwindowsversion()
     return dict(desktop_px=[USER.GetSystemMetrics(i) for i in (0, 1)],
                 virtual_desktop=[USER.GetSystemMetrics(i) for i in (76, 77, 78, 79)],
-                dpi=USER.GetDpiForWindow(HWND(hwnd)), refresh_hz=hz, os=platform.platform())
+                dpi=USER.GetDpiForWindow(HWND(hwnd)), refresh_hz=hz,
+                os=f"Windows {version.major}.{version.minor}.{version.build}")
 
 
 def _wait_ready(proc, events):
@@ -134,6 +136,8 @@ def _wait_ready(proc, events):
 def _binding(rec):
     fields = [SOURCE, rec["session"], rec["pid"], rec["hwnd"], rec["thread_id"],
               rec["identity"]["version_sha256"], rec["purpose"], rec["started_ns"]]
+    if rec["schema"] == 3:
+        fields.extend([rec["schema"], rec["ready_qpc_ns"]])
     return "Genesis WGC " + hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
@@ -200,6 +204,10 @@ def _capture_loop(proc, folder, fps, rec):
                 for packet in stream.encode():
                     output.mux(packet)
     require(frames, "No WGC frames")
+    rec["wgc_trace_sha256"] = digest(cap.trace_path)
+    rec["wgc_isolated"] = cap.direct is None
+    if rec["wgc_isolated"]:
+        rec["wgc_exit_sha256"] = digest(cap.trace_path.with_suffix(".exit.json"))
     for row, (pts, pixels) in zip(frames, _decode_video(mp4, rec, size), strict=True):
         require(row["t_ms"] == pts, "Encoder changed a frame timestamp")
         row["decoded_sha256"] = pixels
@@ -243,6 +251,9 @@ def record_session(folder, client_dir, assist="off", fps=15, *, purpose="partici
                 rec["capture"] = _capture_loop(proc, folder, fps, rec)
             except Exception as exc:
                 rec["capture_error"] = str(exc)
+                write_json(folder / "capture/abort.json", dict(
+                    reason=str(exc), qpc_ns=time.perf_counter_ns(), pid=proc.pid,
+                    hwnd=rec.get("hwnd"), traces=[p.name for p in (folder / "raw").glob("wgc-*")]))
                 print(f"Capture incomplete: {exc}. Close the client to finish.", flush=True)
             rec["exit_code"] = proc.wait()
             rec["exit_reason"] = "normal" if not proc.returncode else "process_error"
@@ -273,6 +284,39 @@ def _decode_video(mp4, rec, size):
             require(not frame.is_corrupt and frame.pts is not None and frame.format.name == "yuv420p"
                     and (frame.width, frame.height) == tuple(size), f"invalid decoded frame {i}")
             yield frame.pts * frame.time_base / BASE, hashlib.sha256(frame.to_ndarray()).hexdigest()
+
+
+def _verify_trace(folder, rec, rows):
+    path, = (folder / "raw").glob("wgc-*.jsonl")
+    require(digest(path) == rec["wgc_trace_sha256"], "changed WGC lifecycle log")
+    trace = [decode(line) for line in path.read_bytes().splitlines()]
+    first, last = trace[0], trace[-1]
+    require(first["event"] == "com_initialize" and first["init"] in (0, 1)
+            and first["hwnd"] == rec["hwnd"] and first["owner"] == rec["pid"]
+            and first["owner_thread"] == rec["thread_id"]
+            and {Path(p) for p in first["loaded"].values()}
+                == {Path(rec["loaded"][name]) for name in ("Genesis.exe", "world.dll")},
+            "wrong WGC capture identity")
+    require(last["event"] == "com_uninitialize" and last["tid"] == first["tid"]
+            and all(e["pid"] == first["pid"] for e in trace)
+            and trace[-2]["event"] == "stopped" and trace[-2]["reason"] in ("capture_stopped", "window_closed"),
+            "incomplete WGC lifecycle")
+    if rec["wgc_isolated"] is True:
+        exit_path = path.with_suffix(".exit.json")
+        status = decode(exit_path.read_bytes())
+        require(digest(exit_path) == rec["wgc_exit_sha256"] and status["pid"] == first["pid"]
+                and type(status["exit"]) is int and status["exit"] == 0
+                and status["timed_out"] is False and status["exception"] is None,
+                "WGC helper did not exit normally")
+    else:
+        require(rec["wgc_isolated"] is False and rec["purpose"] == "developer_rehearsal",
+                "unisolated capture for developer comparison only")
+    callbacks = [e for e in trace if e["event"] == "frame"]
+    require(len(callbacks) == len(rows), "unaccounted WGC callbacks")
+    for i, (frame, row) in enumerate(zip(callbacks, rows, strict=True)):
+        require(frame["surface_ticks"] == row["wgc_ticks"] and frame["rect"] == row["rect"]
+                and round((frame["at_qpc_ns"] - rec["ready_qpc_ns"]) / 1e6) == row["t_ms"],
+                f"WGC callback {i} mismatch")
 
 
 def _verify_video(folder, rec, events):
@@ -333,6 +377,8 @@ def _verify_video(folder, rec, events):
                 f"uncovered event {event['event']} at {t:.1f} ms on WGC/PTS clocks")
     if any(e["event"] == "start" for e in events):
         require(len({r["decoded_sha256"] for r in rows}) > 1, "static video with active trial")
+    if rec["schema"] == 3:
+        _verify_trace(folder, rec, rows)
     return dict(decoded_frames=len(rows), first_ms=times[0], last_ms=times[-1],
                 max_gap_ms=max(b - a for a, b in zip(times, times[1:])),
                 wgc_max_gap_ms=float(max(b-a for a, b in zip(surface, surface[1:]))),

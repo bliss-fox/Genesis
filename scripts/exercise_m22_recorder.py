@@ -21,6 +21,7 @@ from recheck_m22 import decode, require
 def _obstruction(proc, folder):
     hwnd = recorder._wait_ready(proc, folder / recorder.EVENTS)["hwnd"]
     owner = WindowCapture(hwnd, proc)
+    owner.bind_modules()
     white = None
     try:
         time.sleep(1.3)
@@ -93,7 +94,11 @@ def rehearsal(folder, client):
     else:
         raise ValueError("Developer material was accepted")
     audit = decode(out.read_bytes())
-    require(audit["video"] and "invalid_recording:developer_material_only" in audit["issues"]
+    require(audit["human_verified"] is False and audit["audit_status"] == "incomplete"
+            and audit["video"]["decoded_frames"] == len(table["timestamps"])
+            and audit["video"]["wgc_epoch"] == "ready_qpc"
+            and audit["issues"] == ["invalid_recording:developer_material_only",
+                                    "no_completed_verified_trial (starts=0, completed_verified=0)"]
             and audit["start_count"] == 0, "Unexpected rehearsal audit failure")
     return dict(control=evidence, overlap_frames=checks, video=audit["video"],
                 strict_exit=1, no_input=True, test_driver_close="WM_CLOSE")
