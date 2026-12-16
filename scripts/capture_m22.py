@@ -273,18 +273,44 @@ class _NativeCapture(_Target):
             self._trace("com_uninitialize", com=_apartment())
 
 
+def _worker_runtime():
+    """Bind the worker to exactly the interpreter and media files selected by the caller."""
+    dist = metadata.distribution("windows-capture")
+    require(dist.version == "2.0.1", "WGC requires windows-capture==2.0.1")
+    native = Path(dist.locate_file("windows_capture/windows_capture.pyd")).resolve()
+    image = Path(Image.__file__).resolve()
+    return dict(base=str(Path(sys._base_executable).resolve()), python=sys.version,
+                prefix=str(Path(sys.prefix).resolve()), script=digest(Path(__file__)),
+                pillow=metadata.version("Pillow"), image=str(image), image_sha256=digest(image),
+                wgc=dist.version, native=str(native), native_sha256=digest(native))
+
+
+def _verify_worker(pid, runtime, reported):
+    require(type(reported["pid"]) is int and reported["pid"] == pid, "WGC helper PID mismatch")
+    require(reported["runtime"] == runtime, "WGC helper runtime mismatch")
+
+
 class _Worker:
     """A private, bounded request/reply pipe. Native crashes must fail the caller."""
 
     def __init__(self, cmd, path):
-        self.cmd = cmd
+        # Windows venv python.exe may only wait on a second Python process.
+        # Own the actual interpreter handle, including on startup/timeout failure.
+        require(cmd[0] == sys.executable, "unexpected WGC interpreter")
+        self.cmd = [sys._base_executable, "-P", *cmd[1:]]
         self.path = path
 
     def __enter__(self):
         self.start = time.time_ns()
+        env = os.environ.copy()
+        env["__PYVENV_LAUNCHER__"] = sys.executable
+        env["PYTHONNOUSERSITE"] = "1"
+        paths = [Path(__file__).resolve().parent, *(Path(p).absolute() for p in sys.path if p)]
+        env["PYTHONPATH"] = os.pathsep.join(map(str, dict.fromkeys(paths)))
         with self.path.with_suffix(".stderr").open("xb") as err:
             self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
-                                         creationflags=subprocess.CREATE_NO_WINDOW)
+                                         creationflags=subprocess.CREATE_NO_WINDOW, env=env)
+        self.identity = None
         self.pool = ThreadPoolExecutor(1)
         return self
 
@@ -340,6 +366,7 @@ class _Worker:
             with self.path.with_suffix(".exit.json").open("x", encoding="utf-8") as out:
                 code = p.returncode
                 json.dump(dict(pid=p.pid, start_ns=self.start, end_ns=time.time_ns(), cwd=os.getcwd(),
+                               identity=self.identity, launcher=sys.executable,
                                command=self.cmd, exit=code, signed_exit=ct.c_int32(code).value, timed_out=timed_out,
                                exception=repr(exc) if exc else None), out)
         if p.returncode or timed_out:
@@ -375,9 +402,11 @@ def _serve():
             cap = _NativeCapture(request["hwnd"], target, cursor=request["cursor"])
             require(_birth(target) == request["created"] and cap.thread_id == request["thread"],
                     "WGC target was replaced")
+            identity = dict(pid=os.getpid(), runtime=_worker_runtime())
+            _verify_worker(request["worker_pid"], request["runtime"], identity)
             cap._log = log
             with cap:
-                _reply("ready", thread=cap.thread_id)
+                _reply("ready", thread=cap.thread_id, **identity)
                 for line in sys.stdin.buffer:
                     try:
                         image = cap.grab(decode(line)["grab"])
@@ -414,10 +443,14 @@ class WindowCapture(_Target):
                 self.direct = None
                 cmd = [sys.executable, "-B", "-X", "faulthandler", str(Path(__file__).resolve()), "--wgc-worker"]
                 self.worker = stack.enter_context(_Worker(cmd, path))
+                runtime = _worker_runtime()
                 self.worker.send(dict(hwnd=self.hwnd, pid=self.proc.pid, thread=self.thread_id,
+                                      worker_pid=self.worker.proc.pid, runtime=runtime,
                                       created=_birth(self.proc), exe=str(Path(args[0]).resolve()),
                                       cursor=self.cursor, log=str(self.trace_path)))
                 row = self.worker.receive("ready", timeout=10)
+                self.worker.identity = row
+                _verify_worker(self.worker.proc.pid, runtime, row)
                 require(row["thread"] == self.thread_id, "wrong capture thread")
             self.check_owner()
             self.stack = stack.pop_all()

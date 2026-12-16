@@ -9,6 +9,68 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 
+def test_worker_pid_and_packages_belong_to_same_interpreter(tmp_path):
+    """A Windows venv launcher can be a second process between Popen and Python."""
+    from PIL import Image
+    import capture_m22 as cap
+
+    probe = """import json, os, sys
+from PIL import Image
+print(json.dumps(dict(event="identity", pid=os.getpid(), prefix=sys.prefix,
+                      image=Image.__file__, version=sys.version)), flush=True)
+"""
+    with cap._Worker([sys.executable, "-B", "-c", probe], tmp_path / "identity") as worker:
+        reported = worker.receive("identity", 5)
+    status = json.loads((tmp_path / "identity.exit.json").read_bytes())
+    assert reported["pid"] == worker.proc.pid == status["pid"]
+    assert reported["version"] == sys.version
+    assert Path(reported["prefix"]).resolve() == Path(sys.prefix).resolve()
+    assert Path(reported["image"]).resolve() == Path(Image.__file__).resolve()
+
+
+def test_worker_declines_wrong_pid_or_runtime():
+    import capture_m22 as cap
+
+    identity = dict(prefix="expected", version="3.12", wgc="2.0.1")
+    cap._verify_worker(7123, identity, dict(pid=7123, runtime=identity))
+    with pytest.raises(ValueError, match="PID"):
+        cap._verify_worker(7123, identity, dict(pid=8001, runtime=identity))
+    with pytest.raises(ValueError, match="runtime"):
+        cap._verify_worker(7123, identity, dict(pid=7123, runtime={**identity, "wgc": "other"}))
+
+
+def test_worker_version_check_precedes_native_loading(monkeypatch):
+    from types import SimpleNamespace
+    import capture_m22 as cap
+
+    monkeypatch.setattr(cap.metadata, "distribution", lambda name: SimpleNamespace(version="2.0.0"))
+    with pytest.raises(ValueError, match="windows-capture==2.0.1"):
+        cap._worker_runtime()
+
+
+def test_timeout_terminates_the_interpreter_that_answered(tmp_path):
+    import capture_m22 as cap
+
+    probe = """import json, os, time
+print(json.dumps(dict(event="started", pid=os.getpid())), flush=True)
+time.sleep(15)
+"""
+    handle = None
+    try:
+        with pytest.raises(RuntimeError, match="WGC helper exit"):
+            with cap._Worker([sys.executable, "-B", "-c", probe], tmp_path / "hung") as worker:
+                row = worker.receive("started", 5)
+                handle = cap.KERNEL.OpenProcess(0x100000, False, row["pid"])  # SYNCHRONIZE
+                assert handle
+                worker.receive("never", .1)
+        assert cap.KERNEL.WaitForSingleObject(cap.ct.c_void_p(handle), 0) == 0
+        assert worker.proc.pid == row["pid"]
+        assert json.loads((tmp_path / "hung.exit.json").read_bytes())["timed_out"] is True
+    finally:
+        if handle:
+            cap.KERNEL.CloseHandle(cap.ct.c_void_p(handle))
+
+
 @pytest.mark.parametrize("failure", ["crash", "lost", "truncated", "timeout"])
 def test_capture_transport_failure_propagates(tmp_path, failure):
     """Only the transport is exercised. No native library, pixels or participant."""
