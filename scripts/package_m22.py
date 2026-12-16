@@ -262,6 +262,12 @@ def main():
             "tools": tool_hashes}
     required = {client.name, "version.json", "RECHECK.ps1", "manifest.json"}
     if args.pack_evidence:
+        # A partial engineering archive may be packaged, but the generated
+        # RECHECK always demands the full suite. Never seal a malformed suite.
+        suite = out / "evidence/m22-suite"
+        if suite.exists():
+            from audit_m22 import audit_suite
+            audit_suite(suite, args.kit, version)
         evidence = pack_evidence(out, files)
         lock["evidence"] = sha256(evidence)
         manifest.update(evidence_zip=evidence.name, evidence_zip_sha256=lock["evidence"])
