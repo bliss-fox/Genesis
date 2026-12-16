@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 import pytest
@@ -13,6 +14,7 @@ import pytest
 from test_world_release import run
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 APP = ROOT / "build/world_viewer/Genesis.exe"
 pytestmark = pytest.mark.skipif(os.getenv("GENESIS_WINDOW") != "1", reason="opt in to a visible DX12 window")
 
@@ -39,9 +41,28 @@ def live_window(folder, *args, exit_code=0):
     try:
         ready = wait_for(lambda r: r["event"] == "ready")
         window = ctypes.c_void_p(ready["hwnd"])
-        yield window, ctypes.windll.user32.PostMessageW, wait_for, ready
+        from m22_target import begin, check_input, owner
+        from record_m22_session import _loaded
+        from exercise_m22 import sha256_file, write_json
+
+        target = owner(proc, ready["hwnd"], APP)
+        paths = _loaded(proc, APP.parent, {"Genesis.exe", "world.dll"})
+        write_json(folder / "runtime.json", dict(pid=proc.pid, hwnd=ready["hwnd"], thread=target[0],
+                   paths=paths, sha256={k: sha256_file(Path(v)) for k, v in paths.items()}))
+
+        write_json(folder / "focus.json", begin(proc, ready["hwnd"], APP, target))
+
+        def post(handle, message, key, flags):
+            assert handle.value == ready["hwnd"]
+            state = check_input(proc, handle.value, APP, target)
+            with (folder / "guard.jsonl").open("a") as stream:
+                print(json.dumps(dict(**state, msg=message, key=key, flags=flags)), file=stream)
+            return ctypes.windll.user32.PostMessageW(handle, message, key, flags)
+
+        yield window, post, wait_for, ready
     finally:
-        if window:
+        if window and proc.poll() is None:
+            owner(proc, window.value, APP)
             ctypes.windll.user32.PostMessageW(window, 0x10, 0, 0)
         if proc.poll() is None and not window:
             proc.terminate()

@@ -199,11 +199,28 @@ def record_trial(folder, plan, events):
 def cadence(samples, shown, hold):
     """The first movement is a deliberate hold; measure the following continuous segment separately."""
     first = {}
+    previews = {s["seq"]: s for s in samples}
+    if len(previews) != len(samples):
+        raise ValueError("duplicate pivot preview")
     for frame in shown:
+        s = previews.get(frame["seq"])
+        if s is None:
+            continue
+        if "draft_mm" in s and (frame.get("draft_mm") != s["draft_mm"] or
+                                frame.get("mouse_px") != [s["x"], s["y"]]):
+            continue
         first.setdefault(frame["seq"], frame["wall_ms"])
     matched = [(s, first[s["seq"]]) for s in samples if s["seq"] in first]
+    if not matched or matched[-1][0] is not samples[-1]:
+        raise ValueError("last pivot target not presented")
+    moving = [(s, t) for s, t in matched if [s["x"], s["y"]] != list(hold)]
+    if len(moving) < 2:
+        raise ValueError("insufficient pivot movement")
+    values = {tuple(s.get("draft_mm", (s["x"], s["y"]))) for s, _ in moving}
     delays = [t-s["input_ms"] for s, t in matched]
-    continuous = [t for s, t in matched if [s["x"], s["y"]] != list(hold)]
+    continuous = [t for _, t in moving]
+    if min(delays) < 0 or min(np.diff(continuous)) <= 0:
+        raise ValueError("invalid pivot clocks")
     gaps = np.diff(continuous)
     all_gaps = np.diff([e["wall_ms"] for e in shown if matched[0][1] <= e["wall_ms"] <= matched[-1][1]])
     window = [e for e in shown if continuous[0] <= e["wall_ms"] <= continuous[-1]]
@@ -211,6 +228,8 @@ def cadence(samples, shown, hold):
     with_ghost = [e["layout_ms"] for e in shown if e.get("suggestion_px") is not None]
     return dict(
         presented=len(matched), coalesced_not_presented=len(samples)-len(matched),
+        continuous_unique=len(values), final_presented=True,
+        continuous_p95_ms=np.percentile([t - s["input_ms"] for s, t in moving], 95),
         present_hz=1000/np.mean(all_gaps), max_frame_ms=max(all_gaps),
         continuous_present_hz=1000*(len(window)-1)/sum(gaps), continuous_presented=len(continuous),
         draft_hz=1000/np.mean(gaps), max_draft_gap_ms=max(gaps),
@@ -235,6 +254,9 @@ def performance_rows(mode, paths, events):
         replies = [e for e in related if e["event"] == "assist_reply"]
         statuses = Counter(e["status"] for e in replies)
         suggestions = [e["latency_ms"] for e in related if e["event"] == "assist_visible"]
+        if (not previews or [previews[-1]["x"], previews[-1]["y"]] != list(path[-1])
+                or any(len(p["draft_mm"]) != 3 for p in previews)):
+            raise ValueError("missing final pivot input or coordinates")
         metrics.append({
             "mode": mode, "draft_id": draft, "sent": len(path), "accepted": len(previews),
             "received": shown[-1]["received_moves"], "unaccepted": len(path)-len(previews),
@@ -254,7 +276,8 @@ def check_performance(metrics):
         raise ValueError("less than three drags")
     for m in metrics:
         mode = m["mode"]
-        if m["presented"] < 100 or m["continuous_presented"] < 100 or m["p95_ms"] > 50:
+        if (m["presented"] < 100 or m["continuous_presented"] < 100 or m["continuous_unique"] < 100
+                or not m["final_presented"] or max(m["p95_ms"], m["continuous_p95_ms"]) > 50):
             raise ValueError("B5 sample count or latency target missed")
         if mode == "off":
             if m["requests"]:

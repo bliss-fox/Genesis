@@ -21,6 +21,7 @@ import time
 
 import numpy as np
 from capture_m22 import screenshot
+import m22_target
 from scipy.integrate import solve_ivp
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -174,7 +175,8 @@ def independent_prism_analysis(req, view_json, run_json, cli_exe: Path, expected
     for obj in (cli_rec, cli_report["evaluation"], cli_report["trajectory"]):
         obj["revision"] = expected_rev
     cli_rec["geometry"]["revision"] = expected_geom_rev
-    require(cli_report == run_json, "Live-window run JSON diverged from same-build CLI")
+    from audit_m22 import identical
+    require(identical(cli_report, run_json), "Live-window run JSON diverged from same-build CLI")
 
     # 2. Check geometry & mesh (signed volume + end faces +/- t/2)
     rec = run_json["records"][0]
@@ -278,7 +280,8 @@ class LiveDriver:
         try:
             self.ready = self.wait("ready", timeout=60)
             paths = _loaded(self.proc, self.exe.parent, {"Genesis.exe", "world.dll"})
-            thread = USER.GetWindowThreadProcessId(ct.c_void_p(self.ready["hwnd"]), None)
+            self.target = m22_target.owner(self.proc, self.ready["hwnd"], self.exe)
+            thread = self.target[0]
             write_json(self.folder / "runtime.json",
                        dict(source="targeted Win32", hwnd=self.ready["hwnd"], pid=self.proc.pid,
                             screen=_screen(self.ready["hwnd"]), thread=thread,
@@ -293,6 +296,12 @@ class LiveDriver:
         self.check_owner()
         USER.SetWindowPos(ct.c_void_p(self.hwnd), ct.c_void_p(-1), 40, 40, 0, 0, 0x11)
         time.sleep(0.2)
+        try:
+            initial = m22_target.begin(self.proc, self.hwnd, self.exe, self.target)
+            write_json(self.folder / "focus.json", initial)
+        except BaseException:
+            self.__exit__(*sys.exc_info())
+            raise
         return self
 
     def __exit__(self, exc_type, exc, tb):
@@ -303,6 +312,8 @@ class LiveDriver:
         if self.proc:
             code = self.proc.wait(timeout=20)
             write_json(self.folder / "posted-inputs.json", self.inputs)
+            write_json(self.folder / "process-exit.json", dict(pid=self.proc.pid, args=list(map(str, self.proc.args)),
+                       exit=code, expected=self.expected_exit, tick_ns=time.perf_counter_ns()))
             if exc_type is None:
                 require(code == self.expected_exit, f"exit {code} != {self.expected_exit}")
 
@@ -339,9 +350,15 @@ class LiveDriver:
         if lparam is None:
             lparam = 1 if point is None else ((point[0] & 0xFFFF) | ((point[1] & 0xFFFF) << 16))
         h = self.check_owner()
+        if msg == WM_CLOSE:
+            m22_target.owner(self.proc, self.hwnd, self.exe)
+            guard = None
+        else:
+            guard = m22_target.check_input(self.proc, self.hwnd, self.exe, self.target, point)
         tick = time.perf_counter_ns()
         require(USER.PostMessageW(h, msg, wparam, lparam), f"PostMessage {msg}")
-        self.inputs.append(dict(tick_ns=tick, hwnd=self.hwnd, pid=self.proc.pid, msg=msg, wparam=wparam, lparam=lparam))
+        self.inputs.append(dict(tick_ns=tick, hwnd=self.hwnd, pid=self.proc.pid, msg=msg,
+                                wparam=wparam, lparam=lparam, guard=guard))
 
     def key(self, vk):
         self.send(WM_KEYDOWN, vk, lparam=1)
@@ -458,7 +475,7 @@ def measure_stream_latency(rows, preview_event, min_sent=160, min_distinct=120, 
                 if preview_event == "extrude_preview":
                     if r.get("creation_thickness_mm") != ref.get("thickness_mm"):
                         continue
-                elif "mouse_px" in r and "x" in ref and "y" in ref:
+                if "mouse_px" in r and "x" in ref and "y" in ref:
                     if r["mouse_px"] != [ref["x"], ref["y"]]:
                         continue
                 first_present[seq] = r["wall_ms"]
@@ -471,7 +488,7 @@ def measure_stream_latency(rows, preview_event, min_sent=160, min_distinct=120, 
     if preview_event == "extrude_preview":
         unique_values = len({previews[s]["thickness_mm"] for s in first_present})
     else:
-        unique_values = len({(previews[s]["x"], previews[s]["y"]) for s in first_present})
+        unique_values = len({tuple(previews[s]["point_mm"]) for s in first_present})
     last_present = bool(ordered_seqs) and (ordered_seqs[-1] in first_present)
     if expected_targets:
         last = previews[ordered_seqs[-1]] if ordered_seqs else {}
@@ -666,133 +683,15 @@ def run_suite(out_root: Path, viewer_dir: Path, cli_exe: Path, record_movie: boo
         )
     s1 = json.loads((hep_dir / "run-1.json").read_bytes())["records"][0]["snapshots"]
     s3 = json.loads((hep_dir / "run-3.json").read_bytes())["records"][0]["snapshots"]
-    require(s1 == s3 and len(s1) == 4001, "heptagon undo re-run snapshots did not match exactly")
+    from audit_m22 import identical
+    require(identical(s1, s3) and len(s1) == 4001, "heptagon undo re-run snapshots did not match exactly")
     write_json(hep_dir / "independent/results.json", hep_results)
     summary["checks"]["d09_heptagon_regression"] = {
         k: {"alpha": v["alpha0_measured_rad_s2"], "err": v["alpha0_abs_err_rad_s2"], "cli_match": v["cli_exact_match"]}
         for k, v in hep_results.items()
     }
 
-    # --- 2. D11 Fluidity & Build Timing Benchmark ---
-    print("[M2.2] Running D11 blank hover, sketch preview, 165-distinct thickness drag & 20-build timing benchmark...", flush=True)
-    perf_dir = out_root / "d11_performance"
-    perf_summary = {"blank_hover_rounds": [], "sketch_rounds": [], "extrude_rounds": [], "builds": {}}
-
-    # 2a. Blank-stage hover (before first point) + Sketch pointer preview (after first point): 3 rounds x 165 updates
-    for rnd in range(1, 4):
-        rdir = perf_dir / f"sketch-round-{rnd}"
-        with LiveDriver(blank_exe, rdir) as w:
-            w.resize_client(1440, 900)
-            # Blank-stage hover BEFORE vertex 0 (165 strictly distinct pointer positions)
-            hover_targets = [(550 + 2 * i, 420 + i // 4) for i in range(165)]
-            t_hover = time.perf_counter()
-            for i, pt in enumerate(hover_targets):
-                target_t = t_hover + (i + 1) * (1.0 / 60.0)
-                while time.perf_counter() < target_t:
-                    rem = target_t - time.perf_counter()
-                    if rem > 0.002:
-                        time.sleep(rem - 0.001)
-                w.move(pt)
-            w.present(mouse_px=list(hover_targets[-1]))
-            w.click((540, 480))
-            w.wait("sketch_point", index=0)
-            w.present()
-            sketch_targets = [
-                (round(720 + 180 * math.cos(2.0 * math.pi * i / 165.0)),
-                 round(450 + 120 * math.sin(2.0 * math.pi * i / 165.0)))
-                for i in range(1, 166)
-            ]
-            write_json(rdir / "targets.json", {"sketch_hover": hover_targets, "sketch_preview": sketch_targets})
-            t0 = time.perf_counter()
-            for i, pt in enumerate(sketch_targets, 1):
-                target_t = t0 + i * (1.0 / 60.0)
-                while time.perf_counter() < target_t:
-                    rem = target_t - time.perf_counter()
-                    if rem > 0.002:
-                        time.sleep(rem - 0.001)
-                w.move(pt)
-            time.sleep(0.1)
-        mh = measure_stream_latency(w.rows(), "sketch_hover", expected_targets=hover_targets)
-        ms = measure_stream_latency(w.rows(), "sketch_preview", expected_targets=sketch_targets)
-        perf_summary["blank_hover_rounds"].append({"round": rnd, **mh})
-        perf_summary["sketch_rounds"].append({"round": rnd, **ms})
-
-    # 2b. Thickness D-drag preview: 3 rounds x 165 STRICTLY DISTINCT unidirectional thicknesses paced at 60 Hz
-    for rnd in range(1, 4):
-        rdir = perf_dir / f"extrude-round-{rnd}"
-        with LiveDriver(blank_exe, rdir) as w:
-            w.resize_client(1440, 900)
-            for x_s, y_s in TRI_PTS:
-                w.add_point_numeric(x_s, y_s)
-            w.key(VK_RETURN)
-            w.present(creation_stage="extrude")
-            w.move((720, 450))
-            w.present(mouse_px=[720, 450])
-            targets = [(720, 450 - i) for i in range(1, 166)]
-            write_json(rdir / "targets.json", {"extrude_preview": targets})
-            w.send(WM_KEYDOWN, ord("D"), lparam=1)
-            t0 = time.perf_counter()
-            for i in range(1, 166):
-                target_t = t0 + i * (1.0 / 60.0)
-                while time.perf_counter() < target_t:
-                    rem = target_t - time.perf_counter()
-                    if rem > 0.002:
-                        time.sleep(rem - 0.001)
-                w.move(targets[i-1])
-            w.send(WM_KEYUP, ord("D"), lparam=1)
-            time.sleep(0.1)
-        m = measure_stream_latency(w.rows(), "extrude_preview", expected_targets=targets)
-        perf_summary["extrude_rounds"].append({"round": rnd, **m})
-
-    # 2c. Cold build + 20 warm alternating triangle/wing builds + D08 20-round replacement object & resource check!
-    bdir = perf_dir / "build-20-rounds"
-    with LiveDriver(blank_exe, bdir) as w:
-        w.resize_client(1440, 900)
-        startup_ms = w.ready.get("startup_ms", 0.0)
-        cold_sample = None
-        warm_samples = []
-        obj_counts = []
-        resource_samples = [{"stage": "before_build_1", **sample_process_resources(w.proc.pid)}]
-        for idx in range(21):
-            if idx > 0:
-                w.key(ord("N"))
-                w.present(creation_stage="sketch")
-            is_tri = (idx % 2 == 1) if idx > 0 else True
-            pts = TRI_PTS if is_tri else WING_PTS
-            t_s = "8" if is_tri else "7.625"
-            rho_s = "2500" if is_tri else "2780"
-            frame, pickable = w.create_polygon(pts, t_s, rho_s, expect_rev=idx + 2)
-            point = tuple(round(x) for x in project_world_mm(frame, (30, 20, 0)))
-            w.click(point)
-            hit = w.wait("pick", revision=idx + 2, since_ms=frame["wall_ms"])
-            require(hit["id"] == frame["part_id"] and (hit["x"], hit["y"]) == point, f"missed entity {hit}")
-            obj_counts.append((frame["formal_part_count"], frame["scene_object_count"]))
-            if idx in (0, 10, 20):
-                resource_samples.append({"stage": f"after_build_{idx + 1}", **sample_process_resources(w.proc.pid)})
-            if idx == 0:
-                cold_sample = pickable
-            else:
-                warm_samples.append(pickable)
-        require(all(fc == 1 for fc, _ in obj_counts), f"leaked formal parts: {obj_counts}")
-        require(len({sc for _, sc in obj_counts}) == 1, f"scene object count drifted across 21 swaps: {obj_counts}")
-        warm_pickable = sorted(s["confirm_to_pickable_ms"] for s in warm_samples)
-        p95_19th = warm_pickable[18]  # 19th sorted sample out of 20 (exact D11 spec!)
-        require(p95_19th <= 500.0, f"20-build warm P95 (19th sample) {p95_19th:.2f} ms > 500 ms")
-        perf_summary["builds"] = {
-            "startup_ms": startup_ms,
-            "cold_build": cold_sample,
-            "warm_count": len(warm_samples),
-            "warm_p50_ms": float(np.median(warm_pickable)),
-            "warm_p95_19th_ms": float(p95_19th),
-            "warm_max_ms": float(warm_pickable[-1]),
-            "warm_occt_build_p95_ms": float(np.percentile([s["occt_build_ms"] for s in warm_samples], 95)),
-            "warm_occt_mesh_p95_ms": float(np.percentile([s["occt_mesh_ms"] for s in warm_samples], 95)),
-            "warm_gpu_upload_p95_ms": float(np.percentile([s["gpu_upload_ms"] for s in warm_samples], 95)),
-            "scene_object_counts": obj_counts,
-            "process_resources": resource_samples,
-        }
-    write_json(perf_dir / "summary.json", perf_summary)
-    summary["checks"]["d11_performance"] = perf_summary
+    summary["checks"]["d11_performance"] = performance(out_root, blank_exe, 1440)
 
     # --- 3. Continuous Video Recording of Full From-Blank Creation -> Swing -> Reverse -> Undo -> Redo ---
     if record_movie:
@@ -849,13 +748,145 @@ def run_suite(out_root: Path, viewer_dir: Path, cli_exe: Path, record_movie: boo
     print(f"[M2.2] Suite completed cleanly. Summary: {out_root / 'summary.json'}", flush=True)
 
 
+def performance(out_root, blank_exe, width):
+    # --- 2. D11 Fluidity & Build Timing Benchmark ---
+    print("[M2.2] Running D11 blank hover, sketch preview, 165-distinct thickness drag & 20-build timing benchmark...", flush=True)
+    perf_dir = out_root / "d11_performance"
+    perf_summary = {"blank_hover_rounds": [], "sketch_rounds": [], "extrude_rounds": [], "builds": {}}
+
+    # 2a. Blank-stage hover (before first point) + Sketch pointer preview (after first point): 3 rounds x 165 updates
+    for rnd in range(1, 4):
+        rdir = perf_dir / f"sketch-round-{rnd}"
+        with LiveDriver(blank_exe, rdir) as w:
+            w.resize_client(width, 900)
+            # Blank-stage hover BEFORE vertex 0 (165 strictly distinct pointer positions)
+            hover_targets = [(550 + 2 * i, 420 + i // 4) for i in range(165)]
+            t_hover = time.perf_counter()
+            for i, pt in enumerate(hover_targets):
+                target_t = t_hover + (i + 1) * (1.0 / 60.0)
+                while time.perf_counter() < target_t:
+                    rem = target_t - time.perf_counter()
+                    if rem > 0.002:
+                        time.sleep(rem - 0.001)
+                w.move(pt)
+            w.present(mouse_px=list(hover_targets[-1]))
+            w.click((540, 480))
+            w.wait("sketch_point", index=0)
+            w.present()
+            sketch_targets = [
+                (round(720 + 180 * math.cos(2.0 * math.pi * i / 165.0)),
+                 round(450 + 120 * math.sin(2.0 * math.pi * i / 165.0)))
+                for i in range(1, 166)
+            ]
+            write_json(rdir / "targets.json", {"sketch_hover": hover_targets, "sketch_preview": sketch_targets})
+            t0 = time.perf_counter()
+            for i, pt in enumerate(sketch_targets, 1):
+                target_t = t0 + i * (1.0 / 60.0)
+                while time.perf_counter() < target_t:
+                    rem = target_t - time.perf_counter()
+                    if rem > 0.002:
+                        time.sleep(rem - 0.001)
+                w.move(pt)
+            w.present(mouse_px=list(sketch_targets[-1]))
+        mh = measure_stream_latency(w.rows(), "sketch_hover", expected_targets=hover_targets)
+        ms = measure_stream_latency(w.rows(), "sketch_preview", expected_targets=sketch_targets)
+        perf_summary["blank_hover_rounds"].append({"round": rnd, **mh})
+        perf_summary["sketch_rounds"].append({"round": rnd, **ms})
+
+    # 2b. Thickness D-drag preview: 3 rounds x 165 STRICTLY DISTINCT unidirectional thicknesses paced at 60 Hz
+    for rnd in range(1, 4):
+        rdir = perf_dir / f"extrude-round-{rnd}"
+        with LiveDriver(blank_exe, rdir) as w:
+            w.resize_client(width, 900)
+            for x_s, y_s in TRI_PTS:
+                w.add_point_numeric(x_s, y_s)
+            w.key(VK_RETURN)
+            w.present(creation_stage="extrude")
+            w.move((720, 450))
+            w.present(mouse_px=[720, 450])
+            targets = [(720, 450 - i) for i in range(1, 166)]
+            write_json(rdir / "targets.json", {"extrude_preview": targets})
+            w.send(WM_KEYDOWN, ord("D"), lparam=1)
+            t0 = time.perf_counter()
+            for i in range(1, 166):
+                target_t = t0 + i * (1.0 / 60.0)
+                while time.perf_counter() < target_t:
+                    rem = target_t - time.perf_counter()
+                    if rem > 0.002:
+                        time.sleep(rem - 0.001)
+                w.move(targets[i-1])
+            w.send(WM_KEYUP, ord("D"), lparam=1)
+            final = w.wait("extrude_preview", x=targets[-1][0], y=targets[-1][1])
+            w.present(creation_seq=final["seq"], creation_thickness_mm=final["thickness_mm"])
+        m = measure_stream_latency(w.rows(), "extrude_preview", expected_targets=targets)
+        perf_summary["extrude_rounds"].append({"round": rnd, **m})
+
+    # 2c. Cold build + 20 warm alternating triangle/wing builds + D08 20-round replacement object & resource check!
+    bdir = perf_dir / "build-20-rounds"
+    with LiveDriver(blank_exe, bdir) as w:
+        w.resize_client(width, 900)
+        startup_ms = w.ready.get("startup_ms", 0.0)
+        cold_sample = None
+        warm_samples = []
+        obj_counts = []
+        resource_samples = [{"stage": "before_build_1", **sample_process_resources(w.proc.pid)}]
+        for idx in range(21):
+            if idx > 0:
+                w.key(ord("N"))
+                w.present(creation_stage="sketch")
+            is_tri = (idx % 2 == 1) if idx > 0 else True
+            pts = TRI_PTS if is_tri else WING_PTS
+            t_s = "8" if is_tri else "7.625"
+            rho_s = "2500" if is_tri else "2780"
+            frame, pickable = w.create_polygon(pts, t_s, rho_s, expect_rev=idx + 2)
+            point = tuple(round(x) for x in project_world_mm(frame, (30, 20, 0)))
+            w.click(point)
+            hit = w.wait("pick", revision=idx + 2, since_ms=frame["wall_ms"])
+            require(hit["id"] == frame["part_id"] and (hit["x"], hit["y"]) == point, f"missed entity {hit}")
+            obj_counts.append((frame["formal_part_count"], frame["scene_object_count"]))
+            if idx in (0, 10, 20):
+                resource_samples.append({"stage": f"after_build_{idx + 1}", **sample_process_resources(w.proc.pid)})
+            if idx == 0:
+                cold_sample = pickable
+            else:
+                warm_samples.append(pickable)
+        require(all(fc == 1 for fc, _ in obj_counts), f"leaked formal parts: {obj_counts}")
+        require(len({sc for _, sc in obj_counts}) == 1, f"scene object count drifted across 21 swaps: {obj_counts}")
+        warm_pickable = sorted(s["confirm_to_pickable_ms"] for s in warm_samples)
+        p95_19th = warm_pickable[18]  # 19th sorted sample out of 20 (exact D11 spec!)
+        require(p95_19th <= 500.0, f"20-build warm P95 (19th sample) {p95_19th:.2f} ms > 500 ms")
+        perf_summary["builds"] = {
+            "startup_ms": startup_ms,
+            "cold_build": cold_sample,
+            "warm_count": len(warm_samples),
+            "warm_p50_ms": float(np.median(warm_pickable)),
+            "warm_p95_19th_ms": float(p95_19th),
+            "warm_max_ms": float(warm_pickable[-1]),
+            "warm_occt_build_p95_ms": float(np.percentile([s["occt_build_ms"] for s in warm_samples], 95)),
+            "warm_occt_mesh_p95_ms": float(np.percentile([s["occt_mesh_ms"] for s in warm_samples], 95)),
+            "warm_gpu_upload_p95_ms": float(np.percentile([s["gpu_upload_ms"] for s in warm_samples], 95)),
+            "scene_object_counts": obj_counts,
+            "process_resources": resource_samples,
+        }
+    write_json(perf_dir / "summary.json", perf_summary)
+    return perf_summary
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("out", type=Path, help="Fresh output directory for M2.2 evidence")
     ap.add_argument("--viewer-dir", type=Path, default=ROOT / "build/world_viewer")
     ap.add_argument("--cli", type=Path, default=ROOT / "build/world/world_release.exe")
     ap.add_argument("--movie", action="store_true", help="Also capture continuous H.264 video (requires av + windows-capture)")
+    ap.add_argument("--performance-only", type=int, choices=(960, 1440),
+                    help="Additional same-load 900px-high test, independent of the complete suite")
     args = ap.parse_args()
+    if args.performance_only:
+        root = args.out.resolve()
+        root.mkdir(parents=True)
+        performance(root, stage_blank_client(args.viewer_dir.resolve(), root / "_blank_client"),
+                    args.performance_only)
+        return
     run_suite(args.out.resolve(), args.viewer_dir.resolve(), args.cli.resolve(), args.movie)
 
 

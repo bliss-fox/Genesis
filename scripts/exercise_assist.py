@@ -578,8 +578,11 @@ def main():
     parser.add_argument("--exe", type=Path, default=win.ROOT / "build/world/world_release.exe")
     groups = ("demo", "intent", "isolation", "comparison", "performance")
     parser.add_argument("--only", choices=groups)
+    parser.add_argument("--performance-width", type=int, choices=(960, 1440))
     parser.add_argument("--no-movie", action="store_true", help="repeat demo without the recorder")
     args = parser.parse_args()
+    if args.performance_width and args.only != "performance":
+        parser.error("--performance-width requires --only performance")
     if args.only is None:
         # WGC 2.0.1 can fault in start_free_threaded on the next HWND after
         # the recording worker exits. End its process before the next group.
@@ -602,6 +605,14 @@ def main():
             save(w.folder / "machine.json", {**info, **hashes, "options": options})
             s = keys.Session(w, "scan", exe)
             if name.startswith("performance-"):
+                if args.performance_width:
+                    r = wt.RECT(0, 0, args.performance_width, 900)
+                    style = USER.GetWindowLongW(w.hwnd, -16)
+                    exstyle = USER.GetWindowLongW(w.hwnd, -20)
+                    require(USER.AdjustWindowRectExForDpi(ct.byref(r), style, False, exstyle,
+                                                          USER.GetDpiForWindow(w.hwnd)), "client size")
+                    require(USER.SetWindowPos(w.hwnd, None, 0, 0, r.right-r.left, r.bottom-r.top, 0x16), "resize")
+                    w.wait("present", width=args.performance_width, height=900)
                 width = USER.GetSystemMetrics(0)
                 if width >= 2400:
                     require(USER.SetWindowPos(w.hwnd, None, width - 1560, 40, 0, 0, 0x15), "position")
