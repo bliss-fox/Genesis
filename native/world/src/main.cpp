@@ -1,16 +1,18 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 
+#include "document.hpp"
 #include "experiment.hpp"
 #include <nlohmann/json.hpp>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <iterator>
 #include <string>
 
-int main(int argc, char** argv) {
+int wmain(int argc, wchar_t** argv) {
     using nlohmann::json;
     json result;
     try {
@@ -32,13 +34,16 @@ int main(int argc, char** argv) {
             throw std::runtime_error("world runtime unavailable (OCCT / Chrono solver), Win32 error "
                                      + std::to_string(error));
         }
-        std::ifstream file;
-        if (std::string_view(argv[1]) != "-") {
-            file.open(argv[1], std::ios::binary);
-            if (!file) throw std::runtime_error("cannot open experiment file");
+        std::string raw;
+        if (std::wstring_view(argv[1]) == L"-") {
+            // Text mode treats SUB (0x1A) as EOF and folds CRLF before validation.
+            const int fd = _fileno(stdin);
+            if (fd < 0 || _setmode(fd, _O_BINARY) == -1)
+                throw std::runtime_error("cannot read stdin in binary mode");
+            raw = world::read_document(stdin);
+        } else {
+            raw = world::read_document(argv[1]);
         }
-        std::istream& in = file.is_open() ? static_cast<std::istream&>(file) : std::cin;
-        const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         result = world::run_experiment(world::parse_strict_json(raw));
     } catch (const std::exception& error) {
         result = {{"records", json::array()}, {"evaluation", {{"status", "incomplete"}}},

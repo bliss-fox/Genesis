@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "document.hpp"
 #include "runtime.hpp"
 #include <windowsx.h>
 #include <shellapi.h>
@@ -108,18 +109,14 @@ void Client::load(fs::path file) {
     sample_mode = true;
     json input;
     try {
-        std::ifstream in(file, std::ios::binary);
-        if (!in) throw std::runtime_error("cannot open experiment JSON");
-        const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        input = world::parse_strict_json(raw);
+        if (file.empty()) throw std::invalid_argument("--verify-view requires an explicit input document");
+        input = world::parse_strict_json(world::read_document(file));
         design = world::prepare_view(input);
         const auto& data = world::view_data(design);
         world::validate_view(input, data);
         if (!verify.empty()) {
             // A supplied artifact is an assertion, never a source of geometry or motion.
-            std::ifstream stream(verify, std::ios::binary);
-            const std::string expected_raw((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
-            auto expected = world::parse_strict_json(expected_raw);
+            auto expected = world::parse_strict_json(world::read_document(verify));
             world::validate_view(input, expected);
             if (data != expected) throw std::invalid_argument("view differs from the compiled solid");
         }
@@ -585,7 +582,7 @@ int Client::run(HINSTANCE instance) {
     log.exceptions(std::ios::failbit | std::ios::badbit);
     epoch = Clock::now();
     verify_runtime();
-    if (explicit_input) load(*explicit_input);
+    if (explicit_input || !verify.empty()) load(explicit_input.value_or(fs::path{}));
     else load_empty();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     WNDCLASSW wc{};

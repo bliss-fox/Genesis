@@ -96,7 +96,7 @@ void validate_utf8_text(std::string_view value, const char* key) {
         throw std::invalid_argument(std::string(key) + " must not be blank");
 }
 
-void validate_strict_json_numbers(std::string_view raw) {
+void validate_json_lexemes(std::string_view raw) {
     struct Frame {
         bool is_object = false;
         std::string key;
@@ -120,8 +120,24 @@ void validate_strict_json_numbers(std::string_view raw) {
         return p;
     };
 
+    const auto bytes = reinterpret_cast<const uint8_t*>(raw.data());
+    const auto n = raw.size();
     std::size_t i = 0;
-    const std::size_t n = raw.size();
+    auto consume = [&]() {
+        // Validate bytes even inside keys, escapes and after a complete root.
+        // nlohmann's lexer would otherwise treat a raw NUL there as EOF.
+        const auto start = i;
+        UChar32 cp;
+        U8_NEXT(bytes, i, n, cp);
+        if (cp < 0x20) {
+            std::string hex;
+            for (auto b : raw.substr(start, 4))
+                hex += std::format(" {:02X}", static_cast<unsigned char>(b));
+            throw std::invalid_argument(std::format("{} at byte offset {} in {} (hex{})",
+                cp < 0 ? "invalid UTF-8" : "raw control byte", start, current_path(), hex));
+        }
+        return cp;
+    };
     while (i < n) {
         const char ch = raw[i];
         if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
@@ -130,23 +146,17 @@ void validate_strict_json_numbers(std::string_view raw) {
         }
         if (ch == '"') {
             const bool capture_key = !stack.empty() && stack.back().is_object && stack.back().expect_key;
-            std::string key_buf;
-            ++i;
+            const auto key_start = ++i;
             while (i < n) {
-                const char c = raw[i++];
-                if (c == '\\') {
-                    if (i < n) {
-                        if (capture_key) key_buf.push_back(raw[i]);
-                        ++i;
+                const auto c = consume();
+                if (c == '\\' && i < n) consume();
+                if (c == '"') {
+                    if (capture_key) {
+                        stack.back().key = raw.substr(key_start, i - key_start - 1);
+                        stack.back().expect_key = false;
                     }
-                    continue;
+                    break;
                 }
-                if (c == '"') break;
-                if (capture_key) key_buf.push_back(c);
-            }
-            if (capture_key) {
-                stack.back().key = std::move(key_buf);
-                stack.back().expect_key = false;
             }
             continue;
         }
@@ -221,7 +231,7 @@ void validate_strict_json_numbers(std::string_view raw) {
             }
             continue;
         }
-        ++i;
+        consume();
     }
 }
 
@@ -568,8 +578,19 @@ json default_simulation_config() {
 }
 
 json parse_strict_json(std::string_view raw) {
-    validate_strict_json_numbers(raw);
-    return json::parse(raw);
+    validate_json_lexemes(raw);
+    try {
+        return json::parse(raw);
+    } catch (const json::parse_error& error) {
+        // A syntax error can include only the first byte of a valid multibyte
+        // token. Escape the parser's fragment, never the submitted document.
+        std::string message;
+        for (unsigned char c : std::string_view(error.what())) {
+            if (c >= 0x80) message += std::format("\\x{:02X}", c);
+            else message.push_back(static_cast<char>(c));
+        }
+        throw std::invalid_argument(message);
+    }
 }
 
 json run_experiment(const json& input) {
