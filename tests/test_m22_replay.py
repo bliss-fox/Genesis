@@ -154,3 +154,33 @@ def test_reject_runtime_provider_from_another_version(tmp_path):
     check_runtime(tmp_path, ready, version, "unused")
     with pytest.raises(ValueError, match="model identity"):
         check_runtime(tmp_path, dict(ready, provider="old"), version, "unused")
+
+
+def test_model_drag_coordinate_encoding():
+    import audit_m22 as audit
+
+    def compare(document, event, committed=None):
+        binding = dict(pivot_mm=document, hinge_id="pin")
+        edit = dict(pivot_mm=event, hinge_id="pin")
+        commit = dict(pivot_mm=event if committed is None else committed)
+        audit.check_drag_binding(edit, binding, commit)
+
+    for design in ([220, 169, 0], [20, 30, 0], [13.625, 17.1875, 0]):
+        compare(design, list(map(float, design)))
+    for pivot, event in (
+        ([True, 30, 0], [1.0, 30.0, 0.0]),
+        ([1, 30, False], [1.0, 30.0, 0.0]),
+        ([1, 30, 0], [1.0, 30.0, False]),
+        ([1, 30, 0], [1.0, 30.0, 0]),
+        ([1, 30, 0], [1.0, 30.0, 1e-16]),
+        ([1, 30], [1.0, 30.0]),
+        ((1, 30, 0), [1.0, 30.0, 0.0]),
+        ([2**53+1, 30, 0], [float(2**53+1), 30.0, 0.0]),
+        ([float("inf"), 30, 0], [float("inf"), 30.0, 0.0]),
+    ):
+        with pytest.raises(ValueError, match="pivot_mm"):
+            compare(pivot, event)
+    with pytest.raises(ValueError, match="pivot_mm"):
+        compare([1, 30, 0], [1.0, 30.0, 0.0], [1.0, 30.0, False])
+    with pytest.raises(ValueError, match="revision"):
+        audit.same({"revision": 1.0}, {"revision": 1}, ("revision",), "trial")

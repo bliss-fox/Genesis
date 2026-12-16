@@ -23,6 +23,18 @@ def same(left, right, fields, where):
         require(identical(left[name], right[name]), f"{where}: {name} mismatch")
 
 
+def check_drag_binding(edit, binding, commit):
+    # The saved hinge preserves integer JSON coordinates. Win32 edit/commit
+    # events serialize Vec3 as three doubles. Convert only after exact equality.
+    source, actual = binding["pivot_mm"], edit["pivot_mm"]
+    require(type(source) is list and type(actual) is list and len(source) == len(actual) == 3
+            and all(type(x) in (int, float) and type(y) is float and math.isfinite(y) and x == y
+                    for x, y in zip(source, actual)), "drag start: pivot_mm mismatch")
+    expected = dict(binding, pivot_mm=list(map(float, source)))
+    same(edit, expected, expected.keys(), "drag start")
+    same(edit, commit, ("pivot_mm",), "drag start commit")
+
+
 def read(path):
     return decode(path.read_bytes())
 

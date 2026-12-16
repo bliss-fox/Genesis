@@ -149,7 +149,8 @@ def _ticket(folder, lines, rows, revision, action, weights, model_id):
     previews = [e for e in before if e["event"] == "preview" and e["draft_id"] == draft]
     positions = [edit["pivot_mm"]] + [e["draft_mm"] for e in previews]
     length = sum(math.dist(a, b) for a, b in zip(positions, positions[1:]))
-    history.same(edit, binding, binding.keys(), "drag start")
+    commit_at_start, = [e for e in before if e["event"] == "commit" and e["revision"] == revision]
+    history.check_drag_binding(edit, binding, commit_at_start)
     history.same(ticket, edit, ("generation", "revision", "work_id", "part_id", "hinge_id",
                                  "geometry_key", "design_fingerprint", "experiment_fingerprint"), "ticket")
     require(edit["mode"] == "drag" and ticket["interaction_generation"] == edit["generation"]
