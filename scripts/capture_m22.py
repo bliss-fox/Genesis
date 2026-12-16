@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import ctypes as ct
 from ctypes.wintypes import HWND, POINT, RECT
 from fractions import Fraction
+import hashlib
 from importlib import metadata, util
 import json
 import threading
@@ -18,6 +19,7 @@ USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
 USER.WindowFromPoint.restype = HWND
 USER.GetForegroundWindow.restype = HWND
 SOURCE = "Windows.Graphics.Capture/HWND"
+MAX_GAP_MS = 500
 
 
 def native_capture():
@@ -169,6 +171,26 @@ def screenshot(hwnd, proc):
         return capture.grab()
 
 
+def surface_times(ticks, pts_ms, *, origin_ns):
+    """Windows Graphics Capture SystemRelativeTime is QPC in 100 ns units."""
+    require(len(ticks) == len(pts_ms) >= 2 and type(origin_ns) is int
+            and all(type(x) is int for x in (*ticks, *pts_ms)), "invalid WGC clock types")
+    surface = [Fraction(t * 100 - origin_ns, 1_000_000) for t in ticks]
+    for i, (t, pts) in enumerate(zip(surface, pts_ms, strict=True)):
+        delta = t - pts
+        require(abs(delta) <= MAX_GAP_MS and abs(delta - (surface[0] - pts_ms[0])) <= MAX_GAP_MS,
+                f"capture_discontinuity: WGC/PTS drift at frame {i}, {float(delta):.4f} ms")
+        if i:
+            gap = t - surface[i-1]
+            require(0 < gap <= MAX_GAP_MS and 0 < pts - pts_ms[i-1] <= MAX_GAP_MS,
+                    f"capture_discontinuity: WGC/PTS interval at frame {i}, {float(gap):.4f} ms")
+    return surface
+
+
+def _decoded_hash(frame):
+    return hashlib.sha256(frame.to_ndarray()).hexdigest()
+
+
 def verify_movie(folder):
     """Decode the automated run's actual file. Zero-based PTS are in client acquisition time."""
     import av
@@ -186,14 +208,16 @@ def verify_movie(folder):
     gaps = [b-a for a, b in zip(ms, ms[1:])]
     require(min(gaps) > 0 and max(gaps) == table["max_gap_ms"] <= 500,
             f"{folder}: non-monotonic or interrupted capture")
+    surface_times(ticks, ms, origin_ns=table["first_frame_qpc_ns"])
     with av.open(str(path)) as movie:
         require(len(movie.streams) == len(movie.streams.video) == 1
                 and movie.streams.video[0].codec_context.name == "h264"
                 and movie.metadata["comment"] == f"{SOURCE} {table['session']} {table['hwnd']}",
                 f"{folder}: wrong video or source")
-        for i, (pts, frame) in enumerate(zip(ms, movie.decode(video=0), strict=True)):
+        for i, (pts, frame, sha) in enumerate(zip(ms, movie.decode(video=0), table["decoded_sha256"], strict=True)):
             require(not frame.is_corrupt and [frame.width, frame.height] == table["size"]
-                    and frame.pts * frame.time_base * 1000 == pts, f"{folder}: decoded frame {i} mismatch")
+                    and frame.pts * frame.time_base * 1000 == pts and _decoded_hash(frame) == sha,
+                    f"{folder}: decoded frame {i} mismatch")
     return table
 
 
@@ -259,6 +283,8 @@ class _DeveloperMovie:
                      frame_count=len(ms), timestamps_ms=ms, duration_ms=ms[-1], wgc_ticks=ticks,
                      max_gap_ms=max(b-a for a, b in zip(ms, ms[1:])), size=size, fps_target=self.fps,
                      stills_ms={k: v[0] for k, v in chosen.items()}, mp4_sha256=digest(path))
+        with av.open(str(path)) as decoded:
+            table["decoded_sha256"] = [_decoded_hash(frame) for frame in decoded.decode(video=0)]
         for filename, data in (("capture-ms.json", ms), ("frames.json", table)):
             with (self.folder / filename).open("x", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)

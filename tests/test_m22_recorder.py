@@ -98,6 +98,10 @@ def synthetic_video(tmp_path):
     ]
     for number, event in enumerate(events, 1):
         event["event_number"] = number
+        event.setdefault("revision", 1)
+        event.setdefault("generation", 0 if number < 4 else 1)
+        event["run"] = 0
+    events[0]["work_id"] = "work-" + rec["session"]
     (folder / recorder.EVENTS).write_text("".join(json.dumps(e)+"\n" for e in events))
     rec["events_sha256"] = recorder.digest(folder / recorder.EVENTS)
     mp4 = folder / recorder.VIDEO
@@ -148,6 +152,26 @@ def test_codec_positive_control_stays_developer_only(synthetic_video):
     assert report["video"]["decoded_frames"] == 11 and report["video"]["max_gap_ms"] == 100
     assert report["issues"][0] == "invalid_recording:developer_material_only"
     assert "no_completed_verified_trial" in report["issues"][-1]
+
+
+@pytest.mark.parametrize("delta_ticks", [20_000_000, 5_000_001])
+def test_monotone_wgc_jump_rejected_at_video_layer(synthetic_video, delta_ticks):
+    folder, client, rec, table = synthetic_video
+    for row in table["timestamps"][4:]:
+        row["wgc_ticks"] += delta_ticks
+    _seal(folder, rec, table)
+    report = _rejected(folder, client)
+    assert report["video"] is None
+    assert "capture_discontinuity" in report["issues"][0] and "WGC" in report["issues"][0]
+
+
+def test_surface_drift_cannot_accumulate_behind_normal_pts(synthetic_video):
+    folder, client, rec, table = synthetic_video
+    for index, row in enumerate(table["timestamps"]):
+        row["wgc_ticks"] += index * 600_000  # 160 ms gaps, 600 ms cumulative divergence
+    _seal(folder, rec, table)
+    report = _rejected(folder, client)
+    assert report["video"] is None and "WGC" in report["issues"][0]
 
 
 @pytest.mark.parametrize("case", [
