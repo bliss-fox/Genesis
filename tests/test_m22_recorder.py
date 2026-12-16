@@ -174,6 +174,21 @@ def test_surface_drift_cannot_accumulate_behind_normal_pts(synthetic_video):
     assert report["video"] is None and "WGC" in report["issues"][0]
 
 
+def test_raw_wgc_and_pts_must_both_cover_key_operations(synthetic_video):
+    folder, client, rec, table = synthetic_video
+    # Both clocks satisfy the 500 ms continuity limit. Only PTS covers this operation.
+    for row in table["timestamps"][3:]:
+        row["wgc_ticks"] += 3_900_000
+    path = folder / recorder.EVENTS
+    events = [json.loads(line) for line in path.read_bytes().splitlines()]
+    events[2]["wall_ms"] = 1460
+    path.write_text("".join(json.dumps(e) + "\n" for e in events))
+    rec["events_sha256"] = recorder.digest(path)
+    _seal(folder, rec, table)
+    report = _rejected(folder, client)
+    assert report["video"] is None and "uncovered event sketch_point" in report["issues"][0]
+
+
 @pytest.mark.parametrize("case", [
     "missing_video", "empty_video", "corrupt_video", "wrong_video", "forged_frame_count", "gap",
     "missing_first", "reordered", "wrong_frame", "missing_end", "late_operation", "cut_table",

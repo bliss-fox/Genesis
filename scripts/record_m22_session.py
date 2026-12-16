@@ -454,7 +454,7 @@ def _verify_metadata(folder, client_dir, rec, events):
 
 
 def _verify_runs(raw, cli, kit, audited):
-    from audit_m22 import audit_history, verify_prefix
+    from audit_m22 import audit_history, verify_record
 
     pairs = audit_history(raw)
     verify_kit(kit)
@@ -467,21 +467,14 @@ def _verify_runs(raw, cli, kit, audited):
         item = dict(run_id=rid, revision=rev, geometry_revision=geom, status=result["status"])
         audited.append(item)
         try:
+            prefix = verify_record(cli, inp, report, rev, geom)
             if result["status"] == "completed" and report["trajectory"]["status"] == "passed":
                 args = SimpleNamespace(self_test=False, record=path, rev=rev, geom_rev=geom)
                 item["independent"] = check(cli, inp, "custom", args)
             elif result["status"] == "cancelled":
-                item["prefix_frames"] = verify_prefix(cli, inp, report, rev, geom)
+                item["prefix_frames"] = prefix
             else:
                 # A valid anomalous trial is never a substitute for a successful one.
-                proc = subprocess.run([str(cli), "-"], input=inp.read_bytes(), capture_output=True,
-                                      timeout=90, creationflags=subprocess.CREATE_NO_WINDOW)
-                reference = decode(proc.stdout)
-                entry, = reference["records"]
-                for obj in (entry, reference["evaluation"], reference["trajectory"]):
-                    obj["revision"] = rev
-                entry["geometry"]["revision"] = geom
-                require(report == reference, "abnormal report disagrees with CLI")
                 item["abnormal_cli_match"] = True
         except Exception as exc:
             raise ValueError(f"{raw}/run-{rid}: {exc}") from exc
