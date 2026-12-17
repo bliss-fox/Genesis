@@ -76,4 +76,10 @@ P 为 `replay_m22_runs.py --roots`，V 为 `check_viewer.py`，L 为 `recheck_m2
     --group a9,package,sample-flag --case present-no-mode-exact-field,design-mode `
     --out "$env:TEMP\m22-a9-recheck.json"
   ```
-- **状态声明**：仅声明 A 批次协议完整性统一修复开发自验完成、等待独立复验；未签署 D01–D14，D12 未验，M2.2 仍为 `退回`。
+- **开发自验阶段声明（保留原记录）**：`83192e7` / `f38d0bb` 交付时仅声明 A 批次协议完整性统一修复开发自验完成、等待独立复验；未签署 D01–D14，D12 未验，M2.2 仍为 `退回`。
+
+## 第十轮 A 批次独立复验通过与进入 B 批次（2026-12-17）
+
+- **独立复验通过提交**：`f38d0bb04a71a65c2b1f264ff0bfd053d7b3b408`（Git Tree `b11c055bdb73a86f2d926f67ef3e2196c0c17a19`），证据根 `build/verification/f38d0bb/independent-10c2f2aa/`，报告 `REPORT.md` SHA-256 `abd20f60d029f8415d286226e327bb7e85ae021c16551953d82cf0f9a8e06edd`。
+- **独立结论**：**A 批次通过，五个约定验收出口全部满足**，第九轮退回项（A9-1、A9-2、A9-3、复验工具 T1–T3、旧 `sample-flag` 断言）全部关闭。
+- **阶段边界**：现正式进入 **B 批次（B0 唯一候选构建与冻结 → B1 无窗数值与工程 → B2 共享实窗创作与物理复算 → B3 独立专项/性能/回归/录像 → B4 正式八件套封存与离线自验）**，完成后停在 C 批次独立验收入口。A 批次通过不代表 M2.2 整体通过；D12 真人陌生题尚未验收，D14 尚未完成同版独立复现，C 批次、M2.2-AI 与 M2.3 均未启动。
