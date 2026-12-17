@@ -33,6 +33,7 @@ void Client::invalidate(const char* reason) {
 
 bool Client::eligible() const {
     if (closing_state || assist_mode == "off" || !design || !world::view_has_hinge(design) || creation ||
+        comparison_active() ||
         !grabbed || orbiting || active || !draft || draft->numeric ||
         draft->base != design || draft->generation != generation || !draft->seq ||
         !draft->projectable || !edit_error.empty() || viewport.selected != viewport.hinge_id)

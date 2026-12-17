@@ -13,7 +13,12 @@ enum class Overlay {
     new_part, place_hinge, fit_view, close_contour, back_point,
     build_solid, back_to_sketch, confirm_hinge,
     preset_alu, preset_steel, preset_sample,
-    field_thickness, field_density, enter_coords
+    field_thickness, field_density, enter_coords,
+    // M2.2-AI Stage 1 manual comparison controls
+    compare_open, compare_close,
+    compare_pick_a, compare_pick_b, compare_edit_a, compare_edit_b,
+    compare_run, compare_retry, compare_cancel_a, compare_cancel_b, compare_cancel_all,
+    compare_field_x, compare_field_y, compare_apply_num, compare_cancel_num
 };
 
 struct FaceHit {

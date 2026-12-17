@@ -145,7 +145,7 @@ void Client::load(fs::path file) {
 }
 
 void Client::start() {
-    if (active || !design || !world::view_has_hinge(design) || draft || creation || orbiting) return;
+    if (active || !design || !world::view_has_hinge(design) || draft || creation || orbiting || comparison_active()) return;
     clear_notice();
     invalidate("start");
     ++generation;
@@ -242,6 +242,7 @@ void Client::render_frame() {
     const auto render_begin = Clock::now();
     harvest(false);
     harvest_builds(false);
+    poll_comparison(false);
     update_assist();
     layout = {};
     layout_request = 0;
@@ -249,7 +250,7 @@ void Client::render_frame() {
     if (active) active->read_latest(frame);
     if (design && world::view_has_part(design)) {
         viewport.pose(frame);
-        viewport.hover = (draft || creation) ? "" :
+        viewport.hover = (draft || creation || comparison_active()) ? "" :
             viewport.pick(float(mouse.x), float(mouse.y), canvas.GetDPIScaling() * ui_scale());
         viewport.highlight();
     } else {
@@ -292,7 +293,40 @@ void Client::render_frame() {
               {"edit_error", edit_error},
               {"status_notice", notice_active() ? status_notice : ""},
               {"creation_stage", stage_name(creation)},
-              {"creation_seq", creation ? creation->seq : preview_serial}};
+              {"creation_seq", creation ? creation->seq : preview_serial},
+              {"comparison_active", comparison_active()}};
+    if (comparison_active()) {
+        const float px = canvas.GetDPIScaling() * ui_scale();
+        const auto& cs = comparison->session;
+        const auto& ev = cs.evaluation();
+        data["comparison_task_id"] = cs.task().task_id;
+        data["comparison_task_valid"] = cs.task().valid;
+        data["comparison_seq"] = comparison->seq;
+        data["comparison_received_moves"] = comparison->received_moves;
+        data["comparison_picking"] = comparison->picking;
+        data["comparison_active_slot"] = world::comparison::to_string(comparison->active_slot);
+        data["comparison_numeric"] = comparison->numeric;
+        data["comparison_running"] = cs.is_running();
+        data["comparison_conclusion"] = ev.conclusion;
+        data["comparison_ai_model_calls"] = cs.task().model_calls;
+        if (comparison->panel_rect.w > 0)
+            data["comparison_panel_rect"] = comparison->panel_rect.pixels(px);
+        if (cs.candidate(world::comparison::Slot::A).valid) {
+            const auto pa = viewport.project_mm(cs.candidate(world::comparison::Slot::A).pivot_mm);
+            data["comparison_a_px"] = {pa.x, pa.y};
+            data["comparison_a_mm"] = cs.candidate(world::comparison::Slot::A).pivot_mm;
+        }
+        if (cs.candidate(world::comparison::Slot::B).valid) {
+            const auto pb = viewport.project_mm(cs.candidate(world::comparison::Slot::B).pivot_mm);
+            data["comparison_b_px"] = {pb.x, pb.y};
+            data["comparison_b_mm"] = cs.candidate(world::comparison::Slot::B).pivot_mm;
+        }
+        if (comparison->numeric) {
+            data["field"] = comparison->field;
+            data["buffer"] = comparison->buffer;
+            data["composing"] = comparison->composing;
+        }
+    }
     if (hinge_readout_rect.w > 0) {
         const float px = canvas.GetDPIScaling() * ui_scale();
         data["hinge_readout_rect"] = hinge_readout_rect.pixels(px);
@@ -431,6 +465,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
             cancel_edit(h, "minimize");
             creation_revert_thickness_drag(h, "minimize");
             revoke_active_build("minimize", true);
+            invalidate_comparison("minimize");
             release_unused_capture(h);
             release("minimize");
         }
@@ -441,6 +476,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         // Active drag reverts; in-flight build job is revoked back to editable extrude draft.
         creation_revert_thickness_drag(h, "focus");
         revoke_active_build("focus", true);
+        invalidate_comparison("focus");
         if (creation && creation->numeric) creation->composing = false;
         release_unused_capture(h);
         release("focus");
@@ -450,6 +486,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         cancel_edit(h, "cancelmode");
         creation_revert_thickness_drag(h, "cancelmode");
         revoke_active_build("cancelmode", true);
+        invalidate_comparison("cancelmode");
         release_unused_capture(h);
         release("cancelmode");
         break;
@@ -475,6 +512,8 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         else if (grabbed) {
             ++draft->received_moves;
             pointer_move(pos, input);
+        } else if (ready && comparison_active()) {
+            comparison_pointer_move(pos, input);
         } else if (ready) {
             creation_pointer_move(pos, input);
         }
@@ -488,7 +527,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         mouse = pos;
         break;
     case WM_RBUTTONDOWN:
-        if ((draft && draft->numeric) || creation_numeric_active()) break;
+        if ((draft && draft->numeric) || creation_numeric_active() || comparison_numeric_active()) break;
         invalidate("orbit");
         mouse = pos;
         orbiting = true;
@@ -506,7 +545,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         break;
     case WM_MOUSEWHEEL:
         invalidate("zoom");
-        if (ready && (!draft || !draft->numeric) && !creation_numeric_active())
+        if (ready && (!draft || !draft->numeric) && !creation_numeric_active() && !comparison_numeric_active())
             viewport.dolly(float(GET_WHEEL_DELTA_WPARAM(w)));
         break;
     case WM_LBUTTONDOWN:
@@ -529,15 +568,19 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
             parse_entry();
         } else if (creation_numeric_active()) {
             creation_composition(true);
+        } else if (comparison_numeric_active()) {
+            comparison_composition(true);
         }
         return 0;
     case WM_IME_ENDCOMPOSITION:
         if (draft) draft->composing = false;
         if (creation) creation_composition(false);
+        if (comparison) comparison_composition(false);
         return 0;
     case WM_IME_CHAR: case WM_CHAR:
         if (draft && draft->numeric) edit_char(wchar_t(w), LOWORD(p));
         else if (creation_numeric_active()) creation_edit_char(wchar_t(w), LOWORD(p));
+        else if (comparison_numeric_active()) comparison_edit_char(wchar_t(w), LOWORD(p));
         return 0;
     case WM_KEYDOWN:
         if (ready) input_key(h, w, p);
@@ -674,7 +717,7 @@ int Client::run(HINSTANCE instance) {
             // Unicode packets carry UTF-16 through WM_CHAR. Physical keys
             // are translated synchronously, in input order, by input_key.
             if (msg.hwnd == h && msg.message == WM_KEYDOWN && msg.wParam == VK_PACKET &&
-                ((draft && draft->numeric) || creation_numeric_active()))
+                ((draft && draft->numeric) || creation_numeric_active() || comparison_numeric_active()))
                 TranslateMessage(&msg);
             const auto previous = preview_serial;
             // MSG.time uses the 32-bit system tick clock (coarse, wrap-safe).
@@ -715,6 +758,7 @@ int Client::run(HINSTANCE instance) {
     begin_close("shutdown");
     cancel_edit(h, "close");
     cancel_creation("close");
+    close_comparison("close");
     inference->shutdown();
     update_assist(); // drain replies for the archive only
     inference.reset();

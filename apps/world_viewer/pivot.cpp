@@ -18,6 +18,8 @@ void Client::pointer_down(HWND h, POINT pos) {
     if (!design || orbiting || grabbed) return;
     const float x = float(pos.x), y = float(pos.y);
     const auto hit = viewport.overlay_at(x,y);
+    if (hit == Overlay::compare_open && !comparison_active()) { begin_comparison(); return; }
+    if (comparison_active()) { comparison_pointer_down(h, pos, hit, click); return; }
     if (hit == Overlay::assist && !creation) { toggle_assist(); return; }
     if (draft) {
         switch (hit) {
@@ -108,7 +110,7 @@ void Client::reject_edit(const std::string& reason) {
 }
 
 void Client::number_entry(HWND h, int field) {
-    if (!design || !world::view_has_hinge(design) || active || orbiting || creation) return;
+    if (!design || !world::view_has_hinge(design) || active || orbiting || creation || comparison_active()) return;
     if (draft && draft->composing) return;
     if (!draft) {
         viewport.selected = viewport.hinge_id;
@@ -227,7 +229,7 @@ void Client::apply_edit(HWND h, bool accept) {
 }
 
 void Client::navigate(bool undo) {
-    if (active || draft || creation || orbiting) return;
+    if (active || draft || creation || orbiting || comparison_active()) return;
     world::PreparedPartCommit prepared;
     try {
         prepared = history.prepare_navigation(undo);
@@ -364,6 +366,7 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
     viewport.clear_preview(graphicsDevice.get());
     viewport.clearance();
     clear_notice();
+    invalidate_comparison("formal_edit");
     gpu_upload_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
     record_change(action, job ? "creation" : action, base_revision, 0, job ? &job->raw_input : nullptr);
     return true;
@@ -371,6 +374,7 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
 
 void Client::changed(const char* action, const std::string& source, const json* raw_override) {
     clear_notice();
+    invalidate_comparison("formal_edit");
     const auto base = world::view_data(design).at("revision").get<size_t>();
     const bool had_hinge = world::view_has_hinge(design);
     const auto old_pivot = pivot;
@@ -444,10 +448,15 @@ void Client::record_change(const char* action, const std::string& source, size_t
 
 void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
     const bool repeat = (flags & (1LL << 30)) != 0;
-    if (key == VK_F8) { if (!repeat) toggle_assist(); return; }
+    if (key == VK_F8) {
+        if (!repeat && !comparison_active()) toggle_assist();
+        return;
+    }
     const bool in_pivot_num = draft && draft->numeric;
     const bool in_create_num = creation_numeric_active();
-    if (!in_pivot_num && !in_create_num) {
+    const bool in_cmp_num = comparison_numeric_active();
+    if (!in_pivot_num && !in_create_num && !in_cmp_num) {
+        if (comparison_active()) { comparison_key_down(h, key, repeat); return; }
         if (creation) { creation_key_down(h, key, repeat); return; }
         if (!repeat) key_down(h,key);
         return;
@@ -455,17 +464,19 @@ void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
     if (key == VK_PACKET) return;
     if (key == VK_BACK) {
         if (in_pivot_num) edit_char(VK_BACK, LOWORD(flags));
-        else creation_edit_char(VK_BACK, LOWORD(flags));
+        else if (in_create_num) creation_edit_char(VK_BACK, LOWORD(flags));
+        else comparison_edit_char(VK_BACK, LOWORD(flags));
         return;
     }
     // A held E can open the editor. Its repeats still belong to that
     // shortcut, whereas repeated digits are part of the numeric literal.
-    if (repeat && key == 'E' && (in_pivot_num ? draft->replace : creation->replace)) return;
+    if (repeat && key == 'E' && (in_pivot_num ? draft->replace : (in_create_num ? creation->replace : comparison->replace))) return;
     if (key == VK_ESCAPE || key == VK_RETURN || key == VK_TAB || key == VK_DELETE ||
         (GetKeyState(VK_CONTROL) & 0x8000)) {
         if (!repeat) {
             if (in_pivot_num) key_down(h, key);
-            else creation_key_down(h, key, false);
+            else if (in_create_num) creation_key_down(h, key, false);
+            else comparison_key_down(h, key, false);
         }
         return;
     }
@@ -477,10 +488,14 @@ void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
             draft->replace = false;
             draft->unconfirmed[draft->field] = true;
             parse_entry();
-        } else {
+        } else if (in_create_num) {
             creation->replace = false;
             creation->unconfirmed[creation->field] = true;
             creation_parse_entry();
+        } else {
+            comparison->replace = false;
+            comparison->unconfirmed[comparison->field] = true;
+            comparison_parse_entry();
         }
         return;
     }
@@ -489,7 +504,8 @@ void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
                               4 /* leave keyboard state unchanged */, GetKeyboardLayout(0));
     auto emit = [&](wchar_t c, unsigned cnt = 1) {
         if (in_pivot_num) edit_char(c, cnt);
-        else creation_edit_char(c, cnt);
+        else if (in_create_num) creation_edit_char(c, cnt);
+        else comparison_edit_char(c, cnt);
     };
     if (n < 0) emit(L'?');
     else if (n == 1) emit(text[0], LOWORD(flags));
@@ -543,6 +559,9 @@ void Client::key_down(HWND h, WPARAM key) {
     case 'N':
         if (design && world::view_state(design) != world::DesignState::empty)
             begin_sketch(false);
+        break;
+    case 'C':
+        begin_comparison();
         break;
     case 'Z': case 'Y': navigate(key == 'Z'); break;
     }

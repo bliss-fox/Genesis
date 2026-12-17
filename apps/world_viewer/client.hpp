@@ -3,6 +3,7 @@
 #include "assist.hpp"
 #include "pivot_layout.hpp"
 #include "creation.hpp"
+#include "comparison.hpp"
 #include "event_journal.hpp"
 #include <unordered_map>
 
@@ -43,6 +44,7 @@ class Client final : public wi::Application {
     std::optional<double> last_alpha;
     std::optional<Edit> draft;
     std::optional<CreationDraft> creation;
+    std::unique_ptr<ComparisonUi> comparison;
     std::unique_ptr<BuildJob> active_build;
     std::vector<std::unique_ptr<BuildJob>> retired_builds;
     std::optional<PendingPickableTiming> pending_pickable;
@@ -161,6 +163,24 @@ class Client final : public wi::Application {
     bool creation_key_down(HWND h, WPARAM key, bool repeat);
     void creation_key_up(HWND h, WPARAM key);
     void creation_composition(bool start);
+    // M2.2-AI Stage 1 manual comparison & isolated trials (apps/world_viewer/comparison.cpp)
+    bool comparison_active() const;
+    bool comparison_numeric_active() const;
+    json formal_state_snapshot() const;
+    void begin_comparison();
+    void invalidate_comparison(const char* reason);
+    void close_comparison(const char* reason);
+    void poll_comparison(bool closing);
+    void comparison_export_evidence();
+    void comparison_open_numeric(int slot_idx, int field);
+    bool comparison_parse_entry(bool confirming = false);
+    void comparison_edit_char(wchar_t c, unsigned count = 1);
+    void comparison_composition(bool start);
+    void comparison_confirm_numeric();
+    void comparison_start_trials(bool retry_only = false);
+    void comparison_pointer_move(POINT pos, Clock::time_point input);
+    bool comparison_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_point input);
+    bool comparison_key_down(HWND h, WPARAM key, bool repeat);
     void show_notice(const std::string& text, int ms = 2400);
     void clear_notice();
     bool notice_active() const;
