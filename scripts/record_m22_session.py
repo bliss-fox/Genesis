@@ -12,15 +12,15 @@ from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
-import platform
 import re
 import runpy
 import shutil
 import subprocess
+import sys
 import time
 from types import SimpleNamespace
 
-from capture_m22 import SOURCE, USER, WindowCapture, native_capture, visibility
+from capture_m22 import MAX_GAP_MS, SOURCE, USER, WindowCapture, surface_times, visibility
 from recheck_m22 import decode, digest, require, verify_kit
 
 VIDEO = "capture/operation.mp4"
@@ -28,7 +28,6 @@ TABLE = "capture/frames.json"
 EVENTS = "raw/events.jsonl"
 BLANK = "client_no_sample"
 REQUIRED = {"Genesis.exe", "world.dll", "world_release.exe", "Chrono_core.dll"}
-MAX_GAP_MS = 500
 BASE = Fraction(1, 1000)
 KIT = Path(__file__).resolve().parents[1]
 
@@ -115,9 +114,11 @@ def _screen(hwnd):
         hz = gdi.GetDeviceCaps(dc, 116)
     finally:
         USER.ReleaseDC(HWND(hwnd), dc)
+    version = sys.getwindowsversion()
     return dict(desktop_px=[USER.GetSystemMetrics(i) for i in (0, 1)],
                 virtual_desktop=[USER.GetSystemMetrics(i) for i in (76, 77, 78, 79)],
-                dpi=USER.GetDpiForWindow(HWND(hwnd)), refresh_hz=hz, os=platform.platform())
+                dpi=USER.GetDpiForWindow(HWND(hwnd)), refresh_hz=hz,
+                os=f"Windows {version.major}.{version.minor}.{version.build}")
 
 
 def _wait_ready(proc, events):
@@ -135,6 +136,8 @@ def _wait_ready(proc, events):
 def _binding(rec):
     fields = [SOURCE, rec["session"], rec["pid"], rec["hwnd"], rec["thread_id"],
               rec["identity"]["version_sha256"], rec["purpose"], rec["started_ns"]]
+    if rec["schema"] == 3:
+        fields.extend([rec["schema"], rec["ready_qpc_ns"]])
     return "Genesis WGC " + hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
@@ -167,7 +170,8 @@ def _capture_loop(proc, folder, fps, rec):
     mp4 = folder / VIDEO
     frames = []
     cap = WindowCapture(hwnd, proc, cursor=True)
-    rec.update(session=ready["session"], hwnd=hwnd, thread_id=cap.thread_id, ready_ns=time.time_ns(),
+    rec.update(session=ready["session"], hwnd=hwnd, thread_id=cap.thread_id, ready_qpc_ns=t0,
+               ready_ns=time.time_ns() - (time.perf_counter_ns() - t0),
                ready_wall_ms=ready["wall_ms"], screen=_screen(hwnd),
                loaded=_loaded(proc, folder / BLANK, rec["identity"]["runtime_sha256"]))
     stream = None
@@ -200,6 +204,10 @@ def _capture_loop(proc, folder, fps, rec):
                 for packet in stream.encode():
                     output.mux(packet)
     require(frames, "No WGC frames")
+    rec["wgc_trace_sha256"] = digest(cap.trace_path)
+    rec["wgc_isolated"] = cap.direct is None
+    if rec["wgc_isolated"]:
+        rec["wgc_exit_sha256"] = digest(cap.trace_path.with_suffix(".exit.json"))
     for row, (pts, pixels) in zip(frames, _decode_video(mp4, rec, size), strict=True):
         require(row["t_ms"] == pts, "Encoder changed a frame timestamp")
         row["decoded_sha256"] = pixels
@@ -223,7 +231,6 @@ def record_session(folder, client_dir, assist="off", fps=15, *, purpose="partici
 
     require(assist == "off", "D12 recording requires AI off")
     require(5 <= fps <= 60, "D12 capture requires 5–60 fps")
-    native_capture()
     av.Codec("libx264", "w")
     folder, client_dir = folder.resolve(), client_dir.resolve()
     identity = _identity(client_dir)
@@ -232,7 +239,7 @@ def record_session(folder, client_dir, assist="off", fps=15, *, purpose="partici
     blank = folder / BLANK
     inventory = _stage(client_dir, blank, identity)
     cmd = _command(folder)
-    rec = dict(schema=2, purpose=purpose, human_verified=False, input_injection=False,
+    rec = dict(schema=3, purpose=purpose, human_verified=False, input_injection=False,
                assist_mode="off", command=cmd, session_dir=str(folder), client_dir=str(client_dir),
                identity=identity, sample_files_removed=True, remaining_json_files=[],
                blank_sha256=inventory, started_ns=time.time_ns())
@@ -244,6 +251,9 @@ def record_session(folder, client_dir, assist="off", fps=15, *, purpose="partici
                 rec["capture"] = _capture_loop(proc, folder, fps, rec)
             except Exception as exc:
                 rec["capture_error"] = str(exc)
+                write_json(folder / "capture/abort.json", dict(
+                    reason=str(exc), qpc_ns=time.perf_counter_ns(), pid=proc.pid,
+                    hwnd=rec.get("hwnd"), traces=[p.name for p in (folder / "raw").glob("wgc-*")]))
                 print(f"Capture incomplete: {exc}. Close the client to finish.", flush=True)
             rec["exit_code"] = proc.wait()
             rec["exit_reason"] = "normal" if not proc.returncode else "process_error"
@@ -276,6 +286,39 @@ def _decode_video(mp4, rec, size):
             yield frame.pts * frame.time_base / BASE, hashlib.sha256(frame.to_ndarray()).hexdigest()
 
 
+def _verify_trace(folder, rec, rows):
+    path, = (folder / "raw").glob("wgc-*.jsonl")
+    require(digest(path) == rec["wgc_trace_sha256"], "changed WGC lifecycle log")
+    trace = [decode(line) for line in path.read_bytes().splitlines()]
+    first, last = trace[0], trace[-1]
+    require(first["event"] == "com_initialize" and first["init"] in (0, 1)
+            and first["hwnd"] == rec["hwnd"] and first["owner"] == rec["pid"]
+            and first["owner_thread"] == rec["thread_id"]
+            and {Path(p) for p in first["loaded"].values()}
+                == {Path(rec["loaded"][name]) for name in ("Genesis.exe", "world.dll")},
+            "wrong WGC capture identity")
+    require(last["event"] == "com_uninitialize" and last["tid"] == first["tid"]
+            and all(e["pid"] == first["pid"] for e in trace)
+            and trace[-2]["event"] == "stopped" and trace[-2]["reason"] in ("capture_stopped", "window_closed"),
+            "incomplete WGC lifecycle")
+    if rec["wgc_isolated"] is True:
+        exit_path = path.with_suffix(".exit.json")
+        status = decode(exit_path.read_bytes())
+        require(digest(exit_path) == rec["wgc_exit_sha256"] and status["pid"] == first["pid"]
+                and type(status["exit"]) is int and status["exit"] == 0
+                and status["timed_out"] is False and status["exception"] is None,
+                "WGC helper did not exit normally")
+    else:
+        require(rec["wgc_isolated"] is False and rec["purpose"] == "developer_rehearsal",
+                "unisolated capture for developer comparison only")
+    callbacks = [e for e in trace if e["event"] == "frame"]
+    require(len(callbacks) == len(rows), "unaccounted WGC callbacks")
+    for i, (frame, row) in enumerate(zip(callbacks, rows, strict=True)):
+        require(frame["surface_ticks"] == row["wgc_ticks"] and frame["rect"] == row["rect"]
+                and round((frame["at_qpc_ns"] - rec["ready_qpc_ns"]) / 1e6) == row["t_ms"],
+                f"WGC callback {i} mismatch")
+
+
 def _verify_video(folder, rec, events):
     mp4 = folder / VIDEO
     table = decode((folder / TABLE).read_bytes())
@@ -301,6 +344,11 @@ def _verify_video(folder, rec, events):
                 and len(row["rect"]) == 4 and min(row["rect"][2:]) > 0
                 and (not i or (times[i] > times[i - 1] and row["wgc_ticks"] > rows[i - 1]["wgc_ticks"])),
                 f"invalid WGC frame row {i}")
+    # Original developer clips lack a QPC epoch. Anchor relative deltas at the
+    # first decoded frame only for those fixtures. New captures have both clocks.
+    ticks = [row["wgc_ticks"] for row in rows]
+    epoch = rec["ready_qpc_ns"] if rec["schema"] == 3 else ticks[0]*100 - times[0]*1_000_000
+    surface = surface_times(ticks, times, origin_ns=epoch)
     require(table["size"] == [v & ~1 for v in rows[0]["rect"][2:]], "client dimensions mismatch")
     require(any(e["event"] == "present" and [e["width"], e["height"]] == rows[0]["rect"][2:]
                 and e["dpi"] == rec["screen"]["dpi"] and e["design_state"] == "empty"
@@ -316,19 +364,26 @@ def _verify_video(folder, rec, events):
     close_ms = next(e["wall_ms"] for e in events if e["event"] == "close") - origin
     require(0 <= times[0] <= MAX_GAP_MS and abs(times[-1] - close_ms) <= MAX_GAP_MS,
             "missing head or tail of recording")
+    require(abs(surface[0]) <= MAX_GAP_MS and abs(surface[-1] - close_ms) <= MAX_GAP_MS,
+            "capture_discontinuity: WGC missing head or tail of recording")
     require(times[-1] <= (rec["finished_ns"] - rec["ready_ns"]) / 1e6, "video beyond process lifetime")
     for event in events:
         if event["event"] in {"present", "ready", "closing_begin", "close"}:
             continue
         t = event["wall_ms"] - origin
-        pos = bisect.bisect_left(times, t)
-        require(times[0] <= t <= times[-1] + 200 and
-                min(abs(t - times[j]) for j in (max(0, pos - 1), min(len(times) - 1, pos))) <= 200,
-                f"uncovered event {event['event']} at {t:.1f} ms")
+        require(times[0] <= t <= times[-1] + 200, f"uncovered event {event['event']} at {t:.1f} ms")
+        lo, hi = bisect.bisect_left(times, t - 200), bisect.bisect_right(times, t + 200)
+        require(any(abs(t - surface[j]) <= 200 for j in range(lo, hi)),
+                f"uncovered event {event['event']} at {t:.1f} ms on WGC/PTS clocks")
     if any(e["event"] == "start" for e in events):
         require(len({r["decoded_sha256"] for r in rows}) > 1, "static video with active trial")
+    if rec["schema"] == 3:
+        _verify_trace(folder, rec, rows)
     return dict(decoded_frames=len(rows), first_ms=times[0], last_ms=times[-1],
                 max_gap_ms=max(b - a for a, b in zip(times, times[1:])),
+                wgc_max_gap_ms=float(max(b-a for a, b in zip(surface, surface[1:]))),
+                wgc_max_offset_ms=float(max(abs(t-p) for t, p in zip(surface, times))),
+                wgc_epoch="ready_qpc" if rec["schema"] == 3 else "legacy_relative",
                 background_frames=table["background_frames"], occluded_frames=table["occluded_frames"])
 
 
@@ -344,10 +399,14 @@ def _no_injection(data):
 
 
 def _verify_metadata(folder, client_dir, rec, events):
-    require(rec["schema"] == 2 and rec["input_injection"] is False and rec["human_verified"] is False
+    require(type(rec["schema"]) is int and (rec["schema"] == 3 or
+            (rec["schema"] == 2 and rec["purpose"] in ("developer_fixture", "developer_rehearsal")))
+            and rec["input_injection"] is False and rec["human_verified"] is False
             and rec["sample_files_removed"] is True and rec["remaining_json_files"] == []
             and rec["assist_mode"] == "off", "invalid recording flags")
-    require(rec["exit_code"] == 0 and rec["exit_reason"] == "normal" and "record_error" not in rec
+    require(all(type(rec[k]) is int for k in ("pid", "hwnd", "thread_id", "started_ns", "ready_ns",
+                                               "finished_ns", "exit_code"))
+            and rec["exit_code"] == 0 and rec["exit_reason"] == "normal" and "record_error" not in rec
             and "capture_error" not in rec, "client or capture failure")
     launch = decode((folder / "launch.json").read_bytes())
     fields = {"schema", "purpose", "input_injection", "human_verified", "assist_mode", "command",
@@ -395,7 +454,7 @@ def _verify_metadata(folder, client_dir, rec, events):
 
 
 def _verify_runs(raw, cli, kit, audited):
-    from audit_m22 import audit_history, verify_prefix
+    from audit_m22 import audit_history, verify_record
 
     pairs = audit_history(raw)
     verify_kit(kit)
@@ -408,21 +467,14 @@ def _verify_runs(raw, cli, kit, audited):
         item = dict(run_id=rid, revision=rev, geometry_revision=geom, status=result["status"])
         audited.append(item)
         try:
+            prefix = verify_record(cli, inp, report, rev, geom)
             if result["status"] == "completed" and report["trajectory"]["status"] == "passed":
                 args = SimpleNamespace(self_test=False, record=path, rev=rev, geom_rev=geom)
                 item["independent"] = check(cli, inp, "custom", args)
             elif result["status"] == "cancelled":
-                item["prefix_frames"] = verify_prefix(cli, inp, report, rev, geom)
+                item["prefix_frames"] = prefix
             else:
                 # A valid anomalous trial is never a substitute for a successful one.
-                proc = subprocess.run([str(cli), "-"], input=inp.read_bytes(), capture_output=True,
-                                      timeout=90, creationflags=subprocess.CREATE_NO_WINDOW)
-                reference = decode(proc.stdout)
-                entry, = reference["records"]
-                for obj in (entry, reference["evaluation"], reference["trajectory"]):
-                    obj["revision"] = rev
-                entry["geometry"]["revision"] = geom
-                require(report == reference, "abnormal report disagrees with CLI")
                 item["abnormal_cli_match"] = True
         except Exception as exc:
             raise ValueError(f"{raw}/run-{rid}: {exc}") from exc

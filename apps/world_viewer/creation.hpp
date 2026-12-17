@@ -41,7 +41,8 @@ struct CreationDraft {
     HWND drag_owner = nullptr;
     int gesture = 0;
     double drag_dpi = 96;
-    POINT drag_anchor{};
+    LONG drag_last_y = 0;
+    int64_t drag_delta_px = 0;
     double drag_start_thickness = 10.0;
     std::string drag_start_thickness_raw = "10";
     std::string drag_start_source;

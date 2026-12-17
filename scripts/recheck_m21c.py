@@ -16,7 +16,8 @@ import subprocess
 import sys
 import zipfile
 
-from check_viewer import ROOT, digest, match_report, read, reference, require
+from check_viewer import (ROOT, check_shutdown, check_trial_chronology, decode, digest,
+                          match_report, read, reference, require)
 
 APP = ROOT / "build/world_viewer/Genesis.exe"
 CLI = ROOT / "build/world/world_release.exe"
@@ -116,7 +117,7 @@ def extract(archive, out):
 
 
 def rows(path):
-    return [json.loads(line) for line in path.read_bytes().splitlines()]
+    return [decode(line) for line in path.read_bytes().splitlines() if line.strip()]
 
 
 def independent_alpha(data):
@@ -145,12 +146,16 @@ def audit(roots, exe):
             require(folder.resolve() not in seen, f"duplicate audit path {folder}")
             seen.add(folder.resolve())
             events = rows(log)
-            require(events[-1]["event"] == "close", f"incomplete session {folder}")
+            require(events and events[-1]["event"] == "close", f"incomplete session {folder}")
+            protocol = check_shutdown(events, folder.name, folder=folder, exe=exe, strict_window=True)
+            numbered = protocol == "m22"
+            releases = {e["run"]: e for e in events if e["event"] == "release"}
             starts = [e for e in events if e["event"] == "start"]
             finished = [e for e in events if e["event"] == "result"]
             results = {e["result_run"]: e for e in finished}
             require(len(starts) == len(finished) == len(results) == len(list(folder.glob("run-*.json")))
                     and {e["run"] for e in starts} == results.keys(), f"run inventory mismatch {folder}")
+            records, session_reports, session_errors = {}, [], []
             for start in starts:
                 rev, n = start["revision"], start["run"]
                 suffix = "" if rev == 1 else f"-{rev}"
@@ -174,8 +179,13 @@ def audit(roots, exe):
                         and record["design"] == view["design"] == trial["design"],
                         f"stale design in {path}")
                 try:
-                    displayed = [e for e in events if e["event"] == "present" and e["run"] == n]
-                    status = match_report(raw, expected, displayed)
+                    if numbered:
+                        status = match_report(raw, expected, [])
+                        records[n] = record
+                    else:
+                        displayed = [e for e in events if e["event"] == "present" and e["run"] == n]
+                        status = match_report(raw, expected, displayed, release=releases.get(n),
+                                              session=start.get("run_id", "").rpartition("-")[0])
                 except ValueError as exc:
                     raise ValueError(f"{path} {exc}") from exc
                 require(status == (result["status"], result["evaluation"], result["trajectory"]), path)
@@ -185,10 +195,18 @@ def audit(roots, exe):
                     reference_alpha = independent_alpha(read(data))
                     error = abs(record["initial_alpha_rad_s2"] - reference_alpha)
                     require(error <= (1e-8 if reference_alpha == 0 else 0.01), f"release error {path}")
-                    errors.append(error)
+                    session_errors.append(error)
                     info.update(reference_alpha=reference_alpha, error=error)
-                counts[status[0]] += 1
+                session_reports.append(info)
+            if numbered:
+                try:
+                    check_trial_chronology(events, records)
+                except ValueError as exc:
+                    raise ValueError(f"{folder} {exc}") from exc
+            for info in session_reports:
+                counts[info["status"][0]] += 1
                 reports.append(info)
+            errors.extend(session_errors)
     require(reports, "no trial reports")
     return {"cli": digest(exe), "world.dll": digest(exe.with_name("world.dll")), "counts": dict(counts),
             "frames": sum(r["frames"] for r in reports), "max_alpha_error": max(errors, default=None),

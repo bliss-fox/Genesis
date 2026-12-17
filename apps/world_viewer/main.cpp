@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "document.hpp"
 #include "runtime.hpp"
 #include <windowsx.h>
 #include <shellapi.h>
@@ -57,7 +58,7 @@ void Client::record(const char* kind, json data, Clock::time_point time) {
         if (world::view_has_hinge(design))
             data["pivot_mm"] = pivot;
     }
-    log << data.dump() << '\n' << std::flush;
+    log.append(data.dump());
 }
 
 void Client::save_design_artifact(size_t revision, const world::View& view, const json* raw_override) {
@@ -108,18 +109,14 @@ void Client::load(fs::path file) {
     sample_mode = true;
     json input;
     try {
-        std::ifstream in(file, std::ios::binary);
-        if (!in) throw std::runtime_error("cannot open experiment JSON");
-        const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        input = world::parse_strict_json(raw);
+        if (file.empty()) throw std::invalid_argument("--verify-view requires an explicit input document");
+        input = world::parse_strict_json(world::read_document(file));
         design = world::prepare_view(input);
         const auto& data = world::view_data(design);
         world::validate_view(input, data);
         if (!verify.empty()) {
             // A supplied artifact is an assertion, never a source of geometry or motion.
-            std::ifstream stream(verify, std::ios::binary);
-            const std::string expected_raw((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
-            auto expected = world::parse_strict_json(expected_raw);
+            auto expected = world::parse_strict_json(world::read_document(verify));
             world::validate_view(input, expected);
             if (data != expected) throw std::invalid_argument("view differs from the compiled solid");
         }
@@ -242,6 +239,7 @@ void Client::harvest(bool closing) {
 }
 
 void Client::render_frame() {
+    const auto render_begin = Clock::now();
     harvest(false);
     harvest_builds(false);
     update_assist();
@@ -257,6 +255,7 @@ void Client::render_frame() {
     } else {
         viewport.hover.clear();
     }
+    const auto submit_begin = Clock::now();
     Run(); // includes DX12 SubmitCommandLists and swap-chain Present
     const auto presented = Clock::now();
     present_assist(presented);
@@ -377,6 +376,18 @@ void Client::render_frame() {
         }
         viewport.projections(data);
     }
+    ULONG64 cycles = 0;
+    const bool sampled = QueryThreadCycleTime(GetCurrentThread(), &cycles) && pump_cycles != 0;
+    data["frame_timing"] = {
+        {"pump_ms", elapsed_ms(pump_begin)}, {"wake_late_ms", elapsed_ms(pump_begin) - elapsed_ms(deadline)},
+        {"messages", dispatched}, {"oldest_message_ms", queue_age_ms},
+        {"dispatch_ms", elapsed_ms(render_begin) - elapsed_ms(pump_begin)},
+        {"prepare_ms", elapsed_ms(submit_begin) - elapsed_ms(render_begin)},
+        {"run_to_present_ms", elapsed_ms(presented) - elapsed_ms(submit_begin)},
+        {"post_present_ms", elapsed_ms(Clock::now()) - elapsed_ms(presented)},
+        {"thread_cycles", sampled ? json(cycles - pump_cycles) : json(nullptr)},
+        {"log_pending", log.backlog()}
+    };
     record("present", std::move(data), presented);
 }
 
@@ -416,9 +427,11 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         if (draft) draft->moved = input;
         if (ready && w != SIZE_MINIMIZED) SetWindow(h);
         if (w == SIZE_MINIMIZED) {
+            orbiting = false;
             cancel_edit(h, "minimize");
             creation_revert_thickness_drag(h, "minimize");
             revoke_active_build("minimize", true);
+            release_unused_capture(h);
             release("minimize");
         }
         break;
@@ -429,7 +442,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         creation_revert_thickness_drag(h, "focus");
         revoke_active_build("focus", true);
         if (creation && creation->numeric) creation->composing = false;
-        if (GetCapture() == h) ReleaseCapture();
+        release_unused_capture(h);
         release("focus");
         break;
     case WM_CANCELMODE:
@@ -437,17 +450,27 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         cancel_edit(h, "cancelmode");
         creation_revert_thickness_drag(h, "cancelmode");
         revoke_active_build("cancelmode", true);
+        release_unused_capture(h);
         release("cancelmode");
         break;
     case WM_CAPTURECHANGED:
+        if (releasing_capture && !p) return 0;
         orbiting = false;
         if (grabbed) cancel_edit(h, "capture");
         creation_revert_thickness_drag(nullptr, "capture");
+        release_unused_capture(h);
         break;
     case WM_MOUSELEAVE:
         if (!grabbed && !orbiting && !(creation && creation->thickness_dragging)) mouse = {-1, -1};
         break;
     case WM_MOUSEMOVE:
+        if (trace && ready && creation && creation->thickness_dragging) {
+            INPUT_MESSAGE_SOURCE source{};
+            const bool known = GetCurrentInputMessageSource(&source);
+            record("thickness_motion", {{"gesture", creation->gesture}, {"x", pos.x}, {"y", pos.y},
+                {"input_ms", elapsed_ms(input)}, {"buttons", w}, {"source_known", known},
+                {"origin", int(source.originId)}, {"device", int(source.deviceType)}});
+        }
         if (ready && orbiting) viewport.orbit(float(pos.x - mouse.x), float(pos.y - mouse.y));
         else if (grabbed) {
             ++draft->received_moves;
@@ -472,10 +495,14 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         // Both buttons share one capture. Reacquiring our own capture
         // synchronously sends WM_CAPTURECHANGED and discards a live drag.
         if (GetCapture() != h) SetCapture(h);
+        orbiting = GetCapture() == h;
         break;
     case WM_RBUTTONUP:
+        // Resume from the camera endpoint without applying the orbit to thickness.
+        if (orbiting && creation && creation->thickness_dragging)
+            creation->drag_last_y = pos.y;
         orbiting = false;
-        if (!grabbed && !(creation && creation->thickness_dragging) && GetCapture() == h) ReleaseCapture();
+        release_unused_capture(h);
         break;
     case WM_MOUSEWHEEL:
         invalidate("zoom");
@@ -582,10 +609,9 @@ int Client::run(HINSTANCE instance) {
     fs::create_directories(out);
     if (!fs::is_empty(out)) throw std::runtime_error("Use an empty --out directory to preserve prior evidence");
     log.open(out / "events.jsonl");
-    log.exceptions(std::ios::failbit | std::ios::badbit);
     epoch = Clock::now();
     verify_runtime();
-    if (explicit_input) load(*explicit_input);
+    if (explicit_input || !verify.empty()) load(explicit_input.value_or(fs::path{}));
     else load_empty();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     WNDCLASSW wc{};
@@ -630,6 +656,11 @@ int Client::run(HINSTANCE instance) {
     auto next = Clock::now();
     int warmup = 0;
     while (!quit) {
+        deadline = next;
+        pump_begin = Clock::now();
+        queue_age_ms = 0;
+        dispatched = 0;
+        if (trace && !QueryThreadCycleTime(GetCurrentThread(), &pump_cycles)) pump_cycles = 0;
         MSG msg{};
         while (!quit && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (quit) break; // PeekMessage can dispatch a synchronous close.
@@ -645,7 +676,20 @@ int Client::run(HINSTANCE instance) {
             if (msg.hwnd == h && msg.message == WM_KEYDOWN && msg.wParam == VK_PACKET &&
                 ((draft && draft->numeric) || creation_numeric_active()))
                 TranslateMessage(&msg);
+            const auto previous = preview_serial;
+            // MSG.time uses the 32-bit system tick clock (coarse, wrap-safe).
+            const DWORD age = GetTickCount() - msg.time;
+            queue_age_ms = std::max(queue_age_ms, age);
+            ++dispatched;
             DispatchMessageW(&msg);
+            // Do not drain a second fresh movement over an unpresented preview.
+            // At high input rates drain old messages normally. Never replay a
+            // backlog at the frame rate, delay the sender or synthesize frames.
+            if (msg.message == WM_MOUSEMOVE && previous != preview_serial && age < 1000u / hz) {
+                MSG pending{};
+                if (PeekMessageW(&pending, nullptr, 0, 0, PM_NOREMOVE) && pending.message == WM_MOUSEMOVE)
+                    break;
+            }
         }
         if (quit) break;
         if (IsIconic(h)) { WaitMessage(); continue; }
@@ -678,6 +722,7 @@ int Client::run(HINSTANCE instance) {
     harvest(true);
     harvest_builds(true);
     record("close");
+    log.close();
     ready = false;
     timeEndPeriod(1);
     graphicsDevice->WaitForGPU();

@@ -138,6 +138,9 @@ class Session:
         return self._owner()
 
     def _owner(self):
+        target = win.m22_target.owner(self.w.proc, self.w.hwnd, self.w.proc.args[0])
+        if target != self.w.target:
+            raise ForegroundLost("NOT TESTED: input target or keyboard layout changed.")
         proc = wt.DWORD()
         hwnd = u.GetForegroundWindow()
         thread = u.GetWindowThreadProcessId(hwnd, ct.byref(proc))

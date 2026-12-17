@@ -14,6 +14,7 @@ import time
 
 import numpy as np
 from capture_m22 import developer_movie, screenshot
+import m22_target
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("GENESIS_VIEWER_DIR", ROOT / "build/world_viewer")) / "Genesis.exe"
@@ -35,15 +36,20 @@ class Window:
         from recheck_m22 import digest
         self.folder, self.proc = folder, proc
         self.log = folder / "events.jsonl"
+        self.sent = []
         self.hwnd = self.wait("ready", timeout=60)["hwnd"]
         self.check_owner()
         paths = _loaded(proc, Path(proc.args[0]).parent, {"Genesis.exe", "world.dll"})
+        self.target = m22_target.owner(proc, self.hwnd, proc.args[0])
         with (folder / "runtime.json").open("x", encoding="utf-8") as output:
-            json.dump(dict(hwnd=self.hwnd, pid=proc.pid, paths=paths,
+            json.dump(dict(hwnd=self.hwnd, pid=proc.pid, paths=paths, thread=self.target[0], layout=self.target[1],
                            sha256={k: digest(Path(v)) for k, v in paths.items()}), output, indent=2)
         # Keep only this test window above the desktop during the capture.
         require(USER.SetWindowPos(self.hwnd, ct.c_void_p(-1), 40, 40, 0, 0, 0x11), "SetWindowPos")
         time.sleep(.3)
+        initial = m22_target.begin(proc, self.hwnd, proc.args[0], self.target)
+        with (folder / "focus.json").open("x", encoding="utf8") as stream:
+            json.dump(initial, stream)
 
     def rows(self):
         if not self.log.exists():
@@ -68,8 +74,19 @@ class Window:
 
     def send(self, msg, key=0, point=None):
         self.check_owner()
+        guard = None
+        if msg == 0x10:
+            m22_target.owner(self.proc, self.hwnd, self.proc.args[0])
+        else:
+            guard = m22_target.check_input(self.proc, self.hwnd, self.proc.args[0], self.target, point)
         param = 1 if point is None else point[0] | (point[1] << 16)
+        tick = time.perf_counter_ns()
         require(USER.PostMessageW(self.hwnd, msg, key, param), f"Win32 message {msg}")
+        self.sent.append(dict(tick_ns=tick, hwnd=self.hwnd, pid=self.proc.pid, msg=msg,
+                              wparam=key, lparam=param, guard=guard))
+        if msg == 0x10:
+            with (self.folder / "posted-inputs.json").open("x", encoding="utf8") as output:
+                json.dump(self.sent, output)
 
     def capture(self, recorder=None):
         origin, rect = POINT(), RECT()
@@ -124,6 +141,10 @@ def launch(root, name, case="start", *options, invalid=False):
         elif proc.poll() is None:
             proc.terminate()
         code = proc.wait(timeout=15)
+        if window:
+            with (target / "process-exit.json").open("x", encoding="utf8") as output:
+                json.dump(dict(pid=proc.pid, args=list(map(str, proc.args)), exit=code,
+                               expected=int(invalid), tick_ns=time.perf_counter_ns()), output)
         require(code == int(invalid), f"unexpected exit {code}")
 
 

@@ -15,9 +15,10 @@ using Clock = std::chrono::steady_clock;
 namespace fs = std::filesystem;
 
 inline void save(const fs::path& path, const json& value) {
+    const auto serialized = value.dump();
     std::ofstream file(path, std::ios::binary);
     file.exceptions(std::ios::failbit | std::ios::badbit);
-    file << value.dump();
+    file << serialized;
     file.close();
 }
 

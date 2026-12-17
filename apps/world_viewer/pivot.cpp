@@ -45,8 +45,9 @@ void Client::pointer_down(HWND h, POINT pos) {
     draft = Edit{design,generation,++edit_serial,0,pivot,*grab,pos};
     record("edit_begin",{{"draft_id",draft->id},{"mode","drag"},{"grab_mm",*grab},
                          {"x",pos.x},{"y",pos.y},{"normal",normal}});
-    grabbed = true;
-    SetCapture(h);
+    if (GetCapture() != h) SetCapture(h);
+    grabbed = GetCapture() == h;
+    if (!grabbed) cancel_edit(h, "capture_failed");
 }
 
 void Client::pointer_move(POINT pos, Clock::time_point input) {
@@ -75,9 +76,19 @@ void Client::preview(XYZ point, Clock::time_point input, bool injected) {
                                   {"injected",injected}});
 }
 
+void Client::release_unused_capture(HWND h) {
+    const bool pointer_drag = creation && creation->thickness_dragging && !creation->thickness_drag_by_key;
+    if (!h || orbiting || grabbed || pointer_drag || GetCapture() != h || releasing_capture) return;
+    // ReleaseCapture synchronously notifies this window. A voluntary release
+    // by the last pointer gesture must not cancel an independent held D.
+    releasing_capture = true;
+    ReleaseCapture();
+    releasing_capture = false;
+}
+
 void Client::end_capture(HWND h) {
     grabbed = false; // ReleaseCapture can synchronously send WM_CAPTURECHANGED.
-    if (!orbiting && GetCapture() == h) ReleaseCapture();
+    release_unused_capture(h);
 }
 
 void Client::cancel_edit(HWND h, const char* reason) {

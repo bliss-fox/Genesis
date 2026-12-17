@@ -71,6 +71,17 @@ def decode(raw):
     return json.loads(raw, object_pairs_hook=unique, parse_constant=finite, parse_float=finite)
 
 
+def identical(actual, expected):
+    """Compare decoded JSON without treating booleans, ints and floats as aliases."""
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(actual, dict):
+        return actual.keys() == expected.keys() and all(identical(actual[k], expected[k]) for k in actual)
+    if isinstance(actual, list):
+        return len(actual) == len(expected) and all(map(identical, actual, expected))
+    return actual == expected
+
+
 def digest(path):
     with path.open("rb") as f:
         return file_digest(f, "sha256").hexdigest()
@@ -224,7 +235,9 @@ def main(root, mode, client, evidence, supplied_kit=""):
                 "model weights mismatch")
         finish()
         sys.path.insert(0, str(tools / "scripts"))
-        from audit_m22 import audit_suite, verify_prefix
+        from audit_m22 import audit_suite, verify_record
+
+        seen = set()
 
         def replay(trials):
             normal = 0
@@ -232,18 +245,14 @@ def main(root, mode, client, evidence, supplied_kit=""):
                 rev, rid, geom = st["revision"], st["run"], st["geometry_revision"]
                 inp, report = folder / f"input-{rev}.json", folder / f"run-{rid}.json"
                 print(folder.name, "run", rid, st["run_id"])
+                require(st["run_id"] not in seen, f"repeated run identity {st['run_id']}")
+                seen.add(st["run_id"])
+                dest = temp / "strict-cli" / st["run_id"]
+                dest.mkdir(parents=True)
+                frames = verify_record(cli, inp, decode(report.read_bytes()), rev, geom, dest)
                 if result["status"] == "cancelled":
-                    frames = verify_prefix(cli, inp, decode(report.read_bytes()), rev, geom)
                     print("verified cancelled prefix", frames)
                 elif result["status"] == "computation_failed":
-                    proc = subprocess.run([str(cli), "-"], input=inp.read_bytes(), capture_output=True)
-                    reference = decode(proc.stdout)
-                    entry, = reference["records"]
-                    for section in (entry, reference["evaluation"], reference["trajectory"]):
-                        section["revision"] = rev
-                    entry["geometry"]["revision"] = geom
-                    require(proc.returncode != 0 and reference == decode(report.read_bytes()),
-                            f"{folder.name} run {rid}: failure does not reproduce")
                     print("verified computation failure")
                 else:
                     run(kit / "verify_prism.py", cli, "--input", inp, "--record", report,
@@ -261,7 +270,7 @@ def main(root, mode, client, evidence, supplied_kit=""):
         finish()
         new = temp / "numbers.json"
         run(kit / "verify_prism.py", cli, "--self-test", "--out", new)
-        require(number_log(new, gen) == numbers, "archived numerical checks differ from rerun")
+        require(identical(number_log(new, gen), numbers), "archived numerical checks differ from rerun")
         finish()
         replay(trials)
         if live:

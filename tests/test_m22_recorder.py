@@ -9,6 +9,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import record_m22_session as recorder
 
 
+def test_rehearsal_null_video_reports_original_audit_failure():
+    import exercise_m22_recorder as exercise
+
+    audit = dict(human_verified=False, audit_status="incomplete", video=None,
+                 issues=["invalid_recording:WGC helper did not exit normally"])
+    with pytest.raises(ValueError, match="WGC helper did not exit normally"):
+        exercise._validate_rehearsal(audit, 37)
+
+
 def test_raw_log_alone_is_no_recording(tmp_path):
     folder = tmp_path / "developer_fixture"
     (folder / "raw").mkdir(parents=True)
@@ -91,13 +100,17 @@ def synthetic_video(tmp_path):
     events = [
         dict(event="ready", session=rec["session"], hwnd=42, provider="test", wall_ms=1000, startup_ms=1000, assist_mode="off",
              design_state="empty", sample_mode=False, input_error="", delay_result_ms=0, slow_ms=0),
-        dict(event="present", wall_ms=1004, width=96, height=64, dpi=96, design_state="empty"),
-        dict(event="sketch_point", wall_ms=1400, generation=0),
+        dict(event="present", wall_ms=1004, width=96, height=64, dpi=96, design_state="empty", primary_finished=False),
+        dict(event="sketch_point", wall_ms=1400, generation=0, index=0, point_mm=[0.0, 0.0, 0.0]),
         dict(event="closing_begin", revision=1, generation=1, wall_ms=2090),
         dict(event="close", wall_ms=2110, revision=1)
     ]
     for number, event in enumerate(events, 1):
         event["event_number"] = number
+        event.setdefault("revision", 1)
+        event.setdefault("generation", 0 if number < 4 else 1)
+        event["run"] = 0
+    events[0]["work_id"] = "work-" + rec["session"]
     (folder / recorder.EVENTS).write_text("".join(json.dumps(e)+"\n" for e in events))
     rec["events_sha256"] = recorder.digest(folder / recorder.EVENTS)
     mp4 = folder / recorder.VIDEO
@@ -148,6 +161,41 @@ def test_codec_positive_control_stays_developer_only(synthetic_video):
     assert report["video"]["decoded_frames"] == 11 and report["video"]["max_gap_ms"] == 100
     assert report["issues"][0] == "invalid_recording:developer_material_only"
     assert "no_completed_verified_trial" in report["issues"][-1]
+
+
+@pytest.mark.parametrize("delta_ticks", [20_000_000, 5_000_001])
+def test_monotone_wgc_jump_rejected_at_video_layer(synthetic_video, delta_ticks):
+    folder, client, rec, table = synthetic_video
+    for row in table["timestamps"][4:]:
+        row["wgc_ticks"] += delta_ticks
+    _seal(folder, rec, table)
+    report = _rejected(folder, client)
+    assert report["video"] is None
+    assert "capture_discontinuity" in report["issues"][0] and "WGC" in report["issues"][0]
+
+
+def test_surface_drift_cannot_accumulate_behind_normal_pts(synthetic_video):
+    folder, client, rec, table = synthetic_video
+    for index, row in enumerate(table["timestamps"]):
+        row["wgc_ticks"] += index * 600_000  # 160 ms gaps, 600 ms cumulative divergence
+    _seal(folder, rec, table)
+    report = _rejected(folder, client)
+    assert report["video"] is None and "WGC" in report["issues"][0]
+
+
+def test_raw_wgc_and_pts_must_both_cover_key_operations(synthetic_video):
+    folder, client, rec, table = synthetic_video
+    # Both clocks satisfy the 500 ms continuity limit. Only PTS covers this operation.
+    for row in table["timestamps"][3:]:
+        row["wgc_ticks"] += 3_900_000
+    path = folder / recorder.EVENTS
+    events = [json.loads(line) for line in path.read_bytes().splitlines()]
+    events[2]["wall_ms"] = 1460
+    path.write_text("".join(json.dumps(e) + "\n" for e in events))
+    rec["events_sha256"] = recorder.digest(path)
+    _seal(folder, rec, table)
+    report = _rejected(folder, client)
+    assert report["video"] is None and "uncovered event sketch_point" in report["issues"][0]
 
 
 @pytest.mark.parametrize("case", [

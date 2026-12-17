@@ -183,9 +183,10 @@ def post_pair(w, first, second):
     posted = []
     for message, vk in (first, second):
         assert ex.USER.GetWindowThreadProcessId(HWND(w.hwnd), ct.byref(pid)) and pid.value == w.proc.pid
+        guard = ex.m22_target.check_input(w.proc, w.hwnd, w.exe, w.target)
         before = time.perf_counter_ns()
         ok = ex.USER.PostMessageW(HWND(w.hwnd), message, vk, int(bool(vk)))
-        posted.append(dict(hwnd=w.hwnd, pid=pid.value, msg=message, key=vk, start=before,
+        posted.append(dict(hwnd=w.hwnd, pid=pid.value, msg=message, key=vk, start=before, guard=guard,
                            end=time.perf_counter_ns(), enqueued=bool(ok)))
     ex.write_json(w.folder / "posted.json", posted)
     assert all(m["enqueued"] for m in posted), "not covered: message did not queue"

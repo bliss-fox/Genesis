@@ -254,26 +254,97 @@ def test_d14_stage_blank_client_removes_recursive_samples(tmp_path: Path):
     assert not (dst / "sessions").exists()
 
 
-def test_d14_recheck_script_fails_when_required_files_missing(tmp_path: Path):
+@pytest.fixture(scope="module")
+def m22_sources():
+    roots = {}
+    for key in ("kit", "review"):
+        env = "GENESIS_M22_" + key.upper()
+        assert os.environ.get(env), f"Set {env} to the locked --{key} directory"
+        roots[key] = Path(os.environ[env]).resolve(strict=True)
+    return roots
+
+
+def _delivery_command(command, log):
+    proc = subprocess.run(command, capture_output=True, timeout=120, creationflags=subprocess.CREATE_NO_WINDOW)
+    log.mkdir()
+    (log / "stdout").write_bytes(proc.stdout)
+    (log / "stderr").write_bytes(proc.stderr)
+    result = {"cwd": os.getcwd(), "argv": proc.args, "exit": proc.returncode}
+    (log / "result.json").write_text(json.dumps(result), encoding="utf-8")
+    return proc
+
+
+def _package(bundle, phase, sources, log, *, expected=0):
+    command = [sys.executable, "-B", str(SCRIPTS / "package_m22.py"), str(bundle), phase]
+    for key, path in sources.items():
+        command.extend(["--" + key, str(path)])
+    proc = _delivery_command(command, log)
+    assert proc.returncode == expected, (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
+    return proc
+
+
+@pytest.fixture(scope="module")
+def m22_frozen(tmp_path_factory, m22_sources):
+    root = tmp_path_factory.mktemp("engineering")
+    bundle = root / "bundle"
+    proc = _package(bundle, "--freeze-client", m22_sources, root / "freeze")
+    manifest = json.loads(proc.stdout)
+    assert manifest == json.loads((bundle / "manifest.json").read_bytes())
+    client, version = package_m22.verify_frozen_client_zip(bundle)
+    package_m22.check.unpack_client(bundle, client, root / "unpacked", version)
+    for name in ("SHA256SUMS.txt", "RECHECK.ps1"):
+        shutil.copyfile(bundle / name, root / "freeze" / name)
+    return bundle, package_m22.sha256(client), package_m22.sha256(bundle / "version.json"), manifest["tools"]
+
+
+@pytest.mark.parametrize("key,rel,change,reason", [
+    ("review", "M2.1/check_headless.py", "omit", "missing M2.1 review files"),
+    ("review", "M21a-review-e0e54d7/gate.py", "alter", "M2.1 review digest mismatch"),
+    ("review", "M2.1/cases/tee.json", "omit", "missing M2.1 review files"),
+    ("review", "M2.1/cases/tee.json", "alter", "M2.1 review digest mismatch"),
+    ("kit", "cases/triangle.json", "omit", "kit cases mismatch"),
+    ("kit", "verify_prism.py", "alter", "kit digest mismatch"),
+])
+def test_d14_package_rejects_bad_input(tmp_path, m22_sources, key, rel, change, reason):
+    root = tmp_path / key
+    source = m22_sources[key]
+    names = package_m22.check.KIT if key == "kit" else (
+        p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file())
+    for name in names:
+        if change == "omit" and name == rel:
+            continue
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / name, path)
+    if change == "alter":
+        with (root / rel).open("ab") as f:
+            f.write(b"\n")
+    proc = _package(tmp_path / "out", "--pack-evidence", {**m22_sources, key: root},
+                    tmp_path / "negative", expected=1)
+    error = proc.stderr.decode("utf-8").splitlines()[-1].replace("\\", "/")
+    assert reason in error and rel in error, error
+
+
+@pytest.mark.parametrize("key", ["kit", "review"])
+def test_d14_package_requires_explicit_root(tmp_path, m22_sources, key):
+    other = {k: v for k, v in m22_sources.items() if k != key}
+    proc = _package(tmp_path / "out", "--freeze-client", other, tmp_path / "negative", expected=2)
+    assert f"required: --{key}" in proc.stderr.decode("utf-8")
+
+
+def test_d14_recheck_script_fails_when_required_files_missing(tmp_path: Path, m22_frozen, m22_sources):
     # Reproduces the Round-1 audit negative probe: copy ONLY RECHECK.ps1 + SHA256SUMS.txt
     # into a clean directory (missing version.json, manifest.json, evidence zip, D09)
     # and pass a valid client ZIP -> MUST exit non-zero naming missing required files!
     recheck_dir = tmp_path / "partial_bundle"
     recheck_dir.mkdir()
-    package_m22.write_recheck_script(recheck_dir)
+    bundle, zip_hash, _, _ = m22_frozen
+    for name in ("RECHECK.ps1", "SHA256SUMS.txt"):
+        shutil.copyfile(bundle / name, recheck_dir / name)
     recheck_ps1 = recheck_dir / "RECHECK.ps1"
-    recheck_hash = package_m22.sha256(recheck_ps1)
-    (recheck_dir / "SHA256SUMS.txt").write_text(
-        f"{recheck_hash}  RECHECK.ps1\n"
-        f"{'0' * 64}  version.json\n"
-        f"{'0' * 64}  manifest.json\n"
-        f"{'0' * 64}  Genesis-M2.2-evidence.zip\n",
-        encoding="utf-8",
-    )
-    client_zip = ROOT / "build" / "m22-candidate" / "Genesis-M2.2-x64.zip"
-    if not client_zip.exists():
-        pytest.skip("historical candidate zip not present")
-    proc = subprocess.run(
+    client_zip = bundle / "Genesis-M2.2-x64.zip"
+    assert package_m22.sha256(client_zip) == zip_hash
+    proc = _delivery_command(
         [
             "powershell",
             "-NoProfile",
@@ -283,19 +354,19 @@ def test_d14_recheck_script_fails_when_required_files_missing(tmp_path: Path):
             str(recheck_ps1),
             "-Client",
             str(client_zip),
+            "-Kit",
+            str(m22_sources["kit"]),
             "-Python",
             sys.executable,
         ],
-        capture_output=True,
-        timeout=120,
-        creationflags=subprocess.CREATE_NO_WINDOW,
+        tmp_path / "partial",
     )
     combined = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
     assert proc.returncode != 0, (
         "RECHECK.ps1 MUST exit non-zero when required bundle files / D09 evidence are missing!\n"
         f"{combined}"
     )
-    assert "Missing" in combined or "missing" in combined
+    assert "Missing required Genesis-M2.2-evidence.zip" in combined
 
 
 def test_d12_audit_session_flags_zero_run_and_orphan_run_as_incomplete(tmp_path: Path):
@@ -330,20 +401,11 @@ def test_d12_audit_session_flags_zero_run_and_orphan_run_as_incomplete(tmp_path:
     assert any("orphan_run_file_without_start" in issue for issue in r_orphan["issues"])
 
 
-def test_d14_pack_evidence_preserves_frozen_client_zip_unchanged(tmp_path: Path):
+def test_d14_pack_evidence_preserves_frozen_client_zip_unchanged(tmp_path: Path, m22_frozen, m22_sources):
     # Verify package_m22 --freeze-client then --pack-evidence NEVER mutates Genesis-M2.2-x64.zip!
-    bundle = tmp_path / "bundle"
-    proc1 = subprocess.run(
-        [sys.executable, str(SCRIPTS / "package_m22.py"), str(bundle), "--freeze-client"],
-        capture_output=True,
-        timeout=120,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    assert proc1.returncode == 0, (proc1.stdout + proc1.stderr).decode("utf-8", errors="replace")
+    bundle, zip_hash_1, ver_hash_1, tools = m22_frozen
     zip_path = bundle / "Genesis-M2.2-x64.zip"
     ver_path = bundle / "version.json"
-    zip_hash_1 = package_m22.sha256(zip_path)
-    ver_hash_1 = package_m22.sha256(ver_path)
 
     # Create minimal required docs & dummy evidence file, then run --pack-evidence
     (bundle / "VERDICT.md").write_text("# Verdict\n", encoding="utf-8")
@@ -352,15 +414,12 @@ def test_d14_pack_evidence_preserves_frozen_client_zip_unchanged(tmp_path: Path)
     (bundle / "evidence" / "dummy.txt").write_text("ok\n", encoding="utf-8")
     time.sleep(1.1)  # ensure wall-clock second ticks so any accidental regeneration would change built_utc!
 
-    proc2 = subprocess.run(
-        [sys.executable, str(SCRIPTS / "package_m22.py"), str(bundle), "--pack-evidence"],
-        capture_output=True,
-        timeout=120,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    assert proc2.returncode == 0, (proc2.stdout + proc2.stderr).decode("utf-8", errors="replace")
+    _package(bundle, "--pack-evidence", m22_sources, tmp_path / "pack")
     assert package_m22.sha256(zip_path) == zip_hash_1, "Client ZIP was regenerated by --pack-evidence!"
     assert package_m22.sha256(ver_path) == ver_hash_1, "version.json was regenerated by --pack-evidence!"
     manifest = json.loads((bundle / "manifest.json").read_bytes())
     assert manifest["client_zip_sha256"] == zip_hash_1
     assert (bundle / "Genesis-M2.2-evidence.zip").is_file()
+    assert manifest["tools"] == tools
+    assert {k.removeprefix("review/"): v for k, v in tools.items() if k.startswith("review/")} == package_m22.REVIEW
+    assert {k: tools[k] for k in package_m22.check.KIT} == package_m22.check.KIT

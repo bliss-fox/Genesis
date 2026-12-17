@@ -33,6 +33,16 @@ pytestmark = pytest.mark.skipif(os.getenv("GENESIS_WINDOW") != "1", reason="requ
 
 
 class BlankWindow(LiveDriver):
+    def after_input(self):
+        # PostMessage can return before the viewer pumps the orbit. A previously
+        # rendered frame may still be in the journal. Fence this HWND first.
+        cursor = self.rows()[-1]["wall_ms"]
+        self.send(WM_KEYUP, 0x87)  # inert F24 release
+        marker = self.wait("key_message", message=WM_KEYUP, vk=0x87, since_ms=cursor)
+        frame = self.present(since_ms=marker["wall_ms"])
+        assert frame["event_number"] > marker["event_number"]
+        return frame
+
     def overlay_center(self, frame, name):
         x, y, w, h = frame["overlays"][name]
         return round(x + w / 2), round(y + h / 2)
@@ -186,7 +196,7 @@ def test_d02_workplane_reprojection_oblique_back_zoom_resize_and_hud_priority(m2
         w.send(WM_RBUTTONDOWN, 2, (720, 450))
         w.send(WM_MOUSEMOVE, 2, (720 + 628, 450))  # ~3.14 rad
         w.send(WM_RBUTTONUP, 0, (720 + 628, 450))
-        f_back = w.present()
+        f_back = w.after_input()
         assert f_back["at"][2] < 0, "did not orbit to back view"
         for pt in world_pts[4:8]:
             px = tuple(map(round, project_world_mm(f_back, pt)))
@@ -196,12 +206,12 @@ def test_d02_workplane_reprojection_oblique_back_zoom_resize_and_hud_priority(m2
         w.key(ord("1"))
         w.present(at=[0, 0, 1])
         w.send(WM_MOUSEWHEEL, (120 << 16), (480, 450))
+        w.after_input()
         f960 = w.resize_client(960, 900)
         # Click a HUD overlay (top bar at y=25) -> must NOT place a vertex!
         before_count = f960["creation_points"]
         w.click((400, 25))
-        time.sleep(0.05)
-        assert w.present()["creation_points"] == before_count, "HUD click dropped a sketch point!"
+        assert w.after_input()["creation_points"] == before_count, "HUD click dropped a sketch point!"
         for pt in world_pts[8:12]:
             px = tuple(map(round, project_world_mm(f960, pt)))
             w.click(px)
@@ -210,7 +220,7 @@ def test_d02_workplane_reprojection_oblique_back_zoom_resize_and_hud_priority(m2
         w.send(WM_RBUTTONDOWN, 2, (480, 450))
         w.send(WM_MOUSEMOVE, 2, (480 + 314, 450))
         w.send(WM_RBUTTONUP, 0, (480 + 314, 450))
-        f_edge = w.present()
+        f_edge = w.after_input()
         cnt_before = f_edge["creation_points"]
         w.click((480, 450))
         rej = w.wait("creation_reject")
@@ -248,7 +258,7 @@ def test_d03_d05_d06_d09_triangle_and_concave_wing_end_to_end_physics(m22_blank_
         # Verify first-hinge face projection on oblique front view:
         # clicking visible front face projects orthogonally along +Z normal to Z=0 (NOT ray-at-Z=0!).
         w.key(VK_HOME)
-        f_obl = w.present()
+        f_obl = w.after_input()
         w.key(ord("P"))
         w.present(creation_stage="place_hinge")
         # Click exterior empty space -> rejected
@@ -315,7 +325,7 @@ def test_d03_d05_d06_d09_triangle_and_concave_wing_end_to_end_physics(m22_blank_
 
         # Pick inside concave notch (72, 60, 0) in front view -> must return empty pick!
         w.key(ord("1"))
-        f_front = w.present()
+        f_front = w.after_input()
         notch_px = tuple(map(round, project_world_mm(f_front, [72, 60, 0])))
         w.click(notch_px)
         pick_ev = w.wait("pick", x=notch_px[0], y=notch_px[1])

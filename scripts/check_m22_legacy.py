@@ -45,7 +45,9 @@ def startup(out, client):
                 not f["hinge_id"] and f["trajectory"] != "passed" and f["evaluation"] != "passed", "false start")
         w.shot(w.folder / "empty.png")
         w.click((635, 445))
-        w.wait("sketch_point", index=0)
+        first = w.wait("sketch_point", index=0)
+        begin, = [r for r in w.rows() if r["event"] == "creation_begin"]
+        require(first["input_ms"] <= begin["wall_ms"] <= first["wall_ms"], "first click clock reversed")
         require(not any(r["event"] in {"start", "commit"} for r in w.rows()), "empty action wrote history")
     app = client / "Genesis.exe"
     for name in ("start", "tee"):
@@ -57,6 +59,12 @@ def startup(out, client):
             w.move(tuple(map(round, frame["pin_px"])))
             w.present(hover=frame["hinge_id"])
             w.shot(w.folder / "sample.png")
+            pin = tuple(map(round, frame["pin_px"]))
+            w.click(pin)
+            hit = w.wait("pick", since_ms=frame["wall_ms"], x=pin[0], y=pin[1])
+            require(hit["id"] == frame["hinge_id"], f"{name} missed hinge")
+            w.wait("pointer_up", since_ms=hit["wall_ms"])
+            w.present(revision=1, run=0)
             if name == "start":
                 _, result = w.run_trial(1)
             else:
@@ -128,7 +136,7 @@ def main():
             dest = root / "build/world" / path.name
             shutil.copyfile(path, dest)
             require(digest(dest) == version["sha256"][path.name], "gate copy changed")
-        for name in ("exercise_viewer", "check_viewer", "capture_m22", "record_m22_session", "recheck_m22"):
+        for name in ("exercise_viewer", "check_viewer", "capture_m22", "record_m22_session", "recheck_m22", "m22_target"):
             shutil.copyfile(SCRIPTS / f"{name}.py", root / "scripts" / f"{name}.py")
         shutil.copytree(client / "cases", root / "apps/world_viewer/cases")
         run(out, "gate", gate, folder, "--app", app, cwd=root)
