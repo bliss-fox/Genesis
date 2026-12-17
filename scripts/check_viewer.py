@@ -84,6 +84,16 @@ def projection_errors(event, view, pose):
     return errors
 
 
+def _expect(row, where, name, expected):
+    actual = row.get(name)
+    require(identical(actual, expected),
+            f"{where} {row['event']}.{name} expected {expected!r}, actual {actual!r}")
+
+
+def is_numbered_session(events):
+    return any("event_number" in row or "sample_mode" in row for row in events)
+
+
 def check_release(row, record, done, where):
     require(type(row.get("done")) is bool and (not done or row["done"]),
             f"{where}: release.done expected monotone bool, actual {row.get('done')!r}")
@@ -95,7 +105,15 @@ def check_release(row, record, done, where):
 def check_present_tick(row, record, prior, where):
     """The UI reads the slot, primary_finished, done and published in that order."""
     frames = record["snapshots"]
-    step = record["simulation"]["step_us"]
+    sim = record["simulation"]
+    step, steps = sim["step_us"], sim["steps"]
+    require(type(step) is int and step > 0 and type(steps) is int and steps >= 0,
+            f"{where}: invalid simulation step_us={step!r}, steps={steps!r}")
+    total = steps + 1
+    require(type(frames) is list and 0 < len(frames) <= total,
+            f"{where}: invalid report snapshots count")
+    require(type(frames[0].get("time_us")) is int and frames[0]["time_us"] == 0,
+            f"{where}: report snapshot 0 time_us expected 0, actual {frames[0].get('time_us')!r}")
     previous = prior["time_us"] if prior else 0
     published = prior["published"] if prior else 0
     n, t = row.get("published"), row.get("time_us")
@@ -104,11 +122,14 @@ def check_present_tick(row, record, prior, where):
     require(n <= len(frames),
             f"{where}: present.published requires report frames expected >= {n}, actual {len(frames)}, "
             f"displayed time_us={t!r}, report end={frames[-1]['time_us']}")
-    require(type(step) is int and step > 0 and type(t) is int and previous <= t <= frames[-1]["time_us"]
+    require(type(t) is int and previous <= t <= frames[-1]["time_us"]
             and t % step == 0 and (t == 0 or t // step < n),
             f"{where}: present.time_us expected published tick {previous}..{frames[-1]['time_us']} "
             f"step {step} published={n}, actual {t!r}")
-    frame = frames[t // step]
+    idx = t // step
+    frame = frames[idx]
+    require(type(frame.get("time_us")) is int and frame["time_us"] == idx * step,
+            f"{where}: report snapshot {idx} time_us expected {idx * step}, actual {frame.get('time_us')!r}")
     for key in ("time_us", "rotation_wxyz", "com_m"):
         if not identical(row.get(key), frame[key]):
             raise ValueError(f"{where}: full record mismatch, present.{key} "
@@ -121,7 +142,13 @@ def check_present_tick(row, record, prior, where):
         require(t >= earliest, f"{where}: present.time_us expected >= {earliest}, actual {t}, "
                 f"previous event {prior['event_number']} published={published}")
 
-    total = record["simulation"]["steps"] + 1
+    # trial.hpp sets primary_finished=true before publishing slot N-1, and main.cpp calls
+    # read_latest() before sampling primary_finished. Exclude truncated reports and steps==0.
+    if len(frames) == total and total > 1 and idx == total - 1:
+        require(row["primary_finished"],
+                f"{where}: present.primary_finished expected True after displaying final slot "
+                f"{idx}/{total - 1} (time_us={t}, published={n}/{total}), actual False")
+
     if record["status"] == "completed":
         # The final callback sets primary_finished before publishing its slot.
         for flag, minimum in (("primary_finished", total - 1), ("done", total)):
@@ -133,6 +160,185 @@ def check_present_tick(row, record, prior, where):
             require(not row["primary_finished"],
                     f"{where}: present.primary_finished expected False for cancelled prefix "
                     f"{len(frames)}/{total}, actual True")
+        else:
+            # Entering the final primary callback requires all prior N-1 slots to be published.
+            require(not row["primary_finished"] or n >= total - 1,
+                    f"{where}: present.primary_finished=True for full-length cancelled run "
+                    f"({len(frames)}/{total}), published expected >= {total - 1}, actual {n}")
+
+
+def check_trial_chronology(rows, records, *, on_present=None):
+    """Single shared trial-chronology audit for numbered M2.2 sessions."""
+    ready, = (e for e in rows if e["event"] == "ready")
+    session = ready["session"]
+    starts, releases, revokes, results = {}, {}, {}, {}
+    for row in rows:
+        kind = row["event"]
+        if kind == "start":
+            rid = row["run"]
+            require(rid not in starts, f"session {session}: duplicate start run {rid}")
+            starts[rid] = row
+        elif kind == "release":
+            rid = row["run"]
+            require(rid not in releases, f"session {session}: duplicate release run {rid}")
+            releases[rid] = row
+        elif kind == "result_revoke":
+            rid = row["result_run"]
+            require(rid not in revokes, f"session {session}: duplicate result_revoke run {rid}")
+            revokes[rid] = row
+        elif kind == "result":
+            rid = row["result_run"]
+            require(rid not in results, f"session {session}: duplicate result run {rid}")
+            results[rid] = row
+    require(starts.keys() == releases.keys() == results.keys() == records.keys(),
+            f"session {session}: incomplete run bindings "
+            f"(starts={sorted(starts)}, releases={sorted(releases)}, "
+            f"results={sorted(results)}, records={sorted(records)})")
+
+    for rid, rec in records.items():
+        st, res = starts[rid], results[rid]
+        where = f"session {session} run_id {st['run_id']} result event {res['event_number']}"
+        require(rec["status"] == res["status"],
+                f"{where}: report status {rec['status']!r} disagrees with result status {res['status']!r}")
+        sim = rec["simulation"]
+        step, steps = sim["step_us"], sim["steps"]
+        require(type(step) is int and step > 0 and type(steps) is int and steps >= 0,
+                f"{where}: invalid simulation step_us={step!r}, steps={steps!r}")
+        total = steps + 1
+        frames = rec["snapshots"]
+        require(type(frames) is list and 0 < len(frames) <= total, f"{where}: invalid report snapshots count")
+        if rec["status"] == "completed":
+            require(len(frames) == total, f"{where}: truncated completed report {len(frames)}/{total}")
+        for i, item in enumerate(frames):
+            require(type(item.get("time_us")) is int and item["time_us"] == i * step,
+                    f"{where}: snapshot {i} time_us expected {i * step}, actual {item.get('time_us')!r}")
+
+    design = ready["design_state"]
+    state = "design" if design == "hinged" else design
+    evaluation = trajectory = "incomplete" if design == "invalid" else ""
+    verdict_run = None
+    stop_context = None
+    runs = {}
+
+    for row in rows:
+        kind, rid = row["event"], row["run"]
+        if kind == "commit":
+            design = row["design_state"]
+            state = "design" if design == "hinged" else design
+            evaluation = trajectory = ""
+            verdict_run = None
+            stop_context = None
+        elif kind == "start":
+            runs[rid] = {
+                "prior": None,
+                "skipped": 0,
+                "primary_finished": False,
+                "done": False,
+                "primary_finished_src": None,
+                "done_src": None,
+            }
+            state = "running"
+            evaluation = trajectory = "incomplete"
+            verdict_run = rid
+            stop_context = None
+        elif kind == "result_revoke":
+            state = "design"
+            verdict_run = None
+            stop_context = None
+        elif kind == "result":
+            target = row["result_run"]
+            # finish() only runs after worker set done=true (and primary_finished=true).
+            # Update only target's state so late results never bleed into a newer active run.
+            tstate = runs[target]
+            if not tstate["done"]:
+                tstate["done"] = True
+                tstate["done_src"] = ("result", row["event_number"])
+            if not tstate["primary_finished"]:
+                tstate["primary_finished"] = True
+                tstate["primary_finished_src"] = ("result", row["event_number"])
+            if row["applied"]:
+                state, evaluation, trajectory = row["status"], row["evaluation"], row["trajectory"]
+                stop_context = None
+        if kind not in ("present", "release"):
+            continue
+
+        scope = f"session {session}"
+        if rid:
+            scope += f" run_id {starts[rid]['run_id']}"
+        where = f"{scope} event {row['event_number']}"
+        if kind == "release":
+            rstate = runs[rid]
+            prior = rstate["prior"]
+            _expect(row, where, "time_us", prior["time_us"] if prior else 0)
+            _expect(row, where, "skipped", rstate["skipped"])
+            check_release(row, records[rid], rstate["done"], where)
+            if row["done"] and not rstate["done"]:
+                rstate["done"] = True
+                rstate["done_src"] = ("release", row["event_number"])
+            # Normal Space release executes request_stop() and state="stopping" when !active->done.
+            # A cancelled final status proves request_stop() ran here; otherwise the worker may have
+            # finished between logging release.done=False and checking !active->done.
+            if row.get("reason") == "space" and state == "running" and not row["done"]:
+                if records[rid]["status"] == "cancelled":
+                    state = "stopping"
+                    stop_context = {
+                        "run": rid,
+                        "run_id": starts[rid]["run_id"],
+                        "release_event": row["event_number"],
+                        "result_event": results[rid]["event_number"],
+                    }
+                else:
+                    state = ("running", "stopping")
+                    stop_context = None
+            else:
+                stop_context = None
+            continue
+
+        _expect(row, where, "design_state", design)
+        verdict_where = (where if rid or not verdict_run else
+                         f"{where} verdict context run_id {starts[verdict_run]['run_id']}")
+        _expect(row, verdict_where, "evaluation", evaluation)
+        _expect(row, verdict_where, "trajectory", trajectory)
+        states = state if isinstance(state, tuple) else (state,)
+        if row.get("state") not in states:
+            if stop_context is not None:
+                raise ValueError(
+                    f"{verdict_where}: present.state expected 'stopping' after space release event "
+                    f"{stop_context['release_event']} leading to cancelled result event "
+                    f"{stop_context['result_event']}, actual {row.get('state')!r}"
+                )
+            raise ValueError(f"{verdict_where}: present.state expected {states}, actual {row.get('state')!r}")
+        if isinstance(state, tuple):
+            state = row["state"]
+
+        if rid:
+            rstate = runs[rid]
+            record = records[rid]
+            step = record["simulation"]["step_us"]
+            prior = rstate["prior"]
+            check_present_tick(row, record, prior, where)
+            previous = prior["time_us"] if prior else 0
+            rstate["skipped"] += max(0, (row["time_us"] - previous) // step - 1)
+            _expect(row, where, "skipped", rstate["skipped"])
+            for key in ("done", "primary_finished"):
+                if rstate[key] and not row[key]:
+                    src_kind, src_ev = rstate[key + "_src"]
+                    raise ValueError(
+                        f"{where}: present.{key} expected True (monotone after {src_kind} event {src_ev}), "
+                        f"actual {row.get(key)!r}"
+                    )
+            if row["primary_finished"] and not rstate["primary_finished"]:
+                rstate["primary_finished"] = True
+                rstate["primary_finished_src"] = ("present", row["event_number"])
+            if row["done"] and not rstate["done"]:
+                rstate["done"] = True
+                rstate["done_src"] = ("present", row["event_number"])
+            rstate["prior"] = row
+        else:
+            for key in ("time_us", "published", "skipped", "done", "primary_finished"):
+                _expect(row, where, key, False if key in ("done", "primary_finished") else 0)
+        if on_present is not None:
+            on_present(row, design, rid, where)
 
 
 def match_report(raw, expected, displayed, *, release=None, session=None):
@@ -301,7 +507,7 @@ def check_authority(events, label):
 
 def check_shutdown(events, label="session"):
     """New logs give the exact close boundary, including synchronous WM_CLOSE."""
-    if not any("event_number" in row or "sample_mode" in row for row in events):
+    if not is_numbered_session(events):
         return  # older unnumbered M2.1 sessions
     check_authority(events, label)
     first, = [i for i, r in enumerate(events) if r["event"] == "closing_begin"]
@@ -365,8 +571,9 @@ def audit(folder, exe):
     data = read(folder / "input.json")
     fixture = next((p.stem for p in CASES.glob("*.json") if read(p) == data), "custom")
     expected = reference(exe, folder / "input.json")
-    events = [decode(line) for line in (folder / "events.jsonl").read_bytes().splitlines()]
-    check_shutdown(events)
+    events = [decode(line) for line in (folder / "events.jsonl").read_bytes().splitlines() if line.strip()]
+    numbered = is_numbered_session(events)
+    check_shutdown(events, folder.name)
     require(any(row["event"] == "present" for row in events), "no recorded Present")
     require(events[-1]["event"] == "close", "incomplete session")
     require(np.all(np.diff([row["wall_ms"] for row in events]) >= 0), "event time regressed")
@@ -424,6 +631,51 @@ def audit(folder, exe):
     active = generation = latest = 0
     starts, frames, results, releases = {}, {}, {}, {}
     viewports, errors = set(), []
+    if numbered:
+        raw_reports, records, statuses = {}, {}, {}
+        for row in events:
+            if row["event"] == "start":
+                starts[row["run"]] = row["wall_ms"]
+            elif row["event"] == "result":
+                results[row["result_run"]] = row["status"], row["evaluation"], row["trajectory"]
+        require({p.name for p in folder.glob("run-*.json")} == {f"run-{r}.json" for r in starts},
+                "missing or unexpected report")
+        require(starts and results.keys() == starts.keys(), "missing trial, release or terminal event")
+        for run in starts:
+            raw = read(folder / f"run-{run}.json")
+            raw_reports[run] = raw
+            statuses[run] = match_report(raw, expected, [])
+            require(statuses[run] == results[run], "result event disagrees with raw report")
+            records[run], = raw["records"]
+        check_trial_chronology(events, records)
+        frames = {run: [] for run in starts}
+        for row in events:
+            if row["event"] != "present":
+                continue
+            require(row["hover"] in ids and row["selected"] in ids, "unknown object ID")
+            time_us = row["time_us"]
+            require(type(time_us) is int and time_us % step == 0 and 0 <= time_us // step < len(poses),
+                    "not a valid main tick")
+            pose = poses[time_us // step]
+            for key in ("com_m", "rotation_wxyz"):
+                require(identical(row[key], pose[key]), f"{key} differs from CLI at {time_us} us")
+            if row["run"]:
+                frames[row["run"]].append(row)
+            viewports.add(f"{row['width']}x{row['height']}@{row['dpi']}dpi")
+            errors.append(projection_errors(row, view, pose))
+        peak = np.max(errors, axis=0)
+        print(f"  Present={len(errors)} {sorted(viewports)} max_px pin={peak[0]:.6f} vertex={peak[1]:.6f}")
+        for run, start_ms in starts.items():
+            raw, status = raw_reports[run], statuses[run]
+            if status[0] == "completed":
+                require(frames[run] and frames[run][-1]["time_us"] == end_us, "incomplete display")
+                if end_us >= 1_000_000:
+                    require(any(0 < f["time_us"] < end_us and not f["primary_finished"] and not f["done"]
+                                for f in frames[run]), "no live primary frame before completion")
+            print("  run", run, *status, f"raw_frames={len(raw['records'][0]['snapshots'])}",
+                  metrics(frames[run], start_ms, end_us))
+        return
+
     for row in events:
         kind, run = row["event"], row["run"]
         if kind == "closing_begin":

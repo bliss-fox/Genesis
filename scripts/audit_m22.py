@@ -7,7 +7,7 @@ import math
 from pathlib import Path, PureWindowsPath
 import subprocess
 
-from check_viewer import check_present_tick, check_release, check_shutdown
+from check_viewer import check_shutdown, check_trial_chronology
 from recheck_m22 import decode, identical, require
 
 
@@ -409,75 +409,12 @@ def check_presentation(rows, views, records):
     ready, = (e for e in rows if e["event"] == "ready")
     session = ready["session"]
     check_build_history(rows, session)
-    design = ready["design_state"]
-    state = "design" if design == "hinged" else design
-    evaluation = trajectory = "incomplete" if design == "invalid" else ""
-    verdict_run = None
-    for row in rows:
-        kind, rid = row["event"], row["run"]
-        if kind == "commit":
-            design = row["design_state"]
-            state = "design" if design == "hinged" else design
-            evaluation = trajectory = ""
-            verdict_run = None
-        elif kind == "start":
-            prior = None
-            skipped = 0
-            finished = done = False
-            state = "running"
-            evaluation = trajectory = "incomplete"
-            verdict_run = rid
-        elif kind == "result_revoke":
-            state = "design"
-            verdict_run = None
-        elif kind == "result" and row["applied"]:
-            state, evaluation, trajectory = row["status"], row["evaluation"], row["trajectory"]
-            if rid and row["result_run"] == rid:
-                done = finished = True
-        if kind not in ("present", "release"):
-            continue
-        scope = f"session {session}"
-        if rid:
-            scope += f" run_id {session}-{rid}"
-        where = f"{scope} event {row['event_number']}"
-        if kind == "release":
-            _expect(row, where, "time_us", prior["time_us"] if prior else 0)
-            _expect(row, where, "skipped", skipped)
-            check_release(row, records[rid], done, where)
-            # The worker can finish between logging done and requesting stop.
-            if state == "running" and not row["done"]:
-                state = ("running", "stopping")
-            continue
 
-        _expect(row, where, "design_state", design)
-        verdict_where = (where if rid or not verdict_run else
-                         f"{where} verdict context run_id {session}-{verdict_run}")
-        _expect(row, verdict_where, "evaluation", evaluation)
-        _expect(row, verdict_where, "trajectory", trajectory)
-        states = state if isinstance(state, tuple) else (state,)
-        require(row.get("state") in states, f"{verdict_where}: present.state expected {states}, actual {row.get('state')!r}")
-        if isinstance(state, tuple):
-            state = row["state"]
-
-        if rid:
-            record = records[rid]
-            step = record["simulation"]["step_us"]
-            check_present_tick(row, record, prior, where)
-            previous = prior["time_us"] if prior else 0
-            skipped += max(0, (row["time_us"] - previous) // step - 1)
-            _expect(row, where, "skipped", skipped)
-            for key, already in (("done", done), ("primary_finished", finished)):
-                require(not already or row[key],
-                        f"{where}: present.{key} expected monotone bool, actual {row.get(key)!r}")
-            finished, done = row["primary_finished"], row["done"]
-            prior = row
-        else:
-            for key in ("time_us", "published", "skipped", "done", "primary_finished"):
-                _expect(row, where, key, False if key in ("done", "primary_finished") else 0)
+    def check_view_binding(row, design, rid, where):
         if design in ("empty", "invalid"):
             require(not rid and not any(k in row for k in ("com_m", "rotation_wxyz", "geometry_key", "geometry_revision")),
                     f"{where}: unexpected pose without a part")
-            continue
+            return
         view = views[row["revision"]]
         _expect(row, where, "geometry_revision", view["geometry"]["revision"])
         _expect(row, where, "geometry_key", view["mesh"]["geometry_key"])
@@ -488,6 +425,8 @@ def check_presentation(rows, views, records):
         if not rid:
             _expect(row, where, "com_m", view["geometry"]["com_m"])
             _expect(row, where, "rotation_wxyz", [1., 0., 0., 0.])
+
+    check_trial_chronology(rows, records, on_present=check_view_binding)
 
 
 def read_events(folder):
