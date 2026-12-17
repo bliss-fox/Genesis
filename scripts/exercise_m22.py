@@ -640,7 +640,7 @@ def run_suite(out_root: Path, viewer_dir: Path, cli_exe: Path, record_movie: boo
 
     labels = ("triangle_left", "triangle_right", "triangle_undo_left", "mirror", "dense", "thick",
               "wing", "reverse_wing", "compat_l", "collinear")
-    for name, (start, result) in zip(labels, audit_history(phys_dir), strict=True):
+    for name, (start, result) in zip(labels, audit_history(phys_dir, strict_window=True), strict=True):
         require(result["applied"] and result["status"] == "completed", f"{name}: not completed")
         run_id, rev, grev = start["run"], start["revision"], start["geometry_revision"]
         phys_results[name] = independent_prism_analysis(
@@ -673,7 +673,7 @@ def run_suite(out_root: Path, viewer_dir: Path, cli_exe: Path, record_movie: boo
         w.run_trial(3)
     hep_results = {}
     labels = ("heptagon_left", "heptagon_right", "heptagon_undo_left")
-    for name, (start, result) in zip(labels, audit_history(hep_dir), strict=True):
+    for name, (start, result) in zip(labels, audit_history(hep_dir, strict_window=True), strict=True):
         require(result["applied"] and result["status"] == "completed", f"{name}: not completed")
         run_id, rev, grev = start["run"], start["revision"], start["geometry_revision"]
         hep_results[name] = independent_prism_analysis(

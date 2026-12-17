@@ -456,7 +456,7 @@ def _verify_metadata(folder, client_dir, rec, events):
 def _verify_runs(raw, cli, kit, audited):
     from audit_m22 import audit_history, verify_record
 
-    pairs = audit_history(raw)
+    pairs = audit_history(raw, strict_window=True)
     verify_kit(kit)
     check = runpy.run_path(str(kit / "verify_prism.py"))["check"]
     for start, result in pairs:

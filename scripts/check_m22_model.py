@@ -217,7 +217,7 @@ def _ticket(folder, lines, rows, revision, action, weights, model_id):
 
 
 def _control_trials(folder, cli, kit):
-    pairs = history.audit_history(folder)
+    pairs = history.audit_history(folder, strict_window=True)
     require(len(pairs) == 2 and all(r["applied"] and r["status"] == "completed" for _, r in pairs),
             "expected two applied complete trials")
     outputs = []

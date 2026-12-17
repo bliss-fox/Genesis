@@ -164,7 +164,7 @@ def main():
     count = 0
     for log in sorted(folder.rglob("events.jsonl")):
         events = legacy.rows(log)
-        check_shutdown(events)
+        check_shutdown(events, log.parent.name, folder=log.parent, exe=cli, strict_window=True)
         runtime = read(log.parent / "runtime.json")
         ready, = [r for r in events if r["event"] == "ready"]
         require(runtime["hwnd"] == ready["hwnd"] and ready["session"].endswith("-" + str(runtime["pid"])),

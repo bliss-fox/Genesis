@@ -160,7 +160,7 @@ def audit(folder, exe, hashes):
     actions, past, future = [], [], []
     revision, active, verdict = 1, 0, ("", "")
     generation, draft, draft_serial = 0, 0, 0
-    check_shutdown(events)
+    check_shutdown(events, folder.name, folder=folder, exe=exe, strict_window=True)
     live = set()
     errors = []
     draft_errors = []

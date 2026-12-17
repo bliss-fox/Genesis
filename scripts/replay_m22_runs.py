@@ -132,6 +132,10 @@ def explicit_history(folder, rows, ready, *, strict_window=False):
             view = views[rev]
             same(row, view, IDENTITY, str(folder))
             check_pivot(view["design"]["hinge"]["pivot_mm"], row["pivot_mm"], str(folder))
+            if strict_window or "design_state" in row:
+                require(row.get("design_state") == view["state"] == "hinged",
+                        f"{folder}: {kind}.design_state expected 'hinged' for sample R{rev}, "
+                        f"actual {row.get('design_state')!r}")
             require(row["geometry_revision"] == view["geometry"]["revision"] and
                     row["geometry_key"] == view["mesh"]["geometry_key"] and
                     row["part_id"] == view["design"]["part"]["id"] and

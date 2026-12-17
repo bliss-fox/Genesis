@@ -301,6 +301,9 @@ def _prepare_legacy_case(src, dst, rows, monkeypatch, *, completed=False, fill_w
             item.setdefault("slow_ms", 0)
             if fill_window_fields:
                 item.setdefault("delay_result_ms", 0)
+        elif item.get("event") == "start":
+            if fill_window_fields and ready_sm is not None:
+                item.setdefault("design_state", "hinged")
         elif item.get("event") == "present":
             item.setdefault("hover", "")
             item.setdefault("selected", "")
@@ -726,11 +729,19 @@ def test_m22_protocol_contradictions_and_window_fields(tmp_path, monkeypatch, en
     with pytest.raises(ValueError, match=r"contradiction|M2\.1|M2\.2|protocol"):
         cv_fn() if entry == "check_viewer" else rc_fn()
 
-    # 4. Numbered M2.2 window log missing sample_mode on present -> rejected.
-    cv_fn, rc_fn = _prepare_legacy_case(m22_src, tmp_path / "m22_missing_sm", m22_rows, monkeypatch,
+    # 4. Numbered M2.2 window log with valid ready.delay_result_ms=0 but missing sample_mode on warmup present #1 ->
+    # first mismatch must hit event 1 present.sample_mode (never delay_result_ms).
+    warmup_present = dict(m22_rows[2], run=0, generation=0, state="design", evaluation="", trajectory="",
+                          time_us=0, published=0, skipped=0, done=False, primary_finished=False)
+    warmup_rows = [warmup_present, dict(m22_rows[0], delay_result_ms=0), dict(m22_rows[1], design_state="hinged"),
+                   dict(m22_rows[2], sample_mode=True), m22_rows[3], m22_rows[4],
+                   dict(m22_rows[5], sample_mode=True), m22_rows[6], m22_rows[7]]
+    warmup_rows = sequence(warmup_rows)
+    warmup_rows[0].pop("sample_mode", None)
+    cv_fn, rc_fn = _prepare_legacy_case(m22_src, tmp_path / "m22_missing_sm", warmup_rows, monkeypatch,
                                         completed=True, fill_window_fields=False,
                                         version_product="Genesis M2.2")
-    with pytest.raises(ValueError, match=r"sample_mode|delay_result_ms"):
+    with pytest.raises(ValueError, match=r"event 1.*present\.sample_mode"):
         cv_fn() if entry == "check_viewer" else rc_fn()
 
     # 5. sample_mode on an event other than ready/present -> rejected by check_shutdown.
@@ -802,11 +813,16 @@ def test_delay_result_ms_contract_and_legal_delayed_paths(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match=r"delay_result_ms"):
         rc_fn()
 
-    # 3. Legal positive delay (900 ms) settled AFTER release (retired, applied=True).
+    # 3. Legal positive delay (900 ms) settled AFTER release with reachable steady_clock interval (>= 900 ms).
     retired_ok = sequence([dict(ready, delay_result_ms=900), start, frame, release, result, idle, closing, close])
+    retired_ok[3]["wall_ms"] = 100.0
+    retired_ok[4]["wall_ms"] = 1000.0
+    retired_ok[5]["wall_ms"] = 1001.0
+    retired_ok[6]["wall_ms"] = 1002.0
+    retired_ok[7]["wall_ms"] = 1003.0
     assert len(explicit_history(src, retired_ok, retired_ok[0])) == 1
 
-    # 4. Legal positive delay (900 ms) revoked on focus + release -> cancelled retired result (applied=False).
+    # 4. Legal positive delay (900 ms) revoked on focus + release -> cancelled retired result (applied=False, >= 900 ms).
     rev_dir = tmp_path / "rev"
     rev_dir.mkdir()
     r0, st0, fr0, rel0, rev0, res0, id0, cl0, cls0 = sample(rev_dir, count=4, revoked=True)
@@ -814,9 +830,14 @@ def test_delay_result_ms_contract_and_legal_delayed_paths(tmp_path, monkeypatch)
     rel0 = dict(rel0, reason="focus", time_us=2 * 375, skipped=1)
     rev_active = dict(rev0, run=1, generation=1)
     rev_rows = sequence([dict(r0, delay_result_ms=900), st0, fr0, rev_active, rel0, res0, id0, cl0, cls0])
+    rev_rows[4]["wall_ms"] = 4340.1437
+    rev_rows[5]["wall_ms"] = 5240.5802
+    rev_rows[6]["wall_ms"] = 5250.0
+    rev_rows[7]["wall_ms"] = 5273.4416
+    rev_rows[8]["wall_ms"] = 5273.7279
     assert len(explicit_history(rev_dir, rev_rows, rev_rows[0])) == 1
 
-    # 5. Legal positive delay (900 ms) late retired run 1 arriving during active run 2.
+    # 5. Legal positive delay (900 ms) late retired run 1 arriving during active run 2 (>= 900 ms for each run).
     late_dir = tmp_path / "late"
     late_dir.mkdir()
     r0, st0, fr0, rel0, res0, id0, cl0, cls0 = sample(late_dir, count=4)
@@ -830,6 +851,8 @@ def test_delay_result_ms_contract_and_legal_delayed_paths(tmp_path, monkeypatch)
     res2 = dict(res0, result_run=2, run_id="55-1-2", result_generation=3, generation=4, applied=True)
     late_rows = sequence([dict(r0, delay_result_ms=900), st0, fr0, rel0, st2, fr2, late1, rel2, res2,
                           dict(id0, generation=4), dict(cl0, generation=5), dict(cls0, generation=5)])
+    for row, wall in zip(late_rows, [10.0, 20.0, 30.0, 100.0, 200.0, 210.0, 1000.25, 1100.0, 2000.5, 2010.0, 2020.0, 2021.0]):
+        row["wall_ms"] = wall
     assert len(explicit_history(late_dir, late_rows, late_rows[0])) == 2
 
     # 6. Legal positive delay (900 ms) cleaned up on window close (closing_begin -> revoke -> release -> result -> close).
@@ -934,3 +957,342 @@ def test_active_settlement_final_slot_boundaries_and_preservations(tmp_path):
     two_rows = sequence([r0, st0, pre1, res1, post1, rel1, id0, st2, fr2, rel2, res2,
                          dict(id0, generation=4), dict(cl0, generation=5), dict(cls0, generation=5)])
     assert len(explicit_history(two_dir, two_rows, two_rows[0])) == 2
+
+
+def _strict_sample_rows(folder, *, completed=True, delay_ms=0, include_warmup=True):
+    """Build a strict-window M2.2 sample event stream with valid design_state and sample_mode on every native event."""
+    rows = sample(folder, dt=375, steps=5, completed=completed)
+    ready, start, frame, release, result, idle, closing, close = rows
+    ready = dict(ready, delay_result_ms=delay_ms)
+    start = dict(start, design_state="hinged")
+    frame = dict(frame, sample_mode=True, time_us=1875, published=6, skipped=4, primary_finished=True, done=False)
+    release = dict(release, time_us=1875, skipped=4)
+    idle = dict(idle, sample_mode=True)
+    seq = []
+    if include_warmup:
+        seq.append(dict(idle, generation=0, state="design", evaluation="", trajectory=""))
+    seq.extend([ready, start, frame, release, result, idle, closing, close])
+    out = sequence(seq)
+    if delay_ms > 0:
+        rel_idx = next(i for i, r in enumerate(out) if r["event"] == "release")
+        out[rel_idx]["wall_ms"] = 100.0
+        for offset, r in enumerate(out[rel_idx + 1:], 0):
+            r["wall_ms"] = 100.0 + delay_ms + offset
+    return out
+
+
+@pytest.mark.parametrize("mutation", ["absent", "empty", "part_only", "invalid", "int", "bool", "none"])
+@pytest.mark.parametrize("entry", ["explicit_history", "check_viewer", "recheck_m21c"])
+def test_r8_1_start_requires_explicit_hinged_design_state_across_all_entries(tmp_path, monkeypatch, mutation, entry):
+    """R8-1: Strict M2.2 start must explicitly declare string design_state='hinged' across all real entries."""
+    src = tmp_path / "src"
+    src.mkdir()
+    base = _strict_sample_rows(src, completed=True)
+    rows = [dict(r) for r in base]
+    st_idx = next(i for i, r in enumerate(rows) if r["event"] == "start")
+    ev_num = rows[st_idx]["event_number"]
+    if mutation == "absent":
+        rows[st_idx].pop("design_state", None)
+        expected_frag = r"<missing>|None"
+    elif mutation == "int":
+        rows[st_idx]["design_state"] = 1
+        expected_frag = r"1"
+    elif mutation == "bool":
+        rows[st_idx]["design_state"] = True
+        expected_frag = r"True"
+    elif mutation == "none":
+        rows[st_idx]["design_state"] = None
+        expected_frag = r"None"
+    else:
+        rows[st_idx]["design_state"] = mutation
+        expected_frag = rf"'{mutation}'"
+
+    if entry == "explicit_history":
+        with pytest.raises(ValueError, match=rf"55-1-1.*event {ev_num}.*R1.*start\.design_state.*hinged.*{expected_frag}"):
+            explicit_history(src, rows, rows[1], strict_window=True)
+    else:
+        cv_fn, rc_fn = _prepare_legacy_case(src, tmp_path / "leg", rows, monkeypatch,
+                                            completed=True, fill_window_fields=False,
+                                            version_product="Genesis M2.2")
+        with pytest.raises(ValueError, match=rf"55-1-1.*event {ev_num}.*R1.*start\.design_state.*hinged.*{expected_frag}"):
+            cv_fn() if entry == "check_viewer" else rc_fn()
+
+
+def test_r8_1_start_and_edit_state_transitions_and_revision_boundaries(tmp_path):
+    """R8-1 sibling boundaries: start/edit_begin cannot run on empty/part_only/invalid or wrong revision; valid R2 works."""
+    from check_viewer import check_shutdown
+
+    # 1. Valid multi-revision explicit sample: R1 hinged -> commit move R2 hinged -> edit_begin -> start R2.
+    multi = tmp_path / "multi"
+    multi.mkdir()
+    base = _strict_sample_rows(multi, completed=True, include_warmup=False)
+    doc1 = json.loads((multi / "design-r1.json").read_bytes())
+    doc2 = dict(doc1, revision=2)
+    (multi / "design-r2.json").write_text(wire(doc2), encoding="utf-8")
+    r_ready, r_start, r_frame, r_rel, r_res, r_idle, r_closing, r_close = base
+    commit_r2 = dict(
+        r_start, event="commit", run=0, revision=2, generation=1, base_revision=1,
+        action="move", source="manual", request_id=0, draft_id=1, design_state="hinged",
+    )
+    commit_r2.pop("source", None)
+    commit_r2.pop("run_id", None)
+    commit_r2["source"] = "manual"
+    eb_r2 = dict(
+        r_start, event="edit_begin", run=0, revision=2, generation=1, draft_id=2, mode="numeric",
+        design_state="hinged",
+    )
+    eb_r2.pop("source", None)
+    eb_r2.pop("run_id", None)
+    st_r2 = dict(r_start, revision=2, generation=2, design_state="hinged")
+    fr_r2 = dict(r_frame, revision=2, generation=2)
+    rel_r2 = dict(r_rel, revision=2, generation=2)
+    res_r2 = dict(r_res, revision=2, generation=3, result_revision=2, result_generation=2)
+    idle_r2 = dict(r_idle, revision=2, generation=3)
+    cl_r2 = dict(r_closing, revision=2, generation=4)
+    cls_r2 = dict(r_close, revision=2, generation=4)
+    ok_r2 = sequence([r_ready, commit_r2, eb_r2, st_r2, fr_r2, rel_r2, res_r2, idle_r2, cl_r2, cls_r2])
+    check_shutdown(ok_r2, "multi_ok", folder=multi, require_m22=True, strict_window=True)
+
+    # 2. Wrong revision on start (claims R1 after commit moved to R2) -> rejected at start.
+    wrong_rev = [dict(r) for r in ok_r2]
+    wrong_rev[3]["revision"] = 1
+    with pytest.raises(ValueError, match=r"event 4.*R1.*revision|start\.revision"):
+        check_shutdown(wrong_rev, "wrong_rev", folder=multi, require_m22=True, strict_window=True)
+
+    # 3. Blank-stage R1 empty -> commit R2 part_only -> start falsely claiming design_state='hinged' -> rejected!
+    part_dir = tmp_path / "part_only_start"
+    part_dir.mkdir()
+    d1 = dict(work_id="work-55-1", revision=1, state="empty", sample_mode=False, design={}, simulation=SIMULATION)
+    d2 = dict(
+        work_id="work-55-1", revision=2, state="part_only", sample_mode=False,
+        design={"part": {"id": "p"}}, simulation=SIMULATION,
+        geometry_revision=1, geometry_key=doc1["geometry_key"],
+        design_fingerprint=doc1["design_fingerprint"],
+        simulation_fingerprint=doc1["simulation_fingerprint"],
+        experiment_fingerprint=doc1["experiment_fingerprint"],
+    )
+    (part_dir / "design-r1.json").write_text(wire(d1), encoding="utf-8")
+    (part_dir / "design-r2.json").write_text(wire(d2), encoding="utf-8")
+    po_commit = dict(
+        event="commit", run=0, revision=2, generation=1, base_revision=1,
+        work_id="work-55-1", design_state="part_only", part_id="p", hinge_id="",
+        geometry_revision=1, geometry_key=doc1["geometry_key"],
+        design_fingerprint=doc1["design_fingerprint"],
+        simulation_fingerprint=doc1["simulation_fingerprint"],
+        experiment_fingerprint=doc1["experiment_fingerprint"],
+        action="create_part", source="creation", request_id=0, draft_id=1,
+    )
+    po_rows = sequence([
+        dict(r_ready, sample_mode=False, design_state="empty"),
+        po_commit,
+        dict(st_r2, revision=2, generation=2, design_state="hinged"),
+        dict(rel_r2, revision=2, generation=2),
+        dict(res_r2, revision=2, generation=3, result_revision=2, result_generation=2),
+        dict(cl_r2, revision=2, generation=4),
+        dict(cls_r2, revision=2, generation=4),
+    ])
+    with pytest.raises(ValueError, match=r"event 3.*R2.*hinged.*part_only"):
+        check_shutdown(po_rows, "po_start", folder=part_dir, require_m22=True, strict_window=True)
+
+    # 4. edit_begin on part_only or with missing design_state -> rejected!
+    eb_bad = [dict(r) for r in ok_r2]
+    eb_bad[2].pop("design_state", None)
+    with pytest.raises(ValueError, match=r"event 3.*edit_begin\.design_state"):
+        check_shutdown(eb_bad, "eb_missing", folder=multi, require_m22=True, strict_window=True)
+
+    # 5. Invalid design session attempting start -> rejected!
+    inv_dir = tmp_path / "invalid_start"
+    inv_dir.mkdir()
+    inv_rows = sequence([
+        dict(r_ready, revision=0, design_state="invalid", input_error="bad input", sample_mode=True),
+        dict(r_start, revision=0, generation=1, design_state="hinged"),
+        dict(r_rel, revision=0, generation=1),
+        dict(r_res, revision=0, generation=2, result_revision=0, result_generation=1),
+        dict(r_closing, revision=0, generation=3),
+        dict(r_close, revision=0, generation=3),
+    ])
+    with pytest.raises(ValueError, match=r"event 2.*hinged.*invalid"):
+        check_shutdown(inv_rows, "inv_start", folder=inv_dir, require_m22=True, strict_window=True)
+
+
+@pytest.mark.parametrize("bad_value", [False, 1, 0, "true", None, "<absent>"])
+@pytest.mark.parametrize("entry", ["explicit_history", "check_viewer", "recheck_m21c"])
+def test_r8_2_design_artifact_sample_mode_conflict_rejected_across_all_entries(tmp_path, monkeypatch, bad_value, entry):
+    """R8-2: design-r1.json sample_mode conflict or invalid type must be rejected by P, V, and L alike."""
+    src = tmp_path / "src"
+    src.mkdir()
+    rows = _strict_sample_rows(src, completed=True)
+    doc = json.loads((src / "design-r1.json").read_bytes())
+    if bad_value == "<absent>":
+        doc.pop("sample_mode", None)
+    else:
+        doc["sample_mode"] = bad_value
+    (src / "design-r1.json").write_text(wire(doc), encoding="utf-8")
+
+    if entry == "explicit_history":
+        with pytest.raises(ValueError, match=r"design-r1\.json.*R1.*sample_mode"):
+            explicit_history(src, rows, rows[1], strict_window=True)
+    else:
+        cv_fn, rc_fn = _prepare_legacy_case(src, tmp_path / "leg", rows, monkeypatch,
+                                            completed=True, fill_window_fields=False,
+                                            version_product="Genesis M2.2")
+        with pytest.raises(ValueError, match=r"design-r1\.json.*R1.*sample_mode"):
+            cv_fn() if entry == "check_viewer" else rc_fn()
+
+
+def test_r8_2_sample_mode_boundaries_invalid_input_and_missing_artifact(tmp_path):
+    """R8-2 boundaries: non-bool sample_mode, invalid input without design-r1, missing design-r1 no downgrade."""
+    from check_viewer import check_shutdown
+
+    # 1. Valid invalid-input session (sample_mode=True, design_state='invalid', revision=0, no design-r1.json) passes.
+    inv_dir = tmp_path / "inv_ok"
+    inv_dir.mkdir()
+    inv_rows = sequence([
+        dict(event="present", run=0, generation=0, revision=0, sample_mode=True, design_state="invalid",
+             state="invalid", evaluation="incomplete", trajectory="incomplete",
+             time_us=0, published=0, skipped=0, done=False, primary_finished=False),
+        dict(event="ready", run=0, generation=0, revision=0, session="55-1", work_id="work-55-1",
+             sample_mode=True, design_state="invalid", delay_result_ms=0, input_error="missing density"),
+        dict(event="closing_begin", run=0, generation=1, revision=0, reason="close"),
+        dict(event="close", run=0, generation=1, revision=0),
+    ])
+    assert check_shutdown(inv_rows, "inv_ok", folder=inv_dir, require_m22=True, strict_window=True) == "m22"
+
+    # 2. Invalid-input session with stray design-r1.json -> rejected!
+    (inv_dir / "design-r1.json").write_text(wire({"work_id": "work-55-1", "revision": 1, "state": "empty", "sample_mode": False, "design": {}}), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"design-r1\.json|invalid"):
+        check_shutdown(inv_rows, "inv_stray", folder=inv_dir, require_m22=True, strict_window=True)
+
+    # 3. Missing design-r1.json in a strict M2.2 valid session -> rejected explicitly (never downgraded to M2.1).
+    miss_dir = tmp_path / "miss_design"
+    miss_dir.mkdir()
+    rows = _strict_sample_rows(miss_dir, completed=True)
+    (miss_dir / "design-r1.json").unlink()
+    with pytest.raises(ValueError, match=r"missing.*design-r1\.json|R1"):
+        check_shutdown(rows, "miss_design", folder=miss_dir, require_m22=True, strict_window=True)
+
+    # 4. Integer/string sample_mode on ready or present -> rejected strictly.
+    bad_dir = tmp_path / "bad_sm_type"
+    bad_dir.mkdir()
+    ok_rows = _strict_sample_rows(bad_dir, completed=True)
+    for bad_val in (1, 0, "true", None):
+        r_bad = [dict(r) for r in ok_rows]
+        r_bad[1]["sample_mode"] = bad_val
+        with pytest.raises(ValueError, match=r"ready\.sample_mode"):
+            check_shutdown(r_bad, "bad_ready_sm", folder=bad_dir, require_m22=True, strict_window=True)
+        p_bad = [dict(r) for r in ok_rows]
+        p_bad[0]["sample_mode"] = bad_val
+        with pytest.raises(ValueError, match=r"event 1.*present\.sample_mode"):
+            check_shutdown(p_bad, "bad_present_sm", folder=bad_dir, require_m22=True, strict_window=True)
+
+
+@pytest.mark.parametrize("entry", ["explicit_history", "check_viewer", "recheck_m21c"])
+def test_r8_3_retired_delay_lower_bound_exact_repro_across_all_entries(tmp_path, monkeypatch, entry):
+    """R8-3: Retired settlement earlier than ready.delay_result_ms after release must be rejected with exact numbers."""
+    src = tmp_path / "src"
+    src.mkdir()
+    r0, st0, fr0, rel0, rev0, res0, id0, cl0, cls0 = sample(src, count=4, revoked=True)
+    fr0 = dict(fr0, time_us=2 * 375, published=3, skipped=1, sample_mode=True)
+    rel0 = dict(rel0, reason="focus", time_us=2 * 375, skipped=1)
+    rev_active = dict(rev0, run=1, generation=1)
+    id0 = dict(id0, sample_mode=True)
+    st0 = dict(st0, design_state="hinged")
+
+    def build_rows(delay_ms, res_wall):
+        seq = sequence([dict(r0, delay_result_ms=delay_ms), st0, fr0, rev_active, rel0, res0, id0, cl0, cls0])
+        seq[0]["wall_ms"] = 3374.8872
+        seq[1]["wall_ms"] = 4290.2041
+        seq[2]["wall_ms"] = 4310.0
+        seq[3]["wall_ms"] = 4340.1259
+        seq[4]["wall_ms"] = 4340.1437
+        seq[5]["wall_ms"] = res_wall
+        seq[6]["wall_ms"] = res_wall + 10.0
+        seq[7]["wall_ms"] = res_wall + 32.8614
+        seq[8]["wall_ms"] = res_wall + 33.1477
+        return seq
+
+    def invoke(case_rows, tag):
+        if entry == "explicit_history":
+            return explicit_history(src, case_rows, case_rows[0], strict_window=True)
+        cv_fn, rc_fn = _prepare_legacy_case(src, tmp_path / f"leg-{tag}", case_rows, monkeypatch,
+                                            completed=False, fill_window_fields=False,
+                                            version_product="Genesis M2.2")
+        return cv_fn() if entry == "check_viewer" else rc_fn()
+
+    # Legal 900 ms (elapsed 900.4365 ms) passes.
+    invoke(build_rows(900, 5240.5802), "ok900")
+
+    # Mutated 990 ms (elapsed 900.4365 ms, shortfall 89.5635 ms) rejected at result event 6 referencing release 5 & ready 1.
+    with pytest.raises(ValueError, match=r"event 6.*990.*event 1.*event 5.*900\.4365.*89\.5635"):
+        invoke(build_rows(990, 5240.5802), "bad990")
+
+
+def test_r8_3_delay_boundaries_critical_early_late_cross_run_and_close(tmp_path):
+    """R8-3 adjacent boundaries: exact equality, 0.0001 ms early, queued late, cross-run isolation, real close cleanup."""
+    src = tmp_path / "src"
+    src.mkdir()
+    base = _strict_sample_rows(src, completed=True, delay_ms=900, include_warmup=False)
+
+    def with_gap(gap_ms):
+        rows = [dict(r) for r in base]
+        rows[3]["wall_ms"] = 4340.1437
+        rows[4]["wall_ms"] = float(4340.1437 + gap_ms)
+        rows[5]["wall_ms"] = rows[4]["wall_ms"] + 1.0
+        rows[6]["wall_ms"] = rows[4]["wall_ms"] + 2.0
+        rows[7]["wall_ms"] = rows[4]["wall_ms"] + 3.0
+        return rows
+
+    # Exact equality (900.0 ms) and queued late (1350.5 ms) pass.
+    assert len(explicit_history(src, with_gap(900.0), base[0], strict_window=True)) == 1
+    assert len(explicit_history(src, with_gap(1350.5), base[0], strict_window=True)) == 1
+
+    # Slightly early by 0.0001 ms (100 ns) -> rejected (no empirical slack).
+    early = [dict(r) for r in base]
+    early[3]["wall_ms"] = 4340.1437
+    early[4]["wall_ms"] = 5240.1436
+    early[5]["wall_ms"] = 5241.0
+    early[6]["wall_ms"] = 5242.0
+    early[7]["wall_ms"] = 5243.0
+    with pytest.raises(ValueError, match=r"event 5.*900.*899\.9999.*0\.0001"):
+        explicit_history(src, early, early[0], strict_window=True)
+
+    # Cross-run isolation: Run 2 settling 100 ms after Run 2 release must fail even if > 900 ms after Run 1 release!
+    cross = tmp_path / "cross"
+    cross.mkdir()
+    r0, st0, fr0, rel0, res0, id0, cl0, cls0 = sample(cross, count=4)
+    (cross / "run-2.json").write_bytes((cross / "run-1.json").read_bytes())
+    st0 = dict(st0, design_state="hinged")
+    fr0 = dict(fr0, time_us=2 * 375, published=3, skipped=1, sample_mode=True)
+    rel0 = dict(rel0, time_us=2 * 375, skipped=1)
+    id0 = dict(id0, sample_mode=True)
+    st2 = dict(st0, run=2, generation=3, run_id="55-1-2")
+    fr2 = dict(fr0, run=2, generation=3, time_us=0, published=1, skipped=0)
+    late1 = dict(res0, run=2, generation=3, applied=False, reason="stale")
+    rel2 = dict(rel0, run=2, generation=3, time_us=0, skipped=0)
+    res2 = dict(res0, result_run=2, run_id="55-1-2", result_generation=3, generation=4, applied=True)
+    cross_rows = sequence([dict(r0, delay_result_ms=900), st0, fr0, rel0, st2, fr2, late1, rel2, res2,
+                           dict(id0, generation=4), dict(cl0, generation=5), dict(cls0, generation=5)])
+    # Run 1 releases at 100, settles at 1000 (900 ms OK). Run 2 releases at 1100, settles at 1200 (100 ms < 900 ms!).
+    for row, wall in zip(cross_rows, [10.0, 20.0, 30.0, 100.0, 200.0, 210.0, 1000.0, 1100.0, 1200.0, 1210.0, 1220.0, 1221.0]):
+        row["wall_ms"] = wall
+    with pytest.raises(ValueError, match=r"55-1-2.*event 9.*900.*event 8.*100.*800"):
+        explicit_history(cross, cross_rows, cross_rows[0], strict_window=True)
+
+    # Genuine close cleanup AFTER closing_begin is exempt even when released prior to close with < 900 ms elapsed.
+    pre_close = tmp_path / "pre_close"
+    pre_close.mkdir()
+    r0, st0, fr0, rel0, rev0, res0, _id0, cl0, cls0 = sample(pre_close, count=4, revoked=True)
+    st0 = dict(st0, design_state="hinged")
+    fr0 = dict(fr0, time_us=2 * 375, published=3, skipped=1, sample_mode=True)
+    rel_space = dict(rel0, reason="space", time_us=2 * 375, skipped=1)
+    pc_rows = sequence([
+        dict(r0, delay_result_ms=900), st0, fr0, rel_space,
+        dict(cl0, run=0, generation=3, reason="close"),
+        dict(rev0, run=0, generation=3, reason="close"),
+        dict(res0, run=0, generation=3, applied=False, reason="close"),
+        dict(cls0, run=0, generation=3),
+    ])
+    for row, wall in zip(pc_rows, [10.0, 20.0, 30.0, 100.0, 200.0, 201.0, 202.0, 203.0]):
+        row["wall_ms"] = wall
+    assert len(explicit_history(pre_close, pc_rows, pc_rows[0], strict_window=True)) == 1
+

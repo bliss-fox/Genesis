@@ -229,7 +229,7 @@ def run_matrix(source, out, external):
         for name in z.namelist():
             if name.startswith(PREFIX) and name.removeprefix(PREFIX).count("/") == 0:
                 (raw / Path(name).name).write_bytes(z.read(name))
-    pairs = audit_history(raw)
+    pairs = audit_history(raw, strict_window=True)
     lines = (raw / "events.jsonl").read_bytes().splitlines(keepends=True)
     starts = [i for i, line in enumerate(lines) if decode(line)["event"] == "start"]
     lines[starts[8]] = lines[starts[7]]
@@ -283,7 +283,7 @@ def run_matrix(source, out, external):
         started = stamp()
         message = ""
         try:
-            audit_history(folder)
+            audit_history(folder, strict_window=True)
         except ValueError as exc:
             message = str(exc)
         results.append(dict(name=name, operation="audit_history", path=str(folder), started=started, ended=stamp(),

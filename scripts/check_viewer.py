@@ -5,6 +5,7 @@ against projected entity vertices, not a claim about screen-capture pixel colour
 """
 
 import argparse
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -188,6 +189,131 @@ M22_SHARED_EXTRA_KEYS = {
     }),
 }
 M22_BREP_GEOMETRY_KEYS = frozenset({"brep_valid", "solid_count", "volume_mm3"})
+VALID_DESIGN_STATES = frozenset({"empty", "part_only", "hinged", "invalid"})
+VALID_COMMIT_STATES = frozenset({"empty", "part_only", "hinged"})
+
+
+def _fmt_actual(row, key):
+    return "<missing>" if key not in row else repr(row[key])
+
+
+def _check_pivot_mm(source, actual, where):
+    require(type(source) is list and type(actual) is list and len(source) == len(actual) == 3
+            and all(type(x) in (int, float) and type(y) is float and math.isfinite(y) and x == y
+                    for x, y in zip(source, actual)),
+            f"{where}: pivot_mm mismatch, expected {source!r} as doubles, actual {actual!r}")
+
+
+def _load_design_artifact(folder, rev, *, work_id, session_sample_mode, expected_state, where, require_exists):
+    path = Path(folder) / f"design-r{rev}.json"
+    if not path.is_file():
+        if require_exists:
+            raise ValueError(f"{where}: missing design artifact {path.name} for revision R{rev}")
+        return None
+    doc = read(path)
+    require(isinstance(doc, dict), f"{where}: {path.name} R{rev} expected JSON object")
+    require(type(doc.get("work_id")) is str and doc["work_id"] == work_id,
+            f"{where}: {path.name} R{rev} work_id expected {work_id!r}, actual {_fmt_actual(doc, 'work_id')}")
+    require(type(doc.get("revision")) is int and doc["revision"] == rev,
+            f"{where}: {path.name} R{rev} revision expected {rev!r}, actual {_fmt_actual(doc, 'revision')}")
+    require("sample_mode" in doc and type(doc["sample_mode"]) is bool
+            and (session_sample_mode is None or doc["sample_mode"] is session_sample_mode),
+            f"{where}: {path.name} R{rev} sample_mode expected {session_sample_mode!r}, "
+            f"actual {_fmt_actual(doc, 'sample_mode')}")
+    require("state" in doc and type(doc["state"]) is str and doc["state"] in VALID_COMMIT_STATES
+            and (expected_state is None or doc["state"] == expected_state),
+            f"{where}: {path.name} R{rev} state expected {expected_state!r}, actual {_fmt_actual(doc, 'state')}")
+    design_obj = doc.get("design")
+    require(isinstance(design_obj, dict), f"{where}: {path.name} R{rev} design expected JSON object")
+    state = doc["state"]
+    if state == "empty":
+        require(design_obj == {}, f"{where}: {path.name} R{rev} empty state cannot carry design payload")
+        require("geometry_revision" not in doc and "geometry_key" not in doc and "hinge_outside_part" not in doc,
+                f"{where}: {path.name} R{rev} empty state cannot carry geometry or hinge metadata")
+    else:
+        part = design_obj.get("part")
+        require(isinstance(part, dict) and type(part.get("id")) is str and part["id"],
+                f"{where}: {path.name} R{rev} missing valid design.part.id")
+        require(type(doc.get("geometry_revision")) is int and doc["geometry_revision"] >= 1,
+                f"{where}: {path.name} R{rev} geometry_revision expected positive int, "
+                f"actual {_fmt_actual(doc, 'geometry_revision')}")
+        require(type(doc.get("geometry_key")) is str and doc["geometry_key"],
+                f"{where}: {path.name} R{rev} geometry_key expected non-empty string, "
+                f"actual {_fmt_actual(doc, 'geometry_key')}")
+        if state == "part_only":
+            require("hinge" not in design_obj and "hinge_outside_part" not in doc,
+                    f"{where}: {path.name} R{rev} part_only state cannot carry hinge")
+        else:
+            hinge = design_obj.get("hinge")
+            require(isinstance(hinge, dict) and type(hinge.get("id")) is str and hinge["id"]
+                    and "pivot_mm" in hinge,
+                    f"{where}: {path.name} R{rev} hinged state requires design.hinge")
+            if "hinge_outside_part" in doc:
+                require(type(doc["hinge_outside_part"]) is bool,
+                        f"{where}: {path.name} R{rev} hinge_outside_part expected bool, "
+                        f"actual {doc['hinge_outside_part']!r}")
+    return doc
+
+
+def _check_event_against_design_doc(row, kind, rev, doc, where, *, strict_window):
+    if doc is None:
+        return
+    if strict_window or "work_id" in row:
+        require(row.get("work_id") == doc["work_id"],
+                f"{where}: {kind}.work_id expected {doc['work_id']!r}, actual {_fmt_actual(row, 'work_id')}")
+    if "design_state" in row:
+        require(row["design_state"] == doc["state"],
+                f"{where}: {kind}.design_state expected {doc['state']!r} from design-r{rev}.json, "
+                f"actual {row['design_state']!r}")
+    for key in ("design_fingerprint", "simulation_fingerprint", "experiment_fingerprint"):
+        if key in doc and (strict_window or key in row):
+            require(row.get(key) == doc[key],
+                    f"{where}: {kind}.{key} mismatch against design-r{rev}.json")
+    state = doc["state"]
+    if state == "empty":
+        if strict_window:
+            require(row.get("part_id", "") == "" and row.get("hinge_id", "") == ""
+                    and "geometry_revision" not in row and "geometry_key" not in row and "pivot_mm" not in row,
+                    f"{where}: {kind} in empty R{rev} cannot carry part, geometry or hinge fields")
+        return
+    part_id = doc["design"]["part"]["id"]
+    if strict_window or "part_id" in row:
+        require(row.get("part_id") == part_id,
+                f"{where}: {kind}.part_id expected {part_id!r}, actual {_fmt_actual(row, 'part_id')}")
+    if strict_window or "geometry_revision" in row:
+        require(identical(row.get("geometry_revision"), doc["geometry_revision"]),
+                f"{where}: {kind}.geometry_revision expected {doc['geometry_revision']!r}, "
+                f"actual {_fmt_actual(row, 'geometry_revision')}")
+    if strict_window or "geometry_key" in row:
+        require(row.get("geometry_key") == doc["geometry_key"],
+                f"{where}: {kind}.geometry_key mismatch against design-r{rev}.json")
+    if state == "part_only":
+        if strict_window:
+            require(row.get("hinge_id", "") == "" and "pivot_mm" not in row,
+                    f"{where}: {kind} in part_only R{rev} cannot carry hinge fields")
+        return
+    hinge = doc["design"]["hinge"]
+    if strict_window or "hinge_id" in row:
+        require(row.get("hinge_id") == hinge["id"],
+                f"{where}: {kind}.hinge_id expected {hinge['id']!r}, actual {_fmt_actual(row, 'hinge_id')}")
+    if strict_window or "pivot_mm" in row:
+        _check_pivot_mm(hinge["pivot_mm"], row.get("pivot_mm"), f"{where} {kind}")
+
+
+def _check_delay_lower_bound(row_wall_ms, rel, delay_result_ms, ready_event_number, where, *, subject):
+    rel_ms = Decimal(str(rel["wall_ms"]))
+    res_ms = Decimal(str(row_wall_ms))
+    elapsed = res_ms - rel_ms
+    required = Decimal(delay_result_ms)
+    # Only allow exact IEEE-754 binary64 ulp rounding from Client::elapsed_ms(Clock::time_point).
+    ulp_tol = Decimal(str(math.ulp(float(rel_ms)))) + Decimal(str(math.ulp(float(res_ms))))
+    if elapsed + ulp_tol < required:
+        shortfall = required - elapsed
+        raise ValueError(
+            f"{where}: {subject} before delay_result_ms={delay_result_ms} ms "
+            f"(configured at ready event {ready_event_number}) after release event {rel['event_number']}: "
+            f"elapsed {elapsed:f} ms < {delay_result_ms} ms (shortfall {shortfall:f} ms)"
+        )
 
 
 def _client_protocol(exe, label):
@@ -450,6 +576,12 @@ def check_trial_chronology(rows, records, *, on_present=None):
             verdict_run = None
             stop_context = None
         elif kind == "start":
+            start_where = f"session {session} run_id {starts[rid]['run_id']} event {row['event_number']} run {rid} R{row['revision']}"
+            require(design == "hinged",
+                    f"{start_where}: start requires hinged design_state, current design_state is {design!r}")
+            if "design_state" in row:
+                require(type(row["design_state"]) is str and row["design_state"] == "hinged",
+                        f"{start_where}: start.design_state expected 'hinged', actual {row['design_state']!r}")
             runs[rid] = {
                 "prior": None,
                 "skipped": 0,
@@ -649,29 +781,89 @@ def check_event_types(row, where):
                 f"{where}: present.primary_finished must be boolean, actual {row.get('primary_finished')!r}")
 
 
-def check_authority(events, label, *, strict_window=False):
-    """Replay generation changes. Normal Space release grants just one final settlement."""
-    starts, revoked, results = {}, {}, set()
+def check_authority(events, label, *, folder=None, strict_window=False):
+    """Replay generation, design-state, sample-mode, and delay authority rules.
+
+    Normal Space release grants just one final settlement. Positive delay_result_ms
+    blocks active settlement and enforces the steady_clock lower bound on normal
+    (non-closing) retired settlements against the matched release of each result_run.
+    """
+    starts, releases, revoked, results = {}, {}, {}, set()
+    design_docs = {}
     active = generation = 0
     closing = False
     readies = [r for r in events if r["event"] == "ready"]
     require(len(readies) == 1, f"{label}: expected exactly one ready event, actual {len(readies)}")
     ready = readies[0]
-    session = ready["session"]
-    revision = ready["revision"]
-    require(not any(r["event"] in {"commit", "start", "closing_begin"} for r in events[:events.index(ready)]),
-            f"{label}: unexpected business event before ready")
+    ready_idx = events.index(ready)
+    ready_event_number = ready_idx + 1
+    session = ready.get("session")
+    require(type(session) is str and session, f"{label}: invalid session")
     parts = session.split("-")
     require(len(parts) == 2 and all(p.isascii() and p.isdecimal() for p in parts), f"{label}: invalid session")
-    require(ready["work_id"] == "work-" + session, f"{label}: work_id")
-    ready_event_number = events.index(ready) + 1
+    require(ready.get("work_id") == "work-" + session, f"{label}: work_id")
+    ready_where = f"session {session} {label} event {ready_event_number}"
+    revision = ready.get("revision")
+    require(type(revision) is int and revision >= 0,
+            f"{ready_where}: ready.revision expected non-negative int, actual {_fmt_actual(ready, 'revision')}")
+    for pre_idx, pre_row in enumerate(events[:ready_idx], 1):
+        require(pre_row["event"] == "present",
+                f"session {session} {label} event {pre_idx}: unexpected {pre_row['event']} event before ready")
+
     if "sample_mode" in ready or strict_window:
-        require(type(ready.get("sample_mode")) is bool,
-                f"session {session} {label} event {ready_event_number}: ready.sample_mode expected bool, "
-                f"actual {ready.get('sample_mode')!r}")
+        require("sample_mode" in ready and type(ready["sample_mode"]) is bool,
+                f"{ready_where}: ready.sample_mode expected bool, actual {_fmt_actual(ready, 'sample_mode')}")
         session_sample_mode = ready["sample_mode"]
     else:
         session_sample_mode = None
+
+    if "design_state" in ready or strict_window:
+        require("design_state" in ready and type(ready["design_state"]) is str
+                and ready["design_state"] in VALID_DESIGN_STATES,
+                f"{ready_where}: ready.design_state expected one of {sorted(VALID_DESIGN_STATES)}, "
+                f"actual {_fmt_actual(ready, 'design_state')}")
+        current_design_state = ready["design_state"]
+    else:
+        current_design_state = None
+
+    if current_design_state is not None:
+        if session_sample_mode is False:
+            require(current_design_state == "empty",
+                    f"{ready_where}: blank-stage session (sample_mode=False) ready.design_state expected 'empty', "
+                    f"actual {current_design_state!r}")
+            require(revision == 1,
+                    f"{ready_where}: ready.revision expected 1 for design_state='empty', actual {revision!r}")
+            if strict_window or "input_error" in ready:
+                require(type(ready.get("input_error")) is str and ready["input_error"] == "",
+                        f"{ready_where}: ready.input_error expected '' for design_state='empty', "
+                        f"actual {_fmt_actual(ready, 'input_error')}")
+        elif session_sample_mode is True:
+            require(current_design_state in ("hinged", "invalid"),
+                    f"{ready_where}: explicit sample session (sample_mode=True) ready.design_state expected "
+                    f"'hinged' or 'invalid', actual {current_design_state!r}")
+            if current_design_state == "invalid":
+                require(revision == 0,
+                        f"{ready_where}: ready.revision expected 0 for design_state='invalid', actual {revision!r}")
+                if strict_window or "input_error" in ready:
+                    require(type(ready.get("input_error")) is str and bool(ready["input_error"]),
+                            f"{ready_where}: ready.input_error expected non-empty string for design_state='invalid', "
+                            f"actual {_fmt_actual(ready, 'input_error')}")
+            else:
+                require(revision == 1,
+                        f"{ready_where}: ready.revision expected 1 for design_state='hinged', actual {revision!r}")
+                if strict_window or "input_error" in ready:
+                    require(type(ready.get("input_error")) is str and ready["input_error"] == "",
+                            f"{ready_where}: ready.input_error expected '' for design_state='hinged', "
+                            f"actual {_fmt_actual(ready, 'input_error')}")
+        else:
+            if current_design_state == "invalid":
+                require(revision == 0,
+                        f"{ready_where}: ready.revision expected 0 for design_state='invalid', actual {revision!r}")
+            else:
+                require(revision >= 1,
+                        f"{ready_where}: ready.revision expected >= 1 for design_state={current_design_state!r}, "
+                        f"actual {revision!r}")
+
     delay_result_ms = 0
     for i, row in enumerate(events, 1):
         kind = row["event"]
@@ -690,19 +882,41 @@ def check_authority(events, label, *, strict_window=False):
                 require(type(val) is int and 0 <= val <= 60000,
                         f"{where}: ready.delay_result_ms expected integer 0..60000, actual {val!r}")
                 delay_result_ms = val
-            if strict_window:
-                require(type(row.get("design_state")) is str and row["design_state"],
-                        f"{where}: ready.design_state expected non-empty string, actual {row.get('design_state')!r}")
+            if folder is not None:
+                if current_design_state == "invalid":
+                    stray = sorted(p.name for p in Path(folder).glob("design-r*.json"))
+                    require(not stray,
+                            f"{where}: invalid design_state cannot have design artifacts {stray}")
+                else:
+                    doc = _load_design_artifact(
+                        folder, revision, work_id=ready["work_id"],
+                        session_sample_mode=session_sample_mode,
+                        expected_state=current_design_state, where=where,
+                        require_exists=strict_window,
+                    )
+                    if doc is not None:
+                        design_docs[revision] = doc
         elif kind == "present":
             if strict_window:
-                require("sample_mode" in row and row["sample_mode"] is session_sample_mode,
-                        f"{where}: present.sample_mode expected {session_sample_mode!r}, actual {row.get('sample_mode')!r}")
-                require(type(row.get("design_state")) is str and row["design_state"],
-                        f"{where}: present.design_state expected non-empty string, actual {row.get('design_state')!r}")
-            elif "sample_mode" in row:
-                require(type(row["sample_mode"]) is bool
-                        and (session_sample_mode is None or row["sample_mode"] is session_sample_mode),
-                        f"{where}: present.sample_mode mismatch, actual {row['sample_mode']!r}")
+                require("sample_mode" in row and type(row["sample_mode"]) is bool
+                        and row["sample_mode"] is session_sample_mode,
+                        f"{where}: present.sample_mode expected {session_sample_mode!r}, "
+                        f"actual {_fmt_actual(row, 'sample_mode')}")
+                require("design_state" in row and type(row["design_state"]) is str
+                        and row["design_state"] == current_design_state,
+                        f"{where}: present.design_state expected {current_design_state!r}, "
+                        f"actual {_fmt_actual(row, 'design_state')}")
+            else:
+                if "sample_mode" in row:
+                    require(type(row["sample_mode"]) is bool
+                            and (session_sample_mode is None or row["sample_mode"] is session_sample_mode),
+                            f"{where}: present.sample_mode expected {session_sample_mode!r}, "
+                            f"actual {row['sample_mode']!r}")
+                if "design_state" in row:
+                    require(type(row["design_state"]) is str and row["design_state"] in VALID_DESIGN_STATES
+                            and (current_design_state is None or row["design_state"] == current_design_state),
+                            f"{where}: present.design_state expected {current_design_state!r}, "
+                            f"actual {row['design_state']!r}")
         else:
             require("sample_mode" not in row,
                     f"{where}: unexpected sample_mode field on {kind} event")
@@ -716,23 +930,95 @@ def check_authority(events, label, *, strict_window=False):
         if kind == "close":
             require(i == len(events) and closing, f"{where}: unexpected close")
         if kind == "start":
-            require(not active and not closing and rid == len(starts) + 1, f"{where}: run order")
-            require(row["source"] == "Chrono" and row["run_id"] == f"{session}-{rid}", f"{where}: run_id")
-            require(row["work_id"] == ready["work_id"], f"{where}: work_id mismatch")
+            start_where = f"{where} run {rid} R{row['revision']}"
+            require(not active and not closing and rid == len(starts) + 1, f"{start_where}: run order")
+            require(row.get("source") == "Chrono" and row.get("run_id") == f"{session}-{rid}",
+                    f"{start_where}: run_id")
+            require(row.get("work_id") == ready["work_id"], f"{start_where}: work_id mismatch")
+            require(row["revision"] == revision,
+                    f"{start_where}: start.revision expected current revision R{revision}, actual R{row['revision']}")
+            require(current_design_state is None or current_design_state == "hinged",
+                    f"{start_where}: start requires hinged design_state, current R{revision} design_state is "
+                    f"{current_design_state!r}")
+            if strict_window:
+                require("design_state" in row and type(row["design_state"]) is str
+                        and row["design_state"] == "hinged",
+                        f"{start_where}: start.design_state expected 'hinged', "
+                        f"actual {_fmt_actual(row, 'design_state')}")
+            elif "design_state" in row:
+                require(type(row["design_state"]) is str and row["design_state"] == "hinged",
+                        f"{start_where}: start.design_state expected 'hinged', actual {row['design_state']!r}")
+            _check_event_against_design_doc(
+                row, "start", revision, design_docs.get(revision), start_where, strict_window=strict_window
+            )
             starts[rid] = row
             active = rid
             generation += 1
+        elif kind == "edit_begin":
+            eb_where = f"{where} R{row['revision']}"
+            require(not active and not closing, f"{eb_where}: edit_begin outside idle edit state")
+            require(row["revision"] == revision,
+                    f"{eb_where}: edit_begin.revision expected current revision R{revision}, actual R{row['revision']}")
+            require(current_design_state is None or current_design_state == "hinged",
+                    f"{eb_where}: edit_begin requires hinged design_state, current R{revision} design_state is "
+                    f"{current_design_state!r}")
+            if strict_window:
+                require("design_state" in row and type(row["design_state"]) is str
+                        and row["design_state"] == "hinged",
+                        f"{eb_where}: edit_begin.design_state expected 'hinged', "
+                        f"actual {_fmt_actual(row, 'design_state')}")
+            elif "design_state" in row:
+                require(type(row["design_state"]) is str and row["design_state"] == "hinged",
+                        f"{eb_where}: edit_begin.design_state expected 'hinged', actual {row['design_state']!r}")
+            _check_event_against_design_doc(
+                row, "edit_begin", revision, design_docs.get(revision), eb_where, strict_window=strict_window
+            )
         elif kind == "closing_begin":
+            require(not closing, f"{where}: duplicate closing_begin")
             closing = True
             generation += 1
         elif kind == "build_cancel":
             generation += 1
         elif kind == "commit":
-            require(not active and not closing, f"{where}: commit outside edit")
-            require(row["base_revision"] == revision, f"{where}: commit.base_revision "
+            commit_where = f"{where} R{row['revision']}"
+            require(not active and not closing, f"{commit_where}: commit outside edit")
+            require(current_design_state != "invalid", f"{commit_where}: commit cannot run on invalid design")
+            require(row["base_revision"] == revision, f"{commit_where}: commit.base_revision "
                     f"expected {revision}, actual {row['base_revision']}")
+            require(row["revision"] == revision + 1, f"{commit_where}: commit.revision "
+                    f"expected {revision + 1}, actual {row['revision']}")
+            if strict_window:
+                require("design_state" in row and type(row["design_state"]) is str
+                        and row["design_state"] in VALID_COMMIT_STATES,
+                        f"{commit_where}: commit.design_state expected one of {sorted(VALID_COMMIT_STATES)}, "
+                        f"actual {_fmt_actual(row, 'design_state')}")
+                next_design_state = row["design_state"]
+            elif "design_state" in row:
+                require(type(row["design_state"]) is str and row["design_state"] in VALID_COMMIT_STATES,
+                        f"{commit_where}: commit.design_state expected one of {sorted(VALID_COMMIT_STATES)}, "
+                        f"actual {row['design_state']!r}")
+                next_design_state = row["design_state"]
+            else:
+                next_design_state = current_design_state
+            if strict_window or "work_id" in row:
+                require(row.get("work_id") == ready["work_id"],
+                        f"{commit_where}: commit.work_id expected {ready['work_id']!r}, "
+                        f"actual {_fmt_actual(row, 'work_id')}")
             revision += 1
             generation += 1
+            current_design_state = next_design_state
+            if folder is not None:
+                doc = _load_design_artifact(
+                    folder, revision, work_id=ready["work_id"],
+                    session_sample_mode=session_sample_mode,
+                    expected_state=current_design_state, where=commit_where,
+                    require_exists=strict_window,
+                )
+                if doc is not None:
+                    design_docs[revision] = doc
+                    _check_event_against_design_doc(
+                        row, "commit", revision, doc, commit_where, strict_window=strict_window
+                    )
         elif kind == "gpu_retire" and row["revision"] == revision + 1:
             # Atomic swaps publish new handles immediately before retirement and commit logging.
             require(i < len(events) and events[i]["event"] == "commit" and
@@ -755,6 +1041,19 @@ def check_authority(events, label, *, strict_window=False):
             for key in ("generation", "revision", "part_id", "geometry_key", "geometry_revision",
                         "experiment_fingerprint"):
                 require(row["result_" + key] == source[key], f"{where}: result {key}")
+            if target != active:
+                require(target in releases, f"{where}: retired run {target} missing prior release")
+                rel = releases[target]
+                require(rel["run"] == target and rel["run_id"] == row["run_id"]
+                        and rel["work_id"] == row["work_id"]
+                        and rel["revision"] == row["result_revision"]
+                        and rel["start_generation"] == row["result_generation"],
+                        f"{where}: release identity mismatch for run {target}")
+                if delay_result_ms > 0 and not closing:
+                    _check_delay_lower_bound(
+                        row["wall_ms"], rel, delay_result_ms, ready_event_number, where,
+                        subject=f"retired run {target} settled",
+                    )
             require(row["generation"] == generation, f"{where}: stale application generation "
                     f"expected {generation}, actual {row['generation']}")
             if closing and target == len(starts) and source["revision"] == revision:
@@ -767,6 +1066,16 @@ def check_authority(events, label, *, strict_window=False):
             reason = None if applicable else "close" if closing else revoked.get(target, "stale")
             require(row.get("reason") == reason, f"{where}: result reason")
             results.add(target)
+        elif kind == "result_held":
+            target = row.get("result_run")
+            require(type(target) is int and target in starts and target not in results
+                    and target != active and target in releases and not closing,
+                    f"{where}: invalid result_held")
+            if delay_result_ms > 0:
+                _check_delay_lower_bound(
+                    row["wall_ms"], releases[target], delay_result_ms, ready_event_number, where,
+                    subject=f"retired run {target} held",
+                )
         elif kind == "result_revoke":
             target = row["result_run"]
             require(target in starts and target == len(starts) and target not in revoked and target not in results
@@ -779,14 +1088,33 @@ def check_authority(events, label, *, strict_window=False):
                 f"{where}: inactive run, revision or generation")
         if kind == "release":
             reason = row["reason"]
-            require(active and reason in {"space", "focus", "cancelmode", "minimize", "close"}
+            require(active and active not in releases
+                    and reason in {"space", "focus", "cancelmode", "minimize", "close"}
                     and (reason == "close") == closing, f"{where}: invalid release")
             if active not in results:
                 require(revoked.get(active, "space") == reason, f"{where}: release without matching revocation, "
                         f"reason expected {revoked.get(active, 'space')}, actual {reason}")
+            releases[active] = {
+                "event_number": i,
+                "wall_ms": row["wall_ms"],
+                "run": active,
+                "run_id": starts[active]["run_id"],
+                "work_id": starts[active]["work_id"],
+                "start_generation": starts[active]["generation"],
+                "release_generation": row["generation"],
+                "revision": row["revision"],
+                "reason": reason,
+            }
             active = 0
             generation += 1
-    require(not active and results == starts.keys(), f"{label}: missing release or result")
+    require(not active and results == starts.keys() and releases.keys() == starts.keys(),
+            f"{label}: missing release or result")
+    if folder is not None and strict_window:
+        found_designs = sorted(p.name for p in Path(folder).glob("design-r*.json"))
+        expected_designs = [] if current_design_state == "invalid" else sorted(f"design-r{r}.json" for r in design_docs)
+        require(found_designs == expected_designs,
+                f"session {session} {label}: design artifact set mismatch, "
+                f"expected {expected_designs}, actual {found_designs}")
 
 
 def check_shutdown(events, label="session", *, folder=None, exe=None, protocol=None,
@@ -798,7 +1126,7 @@ def check_shutdown(events, label="session", *, folder=None, exe=None, protocol=N
         require(protocol == "m22", f"{label}: expected M2.2 numbered protocol, got {protocol}")
     if protocol == "m21":
         return protocol  # verified genuine unnumbered M2.1 session
-    check_authority(events, label, strict_window=strict_window)
+    check_authority(events, label, folder=folder, strict_window=strict_window)
     closing_indices = [i for i, r in enumerate(events) if r["event"] == "closing_begin"]
     require(len(closing_indices) == 1,
             f"{label}: expected exactly one closing_begin event, actual {len(closing_indices)}")
@@ -925,6 +1253,8 @@ def audit(folder, exe):
     starts, frames, results, releases = {}, {}, {}, {}
     viewports, errors = set(), []
     if numbered:
+        require(ready["sample_mode"] is True and ready["design_state"] == "hinged",
+                f"{folder.name}: explicit viewer audit requires sample_mode=True and design_state='hinged'")
         raw_reports, records, statuses = {}, {}, {}
         for row in events:
             if row["event"] == "start":
