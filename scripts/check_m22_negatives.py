@@ -90,6 +90,10 @@ def archive_edits(raw, pairs):
     original = decode((raw / f"view-{a}.json").read_bytes())
     stamp = hash_text(f'[{b},"{original["experiment_fingerprint"]}"]')
     view = remap(f"view-{a}.json").replace(original["revision_fingerprint"].encode(), stamp.encode())
+    # Keep the substituted experiment internally coherent all the way to the
+    # visible poses. The public question must still reject the wrong axis.
+    poses = {frame["time_us"]: frame for frame in
+             decode((raw / f"run-{first['run']}.json").read_bytes())["records"][0]["snapshots"]}
     replacement = []
     for line in before:
         row = decode(line)
@@ -99,6 +103,9 @@ def archive_edits(raw, pairs):
             if "pivot_mm" in row:
                 row = decode(line)
                 row["pivot_mm"] = first["pivot_mm"]
+                if row["event"] == "present" and row["run"] == second["run"]:
+                    for key in ("rotation_wxyz", "com_m"):
+                        row[key] = poses[row["time_us"]][key]
                 line = json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
         replacement.append(line)
     edits = {PREFIX + "events.jsonl": b"".join(replacement),

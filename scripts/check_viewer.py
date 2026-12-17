@@ -84,6 +84,28 @@ def projection_errors(event, view, pose):
     return errors
 
 
+def check_present_tick(row, record, previous, published, where):
+    """read_latest() precedes the publication counter sample. Either can imply a longer prefix."""
+    frames = record["snapshots"]
+    step = record["simulation"]["step_us"]
+    n, t = row.get("published"), row.get("time_us")
+    require(type(n) is int and published <= n,
+            f"{where}: present.published expected integer >= {published}, actual {n!r}")
+    require(n <= len(frames),
+            f"{where}: present.published requires report frames expected >= {n}, actual {len(frames)}, "
+            f"displayed time_us={t!r}, report end={frames[-1]['time_us']}")
+    require(type(step) is int and step > 0 and type(t) is int and previous <= t <= frames[-1]["time_us"]
+            and t % step == 0 and (t == 0 or t // step < n),
+            f"{where}: present.time_us expected published tick {previous}..{frames[-1]['time_us']} "
+            f"step {step} published={n}, actual {t!r}")
+    frame = frames[t // step]
+    for key in ("time_us", "rotation_wxyz", "com_m"):
+        if not identical(row.get(key), frame[key]):
+            raise ValueError(f"{where}: full record mismatch, present.{key} "
+                             f"expected {frame[key]!r}, actual {row.get(key)!r}")
+    return t, n
+
+
 def match_report(raw, expected, displayed):
     record, = raw["records"]
     if record["status"] == "cancelled":
@@ -94,13 +116,19 @@ def match_report(raw, expected, displayed):
                 "cancelled run diverged from primary trajectory")
         require(identical(record.get("last_valid_snapshot"), sample[-1]),
                 "cancelled at an invalid primary state")
-        require(not displayed or displayed[-1]["time_us"] <= sample[-1]["time_us"],
-                "displayed beyond cancellation")
         for field in ("design_fingerprint", "simulation_fingerprint", "geometry", "backend"):
             require(identical(record[field], expected["records"][0][field]), f"cancelled run changed {field}")
     else:
         # Full ordered records, including every velocity, time, event and both verdicts.
         require(identical(raw, expected), "window report differs from the fresh CLI report")
+    previous = published = 0
+    for row in displayed:
+        if "event_number" in row:  # M2.2 numbered trace
+            where = f"run {row['run']} event {row['event_number']}"
+            previous, published = check_present_tick(row, record, previous, published, where)
+    if record["status"] == "cancelled":
+        require(not displayed or displayed[-1]["time_us"] <= sample[-1]["time_us"],
+                "displayed beyond cancellation")
     return record["status"], raw["evaluation"]["status"], raw["trajectory"]["status"]
 
 
@@ -114,7 +142,8 @@ def check_event_types(row, where):
     kind = row["event"]
     if kind == "sketch_point":
         require(type(row.get("index")) is int, f"{where}: sketch_point.index must be integer")
-        require(vector(row.get("point_mm"), 3), f"{where}: sketch_point.point_mm must contain three finite doubles")
+        require(vector(row.get("point_mm"), 3),
+                f"{where}: sketch_point.point_mm must contain three finite doubles, actual {row.get('point_mm')!r}")
     elif kind == "sketch_closed":
         outline = row.get("outline_mm")
         require(type(outline) is list and all(vector(xy, 2) for xy in outline),
@@ -122,12 +151,13 @@ def check_event_types(row, where):
     elif kind in ("build_begin", "build_result"):
         require(type(row.get("job_id")) is int, f"{where}: {kind}.job_id must be integer")
         if kind == "build_result":
-            require(type(row.get("applied")) is bool, f"{where}: build_result.applied must be boolean")
+            require(type(row.get("applied")) is bool,
+                    f"{where}: build_result.applied must be boolean, actual {row.get('applied')!r}")
     elif kind == "commit":
         require(type(row.get("base_revision")) is int, f"{where}: commit.base_revision must be integer")
     elif kind == "present":
         require(type(row.get("primary_finished")) is bool,
-                f"{where}: present.primary_finished must be boolean")
+                f"{where}: present.primary_finished must be boolean, actual {row.get('primary_finished')!r}")
 
 
 def check_authority(events, label):
@@ -145,18 +175,21 @@ def check_authority(events, label):
     require(ready["work_id"] == "work-" + session, f"{label}: work_id")
     for i, row in enumerate(events, 1):
         kind = row["event"]
-        where = f"{label} event {i}"
+        owner = row.get("result_run", row.get("run"))
+        scope = f"session {session}" + (f" run_id {session}-{owner}" if owner else "")
+        where = f"{scope} {label} event {i}"
         check_event_types(row, where)
         for key in ("event_number", "run", "revision", "generation", "result_run", "result_generation",
                     "result_revision", "result_geometry_revision", "geometry_revision", "time_us"):
             if key in row:
-                require(type(row[key]) is int, f"{where}: {key} must be an integer")
-        require(row.get("event_number") == i, f"{where}: event order/gap")
+                require(type(row[key]) is int, f"{where}: {key} must be an integer, actual {row[key]!r}")
+        require(row.get("event_number") == i, f"{where}: event order/gap, actual {row.get('event_number')!r}")
         stamp = row["wall_ms"]
         require(type(stamp) in (int, float) and math.isfinite(stamp) and stamp >= 0, f"{where}: wall_ms")
         if i > 1 and stamp < events[i - 2]["wall_ms"]:
             prev = events[i - 2]
-            raise ValueError(f"{where}: {prev['event']} ordering, clock regressed after event {i - 1}")
+            raise ValueError(f"{where}: {prev['event']} ordering, clock regressed after event {i - 1}, "
+                             f"wall_ms expected >= {prev['wall_ms']}, actual {stamp}, previous run_id {prev.get('run_id')}")
         rid = row["run"]
         if kind == "close":
             require(i == len(events) and closing, f"{where}: unexpected close")
@@ -174,6 +207,8 @@ def check_authority(events, label):
             generation += 1
         elif kind == "commit":
             require(not active and not closing, f"{where}: commit outside edit")
+            require(row["base_revision"] == revision, f"{where}: commit.base_revision "
+                    f"expected {revision}, actual {row['base_revision']}")
             revision += 1
             generation += 1
         elif kind == "gpu_retire" and row["revision"] == revision + 1:
@@ -183,7 +218,7 @@ def check_authority(events, label):
             continue
         if kind == "result":
             target = row["result_run"]
-            where = f"{label} run {target} R{row['result_revision']}"
+            where = f"{scope} event {i} {label} run {target} R{row['result_revision']}"
             require(target in starts and target not in results, f"{where}: orphan result")
             source = starts[target]
             for key in ("work_id", "run_id"):
@@ -191,13 +226,15 @@ def check_authority(events, label):
             for key in ("generation", "revision", "part_id", "geometry_key", "geometry_revision",
                         "experiment_fingerprint"):
                 require(row["result_" + key] == source[key], f"{where}: result {key}")
-            require(row["generation"] == generation, f"{where}: stale application generation")
+            require(row["generation"] == generation, f"{where}: stale application generation "
+                    f"expected {generation}, actual {row['generation']}")
             if closing and target == len(starts) and source["revision"] == revision:
                 require(target in revoked, f"{where}: missing close revocation")
             applicable = (not closing and target not in revoked and target == len(starts)
                           and source["revision"] == revision
                           and generation == source["generation"] + int(active != target))
-            require(row["applied"] is applicable, f"{where}: stale application or wrong applied flag")
+            require(row["applied"] is applicable, f"{where}: stale application or wrong applied flag, "
+                    f"expected {applicable}, actual {row['applied']!r}")
             reason = None if applicable else "close" if closing else revoked.get(target, "stale")
             require(row.get("reason") == reason, f"{where}: result reason")
             results.add(target)
@@ -216,7 +253,8 @@ def check_authority(events, label):
             require(active and reason in {"space", "focus", "cancelmode", "minimize", "close"}
                     and (reason == "close") == closing, f"{where}: invalid release")
             if active not in results:
-                require(revoked.get(active, "space") == reason, f"{where}: release without matching revocation")
+                require(revoked.get(active, "space") == reason, f"{where}: release without matching revocation, "
+                        f"reason expected {revoked.get(active, 'space')}, actual {reason}")
             active = 0
             generation += 1
     require(not active and results == starts.keys(), f"{label}: missing release or result")

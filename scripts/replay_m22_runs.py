@@ -8,10 +8,10 @@ import re
 import subprocess
 import sys
 
-from audit_m22 import (IDENTITY, audit_history, check_report, field, hash_text, read,
+from audit_m22 import (IDENTITY, audit_history, check_pivot, check_presentation, check_report, field, hash_text, read,
                        read_events, same, verify_record)
 from check_viewer import check_shutdown
-from recheck_m22 import digest, require, verify_kit
+from recheck_m22 import digest, identical, require, verify_kit
 
 
 def write_json(path, obj):
@@ -102,10 +102,11 @@ def explicit_history(folder, rows, ready):
                 and all(r["state"] == "invalid" and not r["formal_part_count"] and
                         r["evaluation"] == r["trajectory"] == "incomplete"
                         for r in rows if r["event"] == "present"), f"{folder}: invalid sample side effects")
+        check_presentation(rows, {}, {})
         return []
 
     require(ready["design_state"] == "hinged" and not ready["input_error"], f"{folder}: sample_mode mismatch")
-    expected, views, starts, results = set(), {}, {}, {}
+    expected, views, starts, results, records = set(), {}, {}, {}, {}
     for row in rows:
         rev, kind = row["revision"], row["event"]
         if kind in ("ready", "commit"):
@@ -118,9 +119,9 @@ def explicit_history(folder, rows, ready):
             same(doc, view, IDENTITY + ("state", "design", "simulation"), str(folder))
             same(doc, inp, ("design", "simulation"), str(folder))
             require(doc["sample_mode"] is True and doc["state"] == "hinged" and
-                    doc["work_id"] == ready["work_id"] and doc["revision"] == rev and
+                    doc["work_id"] == ready["work_id"] and identical(doc["revision"], rev) and
                     doc["experiment_fingerprint"] == digest(folder / input_name) and
-                    doc["geometry_revision"] == view["geometry"]["revision"] and
+                    type(doc["geometry_revision"]) is int and identical(doc["geometry_revision"], view["geometry"]["revision"]) and
                     doc["geometry_key"] == view["mesh"]["geometry_key"], f"{folder}: sample R{rev} binding")
             text = (folder / view_name).read_text(encoding="utf-8")
             for key in ("design", "simulation"):
@@ -130,19 +131,20 @@ def explicit_history(folder, rows, ready):
         if kind in ("start", "commit"):
             view = views[rev]
             same(row, view, IDENTITY, str(folder))
+            check_pivot(view["design"]["hinge"]["pivot_mm"], row["pivot_mm"], str(folder))
             require(row["geometry_revision"] == view["geometry"]["revision"] and
                     row["geometry_key"] == view["mesh"]["geometry_key"] and
                     row["part_id"] == view["design"]["part"]["id"] and
-                    row["hinge_id"] == view["design"]["hinge"]["id"] and
-                    row["pivot_mm"] == view["design"]["hinge"]["pivot_mm"], f"{folder}: sample source R{rev}")
+                    row["hinge_id"] == view["design"]["hinge"]["id"], f"{folder}: sample source R{rev}")
         if kind == "start":
             starts[row["run"]] = row
             expected.add(f"run-{row['run']}.json")
         if kind == "result":
             rid = row["result_run"]
             results[rid] = row
-            check_report(folder, starts[rid], row, views[starts[rid]["revision"]])
+            records[rid] = check_report(folder, starts[rid], row, views[starts[rid]["revision"]])
     require(actual == expected, f"{folder}: orphan or missing files {actual ^ expected}")
+    check_presentation(rows, views, records)
     return [(st, results[i]) for i, st in starts.items()]
 
 
@@ -192,6 +194,7 @@ def main():
     cli = args.client.resolve(strict=True) / "world_release.exe"
     index = dict(complete=False, first_mismatch=None, sessions=[], legacy_sessions=[], runs=[])
     runs, samples = index["runs"], index["legacy_sessions"]
+    context = None
     try:
         folders = discover(args.roots)
         for folder in folders:
@@ -203,6 +206,7 @@ def main():
         verify_kit(kit)
         seen = set()
         for folder, inv in zip(folders, index["sessions"], strict=True):
+            context = dict(folder=str(folder), session=inv["session"])
             require((folder / "events.jsonl").is_file(), f"{folder}: missing events.jsonl for {inv['unassigned']}")
             require(not inv["error"], inv["error"])
             require(not inv["missing"], f"{folder}: missing {inv['missing']}")
@@ -223,15 +227,18 @@ def main():
                         f"{folder}: unexpected explicit input")
                 pairs = audit_history(folder, allow_edits=True)
             for st, result in pairs:
+                context.update(run_id=st["run_id"], result_event=result["event_number"])
                 runs.append(replay(folder, sample, st, result, out / f"{len(runs)+1:03d}", cli, kit))
             inv["kind"] = "explicit" if sample else "creation" if pairs else "edit_only"
             inv["verified"] = True
+            context = None
         require(runs and len({r["run_id"] for r in runs}) == len(runs), "no runs or repeated run identities")
         require(Counter(r["run_id"] for r in runs) ==
                 Counter(rid for s in index["sessions"] for rid in s["required"]), "incomplete replay")
         index["complete"] = True
     except Exception as exc:
-        index["first_mismatch"] = str(exc)
+        index["mismatch_context"] = context
+        index["first_mismatch"] = str(exc) or type(exc).__name__
         raise
     finally:
         index["required"] = [rid for s in index["sessions"] for rid in s["required"]]

@@ -34,13 +34,32 @@
 在 Windows x64、PowerShell 7、CPython 3.12 上使用 NumPy、SciPy、Pillow、`windows-capture==2.0.1`、`av==19.1.0`。录制需 Windows Graphics Capture 与 Media Foundation H.264 编码器。以下命令以仓库根目录为起点。`$py` 为此 Python 的绝对路径，`$client` 指解压的 Genesis 目录，`$kit` 指原验收工具和 20 题所在目录，`$out` 是新候选目录。
 
 ```powershell
-& $py -B scripts/package_m22.py $out --freeze-client --kit $kit
+& $py -B scripts/package_m22.py $out --freeze-client --kit $kit --review $review
 Expand-Archive "$out/Genesis-M2.2-x64.zip" "$out/unpacked"
 $client = "$out/unpacked/Genesis"
 & $py -B scripts/exercise_m22.py "$out/evidence/m22-suite" --viewer-dir $client --cli "$client/world_release.exe" --movie
 ```
 
-这是定向消息自动化。完整交付还需无窗数值、专项、原始测试记录和交接说明。按候选 RECHECK_HANDOFF.md 执行，最后用 `--pack-evidence --kit $kit` 封证据，不再冻结客户端。RECHECK.ps1 的 Offline 核对包、程序、题库、事件、历史、几何和原始试摆，Live 额外启动新实窗。第二轮后的门禁包括 `test_m22_authority_window.py`、`test_m22_source_bytes.py`、`test_m22_d05_resources.py`、`test_m22_recorder.py` 和 `test_m22_delivery.py`。测试屏障和故障参数仅供带 `--out` 的开发对照。
+这是定向消息自动化。完整交付还需无窗数值、专项、原始测试记录和交接说明。按候选 RECHECK_HANDOFF.md 执行，最后用 `--pack-evidence --kit $kit --review $review` 封证据，不再冻结客户端。RECHECK.ps1 的 Offline 核对包、程序、题库、事件、历史、几何和原始试摆，Live 额外启动新实窗。第二轮后的门禁包括 `test_m22_authority_window.py`、`test_m22_source_bytes.py`、`test_m22_d05_resources.py`、`test_m22_recorder.py` 和 `test_m22_delivery.py`。测试屏障和故障参数仅供带 `--out` 的开发对照。
+
+#### 第四轮退回后的离线复算与封包输入
+
+两个阶段都要显式指定原 K 和旧验收资源。可从已验的第四轮开发证据包解压到全新短目录。以下 `$evidenceZip` 指该 ZIP 的绝对路径，`$inputs` 须为尚不存在的目录。也可将 `$kit` 指向独立原 K。检出时保留 Git 的 LF 原字节，避免自动换行改变模型头文件和工具锁。制作正式包前按本版 Release 流程准备 `build/world` 和 `build/world_viewer`。
+
+```powershell
+if ((Get-FileHash -LiteralPath $evidenceZip).Hash -ne 'a844e884bf11723f6cf96d5e2a75d751090beb72fd2c7be8eb48dd1d236f5638') { throw 'R4 evidence' }
+if (Test-Path -LiteralPath $inputs) { throw 'Choose a new input directory' }
+Expand-Archive -LiteralPath $evidenceZip -DestinationPath $inputs
+$kit = Join-Path $inputs 'tools'
+$review = Join-Path $kit 'review'
+$env:GENESIS_M22_KIT = $kit
+$env:GENESIS_M22_REVIEW = $review
+& $py -B -m pytest -p no:cacheprovider tests/test_m22_repair_headless.py -k 'd14_package or d14_recheck_script or d14_pack_evidence'
+```
+
+原 K 的 20 题与校核器由 `recheck_m22.KIT` 校验。旧资源由 `package_m22.REVIEW` 按两个脚本和 14 题的完整相对路径及 SHA-256 校验。缺目录、缺件、多件或错版会在冻结或封包前停止。两个交付测试共用本次冻结的真实 ZIP，局部交接目录缺证据包时必须准确报出其文件名。工程测试包只验证封包路径。
+
+用 `& $py -B scripts/replay_m22_runs.py $fresh --client $client --kit $kit --roots $sessions` 检查全新输出目录中的复算账本。输入必须与该客户端配套。对齐建形交付和提交、每笔运行的发布下界、呈现时刻与姿态、松手、撤权、结论和复位。允许发布领先显示和报告包含更多真实主步。查看 `index.json` 的 `complete`、`first_mismatch`、`required`、`verified`、`unverified` 与 `unassigned`。仅有编辑记录可在混合批次中核实，不能代替真实试摆。已完成的历史兼容性复算不能代替本版独立验收。
 
 第三轮 96b358b 已退回。新版本见 ADR-013。鼠标捕获随右键观察、左键调厚或移轴结束而释放，单独按 D 不需要捕获。指定错误文件会进入不可试摆的无效状态。程序以二进制读取完整文档，非法字节诊断可在 error.json 中检查。
 

@@ -7,7 +7,7 @@ import math
 from pathlib import Path, PureWindowsPath
 import subprocess
 
-from check_viewer import check_shutdown
+from check_viewer import check_present_tick, check_shutdown
 from recheck_m22 import decode, identical, require
 
 
@@ -23,13 +23,18 @@ def same(left, right, fields, where):
         require(identical(left[name], right[name]), f"{where}: {name} mismatch")
 
 
-def check_drag_binding(edit, binding, commit):
-    # The saved hinge preserves integer JSON coordinates. Win32 edit/commit
-    # events serialize Vec3 as three doubles. Convert only after exact equality.
-    source, actual = binding["pivot_mm"], edit["pivot_mm"]
+def check_pivot(source, actual, where):
+    # The saved hinge preserves integer JSON coordinates. Events serialize
+    # Vec3 as three doubles. Convert only after exact equality.
     require(type(source) is list and type(actual) is list and len(source) == len(actual) == 3
             and all(type(x) in (int, float) and type(y) is float and math.isfinite(y) and x == y
-                    for x, y in zip(source, actual)), "drag start: pivot_mm mismatch")
+                    for x, y in zip(source, actual)),
+            f"{where}: pivot_mm mismatch, expected {source!r} as doubles, actual {actual!r}")
+
+
+def check_drag_binding(edit, binding, commit):
+    source = binding["pivot_mm"]
+    check_pivot(source, edit["pivot_mm"], "drag start")
     expected = dict(binding, pivot_mm=list(map(float, source)))
     same(edit, expected, expected.keys(), "drag start")
     same(edit, commit, ("pivot_mm",), "drag start commit")
@@ -144,7 +149,8 @@ def check_revision(folder, doc, ev, work):
     require(raw["thickness_source"] in {"numeric", "D", "pointer", "default"}, f"{where}: thickness source")
     for key in ("thickness", "density"):
         check_literal(raw[key + "_typed"], raw[key + "_raw"], where)
-    require(doc["geometry_revision"] == ev["geometry_revision"] == view["geometry"]["revision"],
+    require(identical(doc["geometry_revision"], ev["geometry_revision"])
+            and identical(view["geometry"]["revision"], ev["geometry_revision"]),
             f"{where}: geometry revision")
     components = [field(text, name) for name in ("part", "geometry", "vertices_mm", "indices")]
     require(hash_text("[" + ",".join(components) + "]") == mesh["geometry_key"] ==
@@ -152,8 +158,9 @@ def check_revision(folder, doc, ev, work):
     check_mesh(view, where)
     if state == "hinged":
         hinge = design["hinge"]
+        check_pivot(hinge["pivot_mm"], ev["pivot_mm"], where)
         require(ev["hinge_id"] == hinge["id"] and hinge["part_id"] == part["id"] and
-                ev["pivot_mm"] == hinge["pivot_mm"] and hinge["axis"] == [0, 0, 1], f"{where}: hinge")
+                hinge["axis"] == [0, 0, 1] and all(type(x) in (int, float) for x in hinge["axis"]), f"{where}: hinge")
         require(identical(read(folder / f"input-{revision}.json"), decode(experiment)), f"{where}: input mismatch")
     else:
         require(state == "part_only" and not ev["hinge_id"] and "hinge" not in design, f"{where}: state")
@@ -216,7 +223,7 @@ def check_snapshot(item, where):
     fields = {"rotation_wxyz": 4, "com_m": 3, "velocity_m_s": 3, "omega_body_rad_s": 3}
     require(type(item) is dict and item.keys() == fields.keys() | {"omega_rad_s", "time_us"},
             f"{where}: full record mismatch, snapshot fields")
-    require(type(item["time_us"]) is int, f"{where}: missing snapshot integer time_us")
+    require(type(item["time_us"]) is int, f"{where}: missing snapshot integer time_us, actual {item['time_us']!r}")
 
     def number(x):
         return type(x) in (int, float) and math.isfinite(x)
@@ -286,7 +293,7 @@ def _match_prefix(report, full, rev, geom_rev):
 
 def check_report(folder, start, result, view):
     rid, revision = start["run"], start["revision"]
-    where = f"{folder.name} run {rid} R{revision}"
+    where = f"{folder.name} run {rid} R{revision} run_id {start['run_id']} result event {result['event_number']}"
     same(start, result, ("run_id", "work_id"), where)
     for key in ("part_id", "revision", "generation", "geometry_revision", "geometry_key", "experiment_fingerprint"):
         require(result["result_" + key] == start[key], f"{where}: result {key}")
@@ -307,21 +314,177 @@ def check_report(folder, start, result, view):
     snapshots = record["snapshots"]
     step = record["simulation"]["step_us"]
     total = record["simulation"]["steps"] + 1
-    require(type(step) is int and type(record["simulation"]["steps"]) is int and
+    require(type(step) is int and step > 0 and type(record["simulation"]["steps"]) is int and
             type(snapshots) is list and 0 < len(snapshots) <= total, f"{where}: missing snapshots")
     for i, item in enumerate(snapshots):
         check_snapshot(item, f"{where} snapshot {i}")
-        require(item["time_us"] == i * step, f"{where}: missing snapshot {i}")
+        require(item["time_us"] == i * step, f"{where}: missing snapshot {i}, "
+                f"time_us expected {i * step}, actual {item['time_us']}")
+    if record["status"] == "completed":
+        require(len(snapshots) == total and "end_us" in record["clock"],
+                f"{where}: truncated report, expected {total} snapshots and end_us, actual {len(snapshots)} "
+                f"clock {record['clock']}")
     for key in ("actual_step_us", "requested_step_us", "end_us"):
         if key in record["clock"]:
             require(type(record["clock"][key]) is int, f"{where}: non-integer clock {key}")
-    if record["status"] == "completed":
-        require(len(snapshots) == total and record["clock"]["end_us"] == snapshots[-1]["time_us"],
-                f"{where}: truncated report")
-    else:
-        require(record["status"] in {"cancelled", "computation_failed"} and
-                identical(record["last_valid_snapshot"], snapshots[-1]) and report["diagnostic"]
+            expected = snapshots[-1]["time_us"] if key == "end_us" else step
+            require(record["clock"][key] == expected,
+                    f"{where}: clock.{key} expected {expected}, actual {record['clock'][key]}")
+    if record["status"] != "completed":
+        require(identical(record.get("last_valid_snapshot"), snapshots[-1]),
+                f"{where}: invalid prefix, last_valid_snapshot expected {snapshots[-1]}, "
+                f"actual {record.get('last_valid_snapshot')}")
+        require(record["status"] in {"cancelled", "computation_failed"} and report["diagnostic"]
                 and result["evaluation"] == result["trajectory"] == "incomplete", f"{where}: invalid prefix")
+    return record
+
+
+def _expect(row, where, name, expected):
+    actual = row.get(name)
+    require(identical(actual, expected),
+            f"{where} {row['event']}.{name} expected {expected!r}, actual {actual!r}")
+
+
+def check_build_history(rows, session):
+    """A late delivery names its submitting job, not the current UI generation."""
+    jobs, deliveries, cancelled, commits, results = {}, {}, {}, {}, set()
+    closing = False
+    for row in rows:
+        kind = row["event"]
+        if kind == "closing_begin":
+            closing = True
+        if kind == "commit" and row["action"] == "create_part":
+            commits[row["revision"]] = row
+        if kind not in {"build_begin", "build_delivery", "build_cancel", "build_result"}:
+            continue
+        job = row.get("job_id")
+        where = f"session {session} job {job} event {row['event_number']}"
+        require(type(job) is int and job > 0 and type(row.get("draft_id")) is int,
+                f"{where}: invalid job_id or draft_id")
+        if kind == "build_begin":
+            require(job not in jobs and not closing and not row["run"], f"{where}: invalid build_begin")
+            jobs[job] = row
+            continue
+        require(job in jobs and job not in results, f"{where}: orphan or repeated {kind}")
+        begin = jobs[job]
+        _expect(row, where, "draft_id", begin["draft_id"])
+        if kind == "build_cancel":
+            require(job not in deliveries and job not in cancelled and row["reason"], f"{where}: invalid cancellation")
+            cancelled[job] = row["reason"]
+        elif kind == "build_delivery":
+            require(job not in deliveries and type(row.get("candidate_ready")) is bool,
+                    f"{where}: duplicate delivery or missing candidate_ready")
+            for key, source in (("base_revision", "revision"), ("job_generation", "generation"), ("part_id", "part_id")):
+                _expect(row, where, key, begin[source])
+            deliveries[job] = row
+        else:
+            require(job in deliveries, f"{where}: missing build_delivery")
+            delivery = deliveries[job]
+            current = (delivery["revision"] == begin["revision"] and delivery["generation"] == begin["generation"])
+            if row["applied"]:
+                require(not closing and job not in cancelled and current and delivery["candidate_ready"],
+                        f"{where}: unauthorized build application")
+                commit = commits.pop(row["revision"], None)
+                require(commit and delivery["event_number"] < commit["event_number"] < row["event_number"],
+                        f"{where}: missing matching commit")
+                _expect(commit, where, "base_revision", begin["revision"])
+                _expect(commit, where, "generation", begin["generation"] + 1)
+                _expect(commit, where, "draft_id", begin["draft_id"])
+                _expect(commit, where, "part_id", begin["part_id"])
+                _expect(row, where, "part_id", begin["part_id"])
+            elif closing or job in cancelled or not current:
+                _expect(row, where, "reason", "close" if closing else cancelled.get(job, "stale"))
+            else:
+                require(row.get("reason") in {"failed", "gpu_prep_failed", "publish_aborted", "commit_rejected", "stale"}
+                        and row.get("diagnostic"), f"{where}: missing build failure reason")
+            results.add(job)
+    require(results == jobs.keys() and not commits,
+            f"session {session}: unsettled jobs {jobs.keys() - results} or unmatched commits {list(commits)}")
+
+
+def check_presentation(rows, views, records):
+    """Replay the UI after authority and report checks, including warmup before ready."""
+    ready, = (e for e in rows if e["event"] == "ready")
+    session = ready["session"]
+    check_build_history(rows, session)
+    design = ready["design_state"]
+    state = "design" if design == "hinged" else design
+    evaluation = trajectory = "incomplete" if design == "invalid" else ""
+    verdict_run = None
+    for row in rows:
+        kind, rid = row["event"], row["run"]
+        if kind == "commit":
+            design = row["design_state"]
+            state = "design" if design == "hinged" else design
+            evaluation = trajectory = ""
+            verdict_run = None
+        elif kind == "start":
+            previous = skipped = published = 0
+            finished = done = False
+            state = "running"
+            evaluation = trajectory = "incomplete"
+            verdict_run = rid
+        elif kind == "result_revoke":
+            state = "design"
+            verdict_run = None
+        elif kind == "result" and row["applied"]:
+            state, evaluation, trajectory = row["status"], row["evaluation"], row["trajectory"]
+            if rid:
+                done = finished = True
+        if kind not in ("present", "release"):
+            continue
+        scope = f"session {session}"
+        if rid:
+            scope += f" run_id {session}-{rid}"
+        where = f"{scope} event {row['event_number']}"
+        if kind == "release":
+            _expect(row, where, "time_us", previous)
+            _expect(row, where, "skipped", skipped)
+            require(type(row.get("done")) is bool and (not done or row["done"]),
+                    f"{where}: release.done expected monotone bool, actual {row.get('done')!r}")
+            # The worker can finish between logging done and requesting stop.
+            if state == "running" and not row["done"]:
+                state = ("running", "stopping")
+            continue
+
+        _expect(row, where, "design_state", design)
+        verdict_where = (where if rid or not verdict_run else
+                         f"{where} verdict context run_id {session}-{verdict_run}")
+        _expect(row, verdict_where, "evaluation", evaluation)
+        _expect(row, verdict_where, "trajectory", trajectory)
+        states = state if isinstance(state, tuple) else (state,)
+        require(row.get("state") in states, f"{verdict_where}: present.state expected {states}, actual {row.get('state')!r}")
+        if isinstance(state, tuple):
+            state = row["state"]
+
+        if rid:
+            record = records[rid]
+            step = record["simulation"]["step_us"]
+            t, published = check_present_tick(row, record, previous, published, where)
+            skipped += max(0, (t - previous) // step - 1)
+            _expect(row, where, "skipped", skipped)
+            for key, already in (("done", done), ("primary_finished", finished)):
+                require(type(row.get(key)) is bool and (not already or row[key]),
+                        f"{where}: present.{key} expected monotone bool, actual {row.get(key)!r}")
+            finished, done = row["primary_finished"], row["done"]
+            previous = t
+        else:
+            for key in ("time_us", "published", "skipped", "done", "primary_finished"):
+                _expect(row, where, key, False if key in ("done", "primary_finished") else 0)
+        if design in ("empty", "invalid"):
+            require(not rid and not any(k in row for k in ("com_m", "rotation_wxyz", "geometry_key", "geometry_revision")),
+                    f"{where}: unexpected pose without a part")
+            continue
+        view = views[row["revision"]]
+        _expect(row, where, "geometry_revision", view["geometry"]["revision"])
+        _expect(row, where, "geometry_key", view["mesh"]["geometry_key"])
+        _expect(row, where, "part_id", view["design"]["part"]["id"])
+        _expect(row, where, "hinge_id", view["design"].get("hinge", {}).get("id", ""))
+        if design == "hinged":
+            check_pivot(view["design"]["hinge"]["pivot_mm"], row.get("pivot_mm"), where)
+        if not rid:
+            _expect(row, where, "com_m", view["geometry"]["com_m"])
+            _expect(row, where, "rotation_wxyz", [1., 0., 0., 0.])
 
 
 def read_events(folder):
@@ -349,7 +512,7 @@ def audit_history(folder, *, allow_edits=False):
     expected = {f"design-r{rev}.json"}
     current = initial
     history, redo = [], []
-    commits, views, starts, results = {}, {}, {}, {}
+    commits, views, starts, results, records = {}, {}, {}, {}, {}
     identities, released, revoked = set(), set(), set()
     closing = False
     last_generation = last_geom = 0
@@ -423,13 +586,14 @@ def audit_history(folder, *, allow_edits=False):
             require(rid in starts, f"{folder.name}: orphan result {rid}")
             if closing or rid in revoked or rid != len(starts) or rev != starts[rid]["revision"]:
                 require(ev["applied"] is False, f"{folder.name}: stale application {rid}")
-            check_report(folder, starts[rid], ev, views[starts[rid]["revision"]])
+            records[rid] = check_report(folder, starts[rid], ev, views[starts[rid]["revision"]])
             results[rid] = ev
     require(closing and (starts or allow_edits) and starts.keys() == results.keys() == released,
             f"{folder.name}: missing close/run/result/release")
     actual = {p.relative_to(folder).as_posix() for p in folder.rglob("*.json")
               if p.name.lower().startswith(("run-", "design-r", "input-", "view-"))}
     require(expected == actual, f"{folder.name}: orphan or missing files {expected ^ actual}")
+    check_presentation(rows, views, records)
     return [(start, results[rid]) for rid, start in starts.items()]
 
 
