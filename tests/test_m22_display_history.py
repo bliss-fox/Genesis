@@ -25,7 +25,7 @@ def sample(folder, *, count=None, dt=375, steps=5, revoked=False, completed=Fals
     pose = dict(com_m=[0., 0., 0.], rotation_wxyz=[1., 0., 0., 0.])
     geometry = dict(revision=1, com_m=pose["com_m"])
     part = dict(id="p")
-    hinge = dict(id="h", pivot_mm=[0, 1, 0])
+    hinge = dict(id="h", part_id="p", pivot_mm=[0, 1, 0], axis=[0, 0, 1])
     design = dict(part=part, hinge=hinge)
     simulation = dict(step_us=dt, steps=steps)
     inp = dict(design=design, simulation=simulation)
@@ -34,7 +34,8 @@ def sample(folder, *, count=None, dt=375, steps=5, revoked=False, completed=Fals
     key = hash_text(wire([part, geometry, [], []]))
     mesh = dict(vertices_mm=[], indices=[], geometry_key=key)
     view = dict(**inp, **fingerprints, revision=1, geometry=geometry, frame="world_xy_midplane_z0")
-    doc = dict(**view, sample_mode=True, state="hinged", work_id="work-55-1", geometry_key=key, geometry_revision=1)
+    doc = dict(**view, sample_mode=True, state="hinged", work_id="work-55-1",
+               geometry_key=key, geometry_revision=1, hinge_outside_part=False)
     snaps = [dict(pose, time_us=i*dt, omega_rad_s=0., velocity_m_s=[0.]*3, omega_body_rad_s=[0.]*3)
              for i in range(count)]
     status = "completed" if completed else "cancelled"
@@ -60,7 +61,7 @@ def sample(folder, *, count=None, dt=375, steps=5, revoked=False, completed=Fals
     ref = dict(work_id=doc["work_id"], run_id="55-1-1")
     source = dict(part_id="p", geometry_key=key, geometry_revision=1, experiment_fingerprint=fingerprints["experiment_fingerprint"])
     shape = dict(pose, part_id="p", hinge_id="h", pivot_mm=[0., 1., 0.],
-                 geometry_revision=1, geometry_key=key, design_state="hinged")
+                 geometry_revision=1, geometry_key=key, design_state="hinged", hinge_outside_part=False)
     rows = [dict(idle, event="ready", sample_mode=True, session="55-1", work_id=doc["work_id"],
                  input_error="", design_state="hinged"),
             dict(active, event="start", source="Chrono", **ref, **source, hinge_id="h", pivot_mm=[0., 1., 0.],
@@ -233,7 +234,12 @@ def test_display_evidence(tmp_path, target, field, value):
 
 @pytest.mark.parametrize("field", ["job_generation", "base_revision"])
 def test_build_delivery_must_match_submission_even_without_a_run(tmp_path, field):
-    doc = dict(work_id="work-55-1", sample_mode=False, state="empty", revision=1, design={}, simulation=SIMULATION)
+    doc = dict(
+        work_id="work-55-1", sample_mode=False, state="empty", revision=1, design={}, simulation=SIMULATION,
+        design_fingerprint=hash_text(wire({})),
+        simulation_fingerprint=hash_text(wire(SIMULATION)),
+        experiment_fingerprint=hash_text(wire({"design": {}, "simulation": SIMULATION})),
+    )
     (tmp_path / "design-r1.json").write_text(wire(doc))
     base = dict(run=0, revision=1, generation=0)
     job = dict(base, job_id=1, draft_id=1)
@@ -1033,6 +1039,7 @@ def test_r8_1_start_and_edit_state_transitions_and_revision_boundaries(tmp_path)
     commit_r2 = dict(
         r_start, event="commit", run=0, revision=2, generation=1, base_revision=1,
         action="move", source="manual", request_id=0, draft_id=1, design_state="hinged",
+        hinge_outside_part=False,
     )
     commit_r2.pop("source", None)
     commit_r2.pop("run_id", None)
@@ -1062,7 +1069,12 @@ def test_r8_1_start_and_edit_state_transitions_and_revision_boundaries(tmp_path)
     # 3. Blank-stage R1 empty -> commit R2 part_only -> start falsely claiming design_state='hinged' -> rejected!
     part_dir = tmp_path / "part_only_start"
     part_dir.mkdir()
-    d1 = dict(work_id="work-55-1", revision=1, state="empty", sample_mode=False, design={}, simulation=SIMULATION)
+    d1 = dict(
+        work_id="work-55-1", revision=1, state="empty", sample_mode=False, design={}, simulation=SIMULATION,
+        design_fingerprint=hash_text(wire({})),
+        simulation_fingerprint=hash_text(wire(SIMULATION)),
+        experiment_fingerprint=hash_text(wire({"design": {}, "simulation": SIMULATION})),
+    )
     d2 = dict(
         work_id="work-55-1", revision=2, state="part_only", sample_mode=False,
         design={"part": {"id": "p"}}, simulation=SIMULATION,
@@ -1076,6 +1088,7 @@ def test_r8_1_start_and_edit_state_transitions_and_revision_boundaries(tmp_path)
     po_commit = dict(
         event="commit", run=0, revision=2, generation=1, base_revision=1,
         work_id="work-55-1", design_state="part_only", part_id="p", hinge_id="",
+        hinge_outside_part=False,
         geometry_revision=1, geometry_key=doc1["geometry_key"],
         design_fingerprint=doc1["design_fingerprint"],
         simulation_fingerprint=doc1["simulation_fingerprint"],

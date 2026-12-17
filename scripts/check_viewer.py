@@ -10,7 +10,9 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import subprocess
+import unicodedata
 
 from recheck_m22 import decode, identical
 
@@ -191,10 +193,59 @@ M22_SHARED_EXTRA_KEYS = {
 M22_BREP_GEOMETRY_KEYS = frozenset({"brep_valid", "solid_count", "volume_mm3"})
 VALID_DESIGN_STATES = frozenset({"empty", "part_only", "hinged", "invalid"})
 VALID_COMMIT_STATES = frozenset({"empty", "part_only", "hinged"})
+FINGERPRINT_KEYS = ("design_fingerprint", "simulation_fingerprint", "experiment_fingerprint")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+# Matches ICU UCHAR_DEFAULT_IGNORABLE_CODE_POINT + U+2800 check in native/world/src/experiment.cpp:42-97.
+_DEFAULT_IGNORABLE_SINGLE = frozenset({
+    0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180E, 0x180F,
+    0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2060, 0x2061,
+    0x2062, 0x2063, 0x2064, 0x2065, 0x2066, 0x2067, 0x2068, 0x2069, 0x206A, 0x206B, 0x206C, 0x206D,
+    0x206E, 0x206F, 0x2800, 0x3164, 0xFEFF, 0xFFA0,
+})
 
 
 def _fmt_actual(row, key):
     return "<missing>" if key not in row else repr(row[key])
+
+
+def _is_sha256_hex(value):
+    return type(value) is str and _SHA256_HEX_RE.fullmatch(value) is not None
+
+
+def _is_default_ignorable(cp):
+    return (
+        cp in _DEFAULT_IGNORABLE_SINGLE
+        or 0xFE00 <= cp <= 0xFE0F
+        or 0xFFF0 <= cp <= 0xFFF8
+        or 0x1BCA0 <= cp <= 0x1BCA3
+        or 0x1D173 <= cp <= 0x1D17A
+        or 0xE0000 <= cp <= 0xE0FFF
+    )
+
+
+def _is_valid_native_text(value):
+    """Match native/world/src/experiment.cpp validate_utf8_text / visible_base rules."""
+    if type(value) is not str or not value:
+        return False
+    has_visible = False
+    for ch in value:
+        cp = ord(ch)
+        if cp < 0x20 or cp == 0x7F or 0x80 <= cp <= 0x9F or 0xD800 <= cp <= 0xDFFF:
+            return False
+        cat = unicodedata.category(ch)
+        if cat[0] in ("L", "N", "P", "S") and cat not in ("Lm", "Sk") and not _is_default_ignorable(cp):
+            has_visible = True
+    return has_visible
+
+
+def _is_finite_vec3(value, *, non_zero=False):
+    if not (type(value) is list and len(value) == 3
+            and all(type(x) in (int, float) and math.isfinite(x) for x in value)):
+        return False
+    if non_zero:
+        length = math.hypot(value[0], value[1], value[2])
+        return math.isfinite(length) and length > 0.0
+    return True
 
 
 def _check_pivot_mm(source, actual, where):
@@ -204,6 +255,80 @@ def _check_pivot_mm(source, actual, where):
             f"{where}: pivot_mm mismatch, expected {source!r} as doubles, actual {actual!r}")
 
 
+def validate_design_artifact(doc, rev, *, path_name, work_id, session_sample_mode, expected_state, where):
+    """Layers 1 & 2: Validate an M2.2 design-rN.json schema, fingerprints, and internal referential integrity."""
+    require(isinstance(doc, dict), f"{where}: {path_name} R{rev} expected JSON object")
+    require(type(doc.get("work_id")) is str and doc["work_id"] == work_id,
+            f"{where}: {path_name} R{rev} work_id expected {work_id!r}, actual {_fmt_actual(doc, 'work_id')}")
+    require(type(doc.get("revision")) is int and doc["revision"] == rev and rev >= 1,
+            f"{where}: {path_name} R{rev} revision expected {rev!r}, actual {_fmt_actual(doc, 'revision')}")
+    require("sample_mode" in doc and type(doc["sample_mode"]) is bool
+            and (session_sample_mode is None or doc["sample_mode"] is session_sample_mode),
+            f"{where}: {path_name} R{rev} sample_mode expected {session_sample_mode!r}, "
+            f"actual {_fmt_actual(doc, 'sample_mode')}")
+    require("state" in doc and type(doc["state"]) is str and doc["state"] in VALID_COMMIT_STATES
+            and (expected_state is None or doc["state"] == expected_state),
+            f"{where}: {path_name} R{rev} state expected {expected_state!r}, actual {_fmt_actual(doc, 'state')}")
+    for key in FINGERPRINT_KEYS:
+        if key not in doc:
+            raise ValueError(
+                f"{where}: {path_name} R{rev} missing required {key} "
+                f"(expected 64-hex SHA-256 string, actual <missing>)"
+            )
+        require(_is_sha256_hex(doc[key]),
+                f"{where}: {path_name} R{rev} {key} expected 64-hex SHA-256 string, actual {doc[key]!r}")
+    design_obj = doc.get("design")
+    require(isinstance(design_obj, dict), f"{where}: {path_name} R{rev} design expected JSON object")
+    sim_obj = doc.get("simulation")
+    require(isinstance(sim_obj, dict), f"{where}: {path_name} R{rev} simulation expected JSON object")
+    state = doc["state"]
+    if state == "empty":
+        require(design_obj == {}, f"{where}: {path_name} R{rev} empty state cannot carry design payload")
+        require("geometry_revision" not in doc and "geometry_key" not in doc
+                and "hinge_outside_part" not in doc and "raw_input" not in doc,
+                f"{where}: {path_name} R{rev} empty state cannot carry geometry, raw_input or hinge metadata")
+    else:
+        part = design_obj.get("part")
+        require(isinstance(part, dict) and _is_valid_native_text(part.get("id")),
+                f"{where}: {path_name} R{rev} design.part.id expected valid non-blank native ID string, "
+                f"actual {_fmt_actual(part, 'id') if isinstance(part, dict) else '<missing>'}")
+        part_id = part["id"]
+        require(type(doc.get("geometry_revision")) is int and 1 <= doc["geometry_revision"] <= rev,
+                f"{where}: {path_name} R{rev} geometry_revision expected int in 1..{rev}, "
+                f"actual {_fmt_actual(doc, 'geometry_revision')}")
+        require(_is_sha256_hex(doc.get("geometry_key")),
+                f"{where}: {path_name} R{rev} geometry_key expected 64-hex SHA-256 string, "
+                f"actual {_fmt_actual(doc, 'geometry_key')}")
+        if state == "part_only":
+            require(set(design_obj.keys()) == {"part"} and "hinge_outside_part" not in doc,
+                    f"{where}: {path_name} R{rev} part_only state cannot carry hinge or unexpected design keys")
+        else:
+            require(set(design_obj.keys()) == {"part", "hinge"},
+                    f"{where}: {path_name} R{rev} hinged state design keys expected ['hinge', 'part'], "
+                    f"actual {sorted(design_obj.keys())}")
+            hinge = design_obj.get("hinge")
+            require(isinstance(hinge, dict), f"{where}: {path_name} R{rev} hinged state requires design.hinge object")
+            require(_is_valid_native_text(hinge.get("id")),
+                    f"{where}: {path_name} R{rev} design.hinge.id expected valid non-blank native ID string, "
+                    f"actual {_fmt_actual(hinge, 'id')}")
+            require(hinge["id"] != part_id,
+                    f"{where}: {path_name} R{rev} duplicate hinge and part id: "
+                    f"design.hinge.id={hinge['id']!r} equals design.part.id={part_id!r}")
+            require("part_id" in hinge and _is_valid_native_text(hinge["part_id"]) and hinge["part_id"] == part_id,
+                    f"{where}: {path_name} R{rev} design.hinge.part_id expected {part_id!r} (design.part.id), "
+                    f"actual {_fmt_actual(hinge, 'part_id')}")
+            require(_is_finite_vec3(hinge.get("pivot_mm")),
+                    f"{where}: {path_name} R{rev} design.hinge.pivot_mm expected 3 finite numbers, "
+                    f"actual {_fmt_actual(hinge, 'pivot_mm')}")
+            require(_is_finite_vec3(hinge.get("axis"), non_zero=True),
+                    f"{where}: {path_name} R{rev} design.hinge.axis expected 3 finite non-zero numbers, "
+                    f"actual {_fmt_actual(hinge, 'axis')}")
+            require("hinge_outside_part" in doc and type(doc["hinge_outside_part"]) is bool,
+                    f"{where}: {path_name} R{rev} hinge_outside_part expected bool, "
+                    f"actual {_fmt_actual(doc, 'hinge_outside_part')}")
+    return doc
+
+
 def _load_design_artifact(folder, rev, *, work_id, session_sample_mode, expected_state, where, require_exists):
     path = Path(folder) / f"design-r{rev}.json"
     if not path.is_file():
@@ -211,51 +336,27 @@ def _load_design_artifact(folder, rev, *, work_id, session_sample_mode, expected
             raise ValueError(f"{where}: missing design artifact {path.name} for revision R{rev}")
         return None
     doc = read(path)
-    require(isinstance(doc, dict), f"{where}: {path.name} R{rev} expected JSON object")
-    require(type(doc.get("work_id")) is str and doc["work_id"] == work_id,
-            f"{where}: {path.name} R{rev} work_id expected {work_id!r}, actual {_fmt_actual(doc, 'work_id')}")
-    require(type(doc.get("revision")) is int and doc["revision"] == rev,
-            f"{where}: {path.name} R{rev} revision expected {rev!r}, actual {_fmt_actual(doc, 'revision')}")
-    require("sample_mode" in doc and type(doc["sample_mode"]) is bool
-            and (session_sample_mode is None or doc["sample_mode"] is session_sample_mode),
-            f"{where}: {path.name} R{rev} sample_mode expected {session_sample_mode!r}, "
-            f"actual {_fmt_actual(doc, 'sample_mode')}")
-    require("state" in doc and type(doc["state"]) is str and doc["state"] in VALID_COMMIT_STATES
-            and (expected_state is None or doc["state"] == expected_state),
-            f"{where}: {path.name} R{rev} state expected {expected_state!r}, actual {_fmt_actual(doc, 'state')}")
-    design_obj = doc.get("design")
-    require(isinstance(design_obj, dict), f"{where}: {path.name} R{rev} design expected JSON object")
-    state = doc["state"]
-    if state == "empty":
-        require(design_obj == {}, f"{where}: {path.name} R{rev} empty state cannot carry design payload")
-        require("geometry_revision" not in doc and "geometry_key" not in doc and "hinge_outside_part" not in doc,
-                f"{where}: {path.name} R{rev} empty state cannot carry geometry or hinge metadata")
-    else:
-        part = design_obj.get("part")
-        require(isinstance(part, dict) and type(part.get("id")) is str and part["id"],
-                f"{where}: {path.name} R{rev} missing valid design.part.id")
-        require(type(doc.get("geometry_revision")) is int and doc["geometry_revision"] >= 1,
-                f"{where}: {path.name} R{rev} geometry_revision expected positive int, "
-                f"actual {_fmt_actual(doc, 'geometry_revision')}")
-        require(type(doc.get("geometry_key")) is str and doc["geometry_key"],
-                f"{where}: {path.name} R{rev} geometry_key expected non-empty string, "
-                f"actual {_fmt_actual(doc, 'geometry_key')}")
-        if state == "part_only":
-            require("hinge" not in design_obj and "hinge_outside_part" not in doc,
-                    f"{where}: {path.name} R{rev} part_only state cannot carry hinge")
-        else:
-            hinge = design_obj.get("hinge")
-            require(isinstance(hinge, dict) and type(hinge.get("id")) is str and hinge["id"]
-                    and "pivot_mm" in hinge,
-                    f"{where}: {path.name} R{rev} hinged state requires design.hinge")
-            if "hinge_outside_part" in doc:
-                require(type(doc["hinge_outside_part"]) is bool,
-                        f"{where}: {path.name} R{rev} hinge_outside_part expected bool, "
-                        f"actual {doc['hinge_outside_part']!r}")
-    return doc
+    return validate_design_artifact(
+        doc, rev, path_name=path.name, work_id=work_id,
+        session_sample_mode=session_sample_mode, expected_state=expected_state, where=where,
+    )
+
+
+def check_design_matches_view(doc, view, rev, where):
+    """Verify a validated M2.2 design-rN.json agrees with its compiled view artifact."""
+    path_name = f"design-r{rev}.json"
+    for key in ("revision", "state", "design", "simulation", *FINGERPRINT_KEYS):
+        require(key in doc and key in view and identical(doc[key], view[key]),
+                f"{where}: {path_name} R{rev} {key} mismatch against compiled view")
+    if doc["state"] != "empty":
+        require(identical(doc["geometry_revision"], view["geometry"]["revision"]),
+                f"{where}: {path_name} R{rev} geometry_revision mismatch against compiled view")
+        require(doc["geometry_key"] == view["mesh"]["geometry_key"],
+                f"{where}: {path_name} R{rev} geometry_key mismatch against compiled view")
 
 
 def _check_event_against_design_doc(row, kind, rev, doc, where, *, strict_window):
+    """Layer 3: Verify start, commit, and edit_begin events against their bound design-rN.json."""
     if doc is None:
         return
     if strict_window or "work_id" in row:
@@ -265,11 +366,19 @@ def _check_event_against_design_doc(row, kind, rev, doc, where, *, strict_window
         require(row["design_state"] == doc["state"],
                 f"{where}: {kind}.design_state expected {doc['state']!r} from design-r{rev}.json, "
                 f"actual {row['design_state']!r}")
-    for key in ("design_fingerprint", "simulation_fingerprint", "experiment_fingerprint"):
-        if key in doc and (strict_window or key in row):
-            require(row.get(key) == doc[key],
-                    f"{where}: {kind}.{key} mismatch against design-r{rev}.json")
+    for key in FINGERPRINT_KEYS:
+        if strict_window or key in row:
+            require(key in row and _is_sha256_hex(row[key]) and row[key] == doc[key],
+                    f"{where}: {kind}.{key} expected {doc[key]!r} from design-r{rev}.json R{rev}, "
+                    f"actual {_fmt_actual(row, key)}")
     state = doc["state"]
+    if kind == "commit":
+        expected_outside = False if state in ("empty", "part_only") else doc["hinge_outside_part"]
+        if strict_window or "hinge_outside_part" in row:
+            require("hinge_outside_part" in row and type(row["hinge_outside_part"]) is bool
+                    and row["hinge_outside_part"] is expected_outside,
+                    f"{where}: commit.hinge_outside_part expected {expected_outside!r} from design-r{rev}.json R{rev}, "
+                    f"actual {_fmt_actual(row, 'hinge_outside_part')}")
     if state == "empty":
         if strict_window:
             require(row.get("part_id", "") == "" and row.get("hinge_id", "") == ""
@@ -298,6 +407,84 @@ def _check_event_against_design_doc(row, kind, rev, doc, where, *, strict_window
                 f"{where}: {kind}.hinge_id expected {hinge['id']!r}, actual {_fmt_actual(row, 'hinge_id')}")
     if strict_window or "pivot_mm" in row:
         _check_pivot_mm(hinge["pivot_mm"], row.get("pivot_mm"), f"{where} {kind}")
+
+
+def _check_present_against_design_doc(row, rev, current_state, session_sample_mode, doc, where, *, strict_window):
+    """Layer 3: Verify present frame (including pre-ready warmup frames) against its bound revision."""
+    require(row["revision"] == rev,
+            f"{where}: present.revision expected R{rev}, actual R{row['revision']}")
+    if strict_window:
+        require("sample_mode" in row and type(row["sample_mode"]) is bool
+                and row["sample_mode"] is session_sample_mode,
+                f"{where}: present.sample_mode expected {session_sample_mode!r}, "
+                f"actual {_fmt_actual(row, 'sample_mode')}")
+        require("design_state" in row and type(row["design_state"]) is str
+                and row["design_state"] == current_state,
+                f"{where}: present.design_state expected {current_state!r}, "
+                f"actual {_fmt_actual(row, 'design_state')}")
+    else:
+        if "sample_mode" in row:
+            require(type(row["sample_mode"]) is bool
+                    and (session_sample_mode is None or row["sample_mode"] is session_sample_mode),
+                    f"{where}: present.sample_mode expected {session_sample_mode!r}, "
+                    f"actual {row['sample_mode']!r}")
+        if "design_state" in row:
+            require(type(row["design_state"]) is str and row["design_state"] in VALID_DESIGN_STATES
+                    and (current_state is None or row["design_state"] == current_state),
+                    f"{where}: present.design_state expected {current_state!r}, "
+                    f"actual {row['design_state']!r}")
+    if current_state in ("empty", "part_only", "invalid"):
+        require("hinge_outside_part" not in row,
+                f"{where}: present in {current_state} R{rev} cannot carry hinge_outside_part, "
+                f"actual {row.get('hinge_outside_part')!r}")
+    elif current_state == "hinged":
+        if strict_window or "hinge_outside_part" in row:
+            require("hinge_outside_part" in row and type(row["hinge_outside_part"]) is bool,
+                    f"{where}: present.hinge_outside_part expected bool, "
+                    f"actual {_fmt_actual(row, 'hinge_outside_part')}")
+            if doc is not None:
+                expected_outside = doc["hinge_outside_part"]
+                require(row["hinge_outside_part"] is expected_outside,
+                        f"{where}: present.hinge_outside_part expected {expected_outside!r} "
+                        f"from design-r{rev}.json R{rev}, actual {row['hinge_outside_part']!r}")
+    if current_state in ("empty", "invalid"):
+        if "part_id" in row:
+            require(type(row["part_id"]) is str and row["part_id"] == "",
+                    f"{where}: present.part_id expected '' in {current_state} R{rev}, actual {row['part_id']!r}")
+        if "hinge_id" in row:
+            require(type(row["hinge_id"]) is str and row["hinge_id"] == "",
+                    f"{where}: present.hinge_id expected '' in {current_state} R{rev}, actual {row['hinge_id']!r}")
+        require("geometry_revision" not in row and "geometry_key" not in row and "pivot_mm" not in row,
+                f"{where}: present in {current_state} R{rev} cannot carry geometry or pivot fields")
+        return
+    if current_state == "part_only":
+        if "hinge_id" in row:
+            require(type(row["hinge_id"]) is str and row["hinge_id"] == "",
+                    f"{where}: present.hinge_id expected '' in part_only R{rev}, actual {row['hinge_id']!r}")
+        require("pivot_mm" not in row,
+                f"{where}: present in part_only R{rev} cannot carry pivot_mm")
+    if doc is None or current_state is None:
+        return
+    part_id = doc["design"]["part"]["id"]
+    if strict_window or "part_id" in row:
+        require(row.get("part_id") == part_id,
+                f"{where}: present.part_id expected {part_id!r} from design-r{rev}.json R{rev}, "
+                f"actual {_fmt_actual(row, 'part_id')}")
+    if strict_window or "geometry_revision" in row:
+        require(identical(row.get("geometry_revision"), doc["geometry_revision"]),
+                f"{where}: present.geometry_revision expected {doc['geometry_revision']!r} from design-r{rev}.json R{rev}, "
+                f"actual {_fmt_actual(row, 'geometry_revision')}")
+    if strict_window or "geometry_key" in row:
+        require(row.get("geometry_key") == doc["geometry_key"],
+                f"{where}: present.geometry_key mismatch against design-r{rev}.json R{rev}")
+    if current_state == "hinged":
+        hinge = doc["design"]["hinge"]
+        if strict_window or "hinge_id" in row:
+            require(row.get("hinge_id") == hinge["id"],
+                    f"{where}: present.hinge_id expected {hinge['id']!r} from design-r{rev}.json R{rev}, "
+                    f"actual {_fmt_actual(row, 'hinge_id')}")
+        if strict_window or "pivot_mm" in row:
+            _check_pivot_mm(hinge["pivot_mm"], row.get("pivot_mm"), f"{where} present")
 
 
 def _check_delay_lower_bound(row_wall_ms, rel, delay_result_ms, ready_event_number, where, *, subject):
@@ -864,6 +1051,22 @@ def check_authority(events, label, *, folder=None, strict_window=False):
                         f"{ready_where}: ready.revision expected >= 1 for design_state={current_design_state!r}, "
                         f"actual {revision!r}")
 
+    artifact_where = f"session {session} work_id {ready['work_id']} {label}"
+    if folder is not None:
+        if current_design_state == "invalid":
+            stray = sorted(p.name for p in Path(folder).glob("design-r*.json"))
+            require(not stray,
+                    f"{artifact_where}: invalid design_state cannot have design artifacts {stray}")
+        else:
+            init_doc = _load_design_artifact(
+                folder, revision, work_id=ready["work_id"],
+                session_sample_mode=session_sample_mode,
+                expected_state=current_design_state, where=artifact_where,
+                require_exists=strict_window,
+            )
+            if init_doc is not None:
+                design_docs[revision] = init_doc
+
     delay_result_ms = 0
     for i, row in enumerate(events, 1):
         kind = row["event"]
@@ -882,41 +1085,11 @@ def check_authority(events, label, *, folder=None, strict_window=False):
                 require(type(val) is int and 0 <= val <= 60000,
                         f"{where}: ready.delay_result_ms expected integer 0..60000, actual {val!r}")
                 delay_result_ms = val
-            if folder is not None:
-                if current_design_state == "invalid":
-                    stray = sorted(p.name for p in Path(folder).glob("design-r*.json"))
-                    require(not stray,
-                            f"{where}: invalid design_state cannot have design artifacts {stray}")
-                else:
-                    doc = _load_design_artifact(
-                        folder, revision, work_id=ready["work_id"],
-                        session_sample_mode=session_sample_mode,
-                        expected_state=current_design_state, where=where,
-                        require_exists=strict_window,
-                    )
-                    if doc is not None:
-                        design_docs[revision] = doc
         elif kind == "present":
-            if strict_window:
-                require("sample_mode" in row and type(row["sample_mode"]) is bool
-                        and row["sample_mode"] is session_sample_mode,
-                        f"{where}: present.sample_mode expected {session_sample_mode!r}, "
-                        f"actual {_fmt_actual(row, 'sample_mode')}")
-                require("design_state" in row and type(row["design_state"]) is str
-                        and row["design_state"] == current_design_state,
-                        f"{where}: present.design_state expected {current_design_state!r}, "
-                        f"actual {_fmt_actual(row, 'design_state')}")
-            else:
-                if "sample_mode" in row:
-                    require(type(row["sample_mode"]) is bool
-                            and (session_sample_mode is None or row["sample_mode"] is session_sample_mode),
-                            f"{where}: present.sample_mode expected {session_sample_mode!r}, "
-                            f"actual {row['sample_mode']!r}")
-                if "design_state" in row:
-                    require(type(row["design_state"]) is str and row["design_state"] in VALID_DESIGN_STATES
-                            and (current_design_state is None or row["design_state"] == current_design_state),
-                            f"{where}: present.design_state expected {current_design_state!r}, "
-                            f"actual {row['design_state']!r}")
+            _check_present_against_design_doc(
+                row, revision, current_design_state, session_sample_mode,
+                design_docs.get(revision), where, strict_window=strict_window,
+            )
         else:
             require("sample_mode" not in row,
                     f"{where}: unexpected sample_mode field on {kind} event")
@@ -1007,11 +1180,12 @@ def check_authority(events, label, *, folder=None, strict_window=False):
             revision += 1
             generation += 1
             current_design_state = next_design_state
+            doc = None
             if folder is not None:
                 doc = _load_design_artifact(
                     folder, revision, work_id=ready["work_id"],
                     session_sample_mode=session_sample_mode,
-                    expected_state=current_design_state, where=commit_where,
+                    expected_state=current_design_state, where=artifact_where,
                     require_exists=strict_window,
                 )
                 if doc is not None:
@@ -1019,6 +1193,14 @@ def check_authority(events, label, *, folder=None, strict_window=False):
                     _check_event_against_design_doc(
                         row, "commit", revision, doc, commit_where, strict_window=strict_window
                     )
+            if doc is None and (strict_window or "hinge_outside_part" in row):
+                require("hinge_outside_part" in row and type(row["hinge_outside_part"]) is bool,
+                        f"{commit_where}: commit.hinge_outside_part expected bool, "
+                        f"actual {_fmt_actual(row, 'hinge_outside_part')}")
+                if current_design_state in ("empty", "part_only"):
+                    require(row["hinge_outside_part"] is False,
+                            f"{commit_where}: commit.hinge_outside_part expected False in {current_design_state} "
+                            f"R{revision}, actual {row['hinge_outside_part']!r}")
         elif kind == "gpu_retire" and row["revision"] == revision + 1:
             # Atomic swaps publish new handles immediately before retirement and commit logging.
             require(i < len(events) and events[i]["event"] == "commit" and
@@ -1255,6 +1437,8 @@ def audit(folder, exe):
     if numbered:
         require(ready["sample_mode"] is True and ready["design_state"] == "hinged",
                 f"{folder.name}: explicit viewer audit requires sample_mode=True and design_state='hinged'")
+        check_design_matches_view(read(folder / "design-r1.json"), view, 1,
+                                  f"session {ready['session']} work_id {ready['work_id']} {folder.name}")
         raw_reports, records, statuses = {}, {}, {}
         for row in events:
             if row["event"] == "start":

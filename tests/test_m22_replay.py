@@ -229,8 +229,15 @@ def test_replay_checks_event_types_before_filtering_or_truth_tests(tmp_path):
     shutdown = [dict(event=kind, event_number=i, wall_ms=i, run=0, revision=1, generation=1)
                 for i, kind in enumerate(("closing_begin", "close"), 2)]
     (tmp_path / "events.jsonl").write_text("\n".join(map(json.dumps, [ready, *shutdown])))
-    design = dict(revision=1, state="empty", work_id=ready["work_id"], sample_mode=False,
-                  design={}, simulation=SIMULATION)
+    from audit_m22 import hash_text
+
+    design = dict(
+        revision=1, state="empty", work_id=ready["work_id"], sample_mode=False,
+        design={}, simulation=SIMULATION,
+        design_fingerprint=hash_text("{}"),
+        simulation_fingerprint=hash_text(json.dumps(SIMULATION, separators=(",", ":"))),
+        experiment_fingerprint=hash_text(json.dumps({"design": {}, "simulation": SIMULATION}, separators=(",", ":"))),
+    )
     initial = tmp_path / "design-r1.json"
     initial.write_text(json.dumps(design))
     assert audit_history(tmp_path, allow_edits=True) == []
@@ -243,3 +250,5 @@ def test_replay_checks_event_types_before_filtering_or_truth_tests(tmp_path):
     else:
         accepted.append("gravity_m_s2")
     assert not accepted
+
+

@@ -22,7 +22,7 @@ SCRIPT = Path(__file__).resolve()
 if str(SCRIPT.parent) not in sys.path:
     sys.path.insert(0, str(SCRIPT.parent))
 
-from check_viewer import (ROOT, check_shutdown, check_trial_chronology, decode, digest,
+from check_viewer import (ROOT, check_design_matches_view, check_shutdown, check_trial_chronology, decode, digest,
                           match_report, read, reference, require)
 
 APP = ROOT / "build/world_viewer/Genesis.exe"
@@ -172,12 +172,20 @@ def audit(roots, exe):
             require(len(starts) == len(finished) == len(results) == len(list(folder.glob("run-*.json")))
                     and {e["run"] for e in starts} == results.keys(), f"run inventory mismatch {folder}")
             records, session_reports, session_errors = {}, [], []
+            checked_design_revs = set()
+            ready_ev = next((e for e in events if e["event"] == "ready"), None)
             for start in starts:
                 rev, n = start["revision"], start["run"]
                 suffix = "" if rev == 1 else f"-{rev}"
                 path = folder / f"run-{n}.json"
                 data = folder / f"input{suffix}.json"
                 view = read(folder / f"view{suffix}.json")
+                if numbered and rev not in checked_design_revs:
+                    checked_design_revs.add(rev)
+                    check_design_matches_view(
+                        read(folder / f"design-r{rev}.json"), view, rev,
+                        f"session {ready_ev['session']} work_id {ready_ev['work_id']} {folder.name}",
+                    )
                 result = results[n]
                 require(rev == result["result_revision"] == view["revision"]
                         and result["result_generation"] == start["generation"]

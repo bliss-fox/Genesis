@@ -20,6 +20,7 @@ HEPTAGON = "d09_heptagon_regression"
 
 def same(left, right, fields, where):
     for name in fields:
+        require(name in left and name in right, f"{where}: missing required field {name}")
         require(identical(left[name], right[name]), f"{where}: {name} mismatch")
 
 
