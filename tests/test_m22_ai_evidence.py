@@ -175,3 +175,118 @@ def test_exit6_twelve_content_layer_negative_controls(tmp_path: Path, tamper_nam
     assert res["passed"] is False
     assert res["content_check"]["status"] == "failed"
     assert res["first_mismatch"] is not None, f"{tamper_name} missing first_mismatch diagnostic"
+
+
+def _regen_sha256sums(root: Path) -> None:
+    import hashlib
+
+    lines = []
+    for p in sorted(f for f in root.rglob("*") if f.is_file() and f.name != "SHA256SUMS.txt"):
+        digest = hashlib.sha256(p.read_bytes()).hexdigest()
+        lines.append(f"{digest}  {p.relative_to(root).as_posix()}")
+    (root / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "case_name,expected_code",
+    [
+        ("e1_slot_reversal_mismatch", "slot_reversal_mismatch"),
+        ("e2_overall_engineering_status_mismatch", "overall_engineering_status_mismatch"),
+        ("e3_request_generation_mismatch", "request_generation_mismatch"),
+    ],
+)
+def test_r4_e1_e2_e3_single_field_contradictions_with_valid_hashes(tmp_path: Path, case_name: str, expected_code: str):
+    """R4 E1-E3: Even with regenerated SHA256SUMS.txt, content layer MUST reject and preserve other verified items."""
+    src_bundle, _ = _export_valid_bundle(tmp_path)
+    mut = tmp_path / f"mut_{case_name}"
+    shutil.copytree(src_bundle, mut)
+    task_dir, task, cands, comp, run_map = _locate_task_and_runs(mut)
+
+    def _read(p: Path):
+        return json.loads(p.read_text(encoding="utf-8"))
+
+    def _write(p: Path, obj):
+        p.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if case_name == "e1_slot_reversal_mismatch":
+        comp["slots"]["A"]["reverses_relative_to_base"] = "no"
+        _write(task_dir / "comparison.json", comp)
+    elif case_name == "e2_overall_engineering_status_mismatch":
+        comp["overall_engineering_status"] = "failed"
+        _write(task_dir / "comparison.json", comp)
+    elif case_name == "e3_request_generation_mismatch":
+        id_path = run_map["A"] / "identity.json"
+        ident = _read(id_path)
+        ident["request_generation"] = 99
+        _write(id_path, ident)
+
+    _regen_sha256sums(mut)
+    out = tmp_path / f"out_{case_name}"
+    proc = _run_recheck(mut, out, check_hashes=True, verify_half_step=True)
+    assert proc.returncode != 0, f"{case_name} unexpectedly passed!"
+    res = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    ledger = json.loads((out / "run-ledger.json").read_text(encoding="utf-8"))
+    assert res["hash_check"]["status"] == "passed"
+    assert res["content_check"]["status"] == "failed"
+    assert res["passed"] is False
+    assert res["first_mismatch"]["code"] == expected_code
+    # Must NOT abort before auditing the remaining runs!
+    if case_name in ("e1_slot_reversal_mismatch", "e2_overall_engineering_status_mismatch"):
+        assert ledger["verified"] == 3
+    else:
+        assert ledger["verified"] == 2
+    assert ledger["failed"] >= 1
+
+
+def test_r4_multi_round_6_runs_and_7_runs_cancelled_and_partial_retry(tmp_path: Path):
+    """R4: Full ledger reconciliation for 6-run multi-round and 7-run partial-retry + cancelled-prefix bundles."""
+    b6 = tmp_path / "bundle_6runs"
+    b7 = tmp_path / "bundle_7runs"
+    r6 = run_comparison_contract(
+        {
+            "op": "export_r4_scenarios",
+            "part": rect_part(),
+            "pivot_o": [30, 30, 0],
+            "pivot_a": [90, 30, 0],
+            "pivot_a_edit": [105, 30, 0],
+            "pivot_b": [45, 30, 0],
+            "simulation": default_sim(step_us=250, steps=400),
+            "trajectory_limits": TRAJECTORY_LIMITS,
+            "export_6_dir": str(b6),
+            "export_7_dir": str(b7),
+        }
+    )
+    assert r6["bundle6_runs"] == 6
+    assert r6["bundle7_runs"] == 7
+
+    out6 = tmp_path / "recheck_6"
+    p6 = _run_recheck(b6, out6, check_hashes=True, verify_half_step=False)
+    assert p6.returncode == 0, f"6-run bundle failed:\n{p6.stdout}\n{p6.stderr}"
+    res6 = json.loads((out6 / "results.json").read_text(encoding="utf-8"))
+    led6 = json.loads((out6 / "run-ledger.json").read_text(encoding="utf-8"))
+    assert res6["passed"] is True
+    assert res6["hash_check"]["status"] == "passed"
+    assert led6["verified"] == 6
+    assert led6["failed"] == 0
+    assert led6["unverified"] == 0
+    assert len(led6["active_comparison"]["slots"]) == 3
+    assert len([i for i in led6["items"] if i.get("role") == "historical_superseded"]) == 3
+
+    out7 = tmp_path / "recheck_7"
+    p7 = _run_recheck(b7, out7, check_hashes=True, verify_half_step=False)
+    assert p7.returncode == 0, f"7-run bundle failed:\n{p7.stdout}\n{p7.stderr}"
+    res7 = json.loads((out7 / "results.json").read_text(encoding="utf-8"))
+    led7 = json.loads((out7 / "run-ledger.json").read_text(encoding="utf-8"))
+    assert res7["passed"] is True
+    assert res7["hash_check"]["status"] == "passed"
+    assert led7["verified"] == 7
+    assert led7["failed"] == 0
+    assert led7["unverified"] == 0
+    # Valid cancelled-primary prefix must be verified without observed_alpha_tampered
+    primary_cancelled = [i for i in led7["items"] if i.get("run_status") == "cancelled" and i.get("cancel_stage") == "primary"]
+    assert len(primary_cancelled) == 1
+    assert primary_cancelled[0]["prefix_verified"] is True
+    assert primary_cancelled[0]["prefix_frames"] >= 2
+    # Partial retry gen 2 reused O and A from gen 1 must be recorded
+    assert led7["reconciliation"]["partial_retry_reused_slots"]
+
