@@ -16,7 +16,7 @@ import subprocess
 import sys
 import zipfile
 
-from check_viewer import ROOT, digest, match_report, read, reference, require
+from check_viewer import ROOT, check_shutdown, digest, match_report, read, reference, require
 
 APP = ROOT / "build/world_viewer/Genesis.exe"
 CLI = ROOT / "build/world/world_release.exe"
@@ -146,6 +146,8 @@ def audit(roots, exe):
             seen.add(folder.resolve())
             events = rows(log)
             require(events[-1]["event"] == "close", f"incomplete session {folder}")
+            check_shutdown(events, folder.name)
+            releases = {e["run"]: e for e in events if e["event"] == "release"}
             starts = [e for e in events if e["event"] == "start"]
             finished = [e for e in events if e["event"] == "result"]
             results = {e["result_run"]: e for e in finished}
@@ -175,7 +177,8 @@ def audit(roots, exe):
                         f"stale design in {path}")
                 try:
                     displayed = [e for e in events if e["event"] == "present" and e["run"] == n]
-                    status = match_report(raw, expected, displayed)
+                    status = match_report(raw, expected, displayed, release=releases.get(n),
+                                          session=start.get("run_id", "").rpartition("-")[0])
                 except ValueError as exc:
                     raise ValueError(f"{path} {exc}") from exc
                 require(status == (result["status"], result["evaluation"], result["trajectory"]), path)

@@ -86,6 +86,105 @@ def test_legal_cancellation(tmp_path, count, shown):
     assert len(explicit_history(tmp_path, rows, rows[0])) == 1
 
 
+@pytest.mark.parametrize("index,field", [(3, "done"), (2, "done"), (2, "primary_finished")])
+def test_cancelled_before_stop(tmp_path, index, field):
+    rows = sample(tmp_path, count=5)
+    rows[index][field] = True
+    if field == "done":
+        rows[3]["done"] = True  # Monotone even when the active presentation was already done.
+    with pytest.raises(ValueError, match=rf"55-1-1.*event {index+1}.*{field}.*cancelled"):
+        explicit_history(tmp_path, rows, rows[0])
+
+
+def test_cancelled_result_requires_prior_release(tmp_path):
+    rows = sample(tmp_path, shown=False)
+    release, result = rows[2:4]
+    rows[2:4] = [dict(result, run=1, generation=1), dict(release, done=True)]
+    with pytest.raises(ValueError, match=r"55-1-1.*event 3.*cancelled.*release"):
+        explicit_history(tmp_path, sequence(rows), rows[0])
+
+
+def test_cancel_during_half_step_validation(tmp_path):
+    rows = sample(tmp_path)
+    rows[2].update(primary_finished=True, published=6)
+    path = tmp_path / "run-1.json"
+    report = json.loads(path.read_bytes())
+    record, = report["records"]
+    record["clock"]["end_us"] = record["snapshots"][-1]["time_us"]
+    path.write_text(wire(report))
+    assert explicit_history(tmp_path, rows, rows[0])[0][1]["status"] == "cancelled"
+
+
+def test_computation_failure_can_settle_before_release(tmp_path):
+    """Synthetic protocol sample. The failure has only the initial snapshot."""
+    ready, start, frame, release, result, idle, closing, close = sample(tmp_path, count=1)
+    path = tmp_path / "run-1.json"
+    report = json.loads(path.read_bytes())
+    status = "computation_failed"
+    report["records"][0]["status"] = status
+    report["diagnostic"] = "synthetic solver failure"
+    path.write_text(wire(report))
+    rows = sequence([ready, start, dict(result, status=status, diagnostic=report["diagnostic"], run=1, generation=1),
+                     dict(frame, state=status, time_us=0, skipped=0, published=1, primary_finished=True, done=True),
+                     dict(release, time_us=0, skipped=0, done=True), dict(idle, state=status), closing, close])
+    assert explicit_history(tmp_path, rows, ready)[0][1]["status"] == status
+
+
+@pytest.mark.parametrize("flag,minimum", [("primary_finished", 5), ("done", 6)])
+def test_completion_publication_boundary(tmp_path, flag, minimum):
+    from check_viewer import match_report
+
+    rows = sample(tmp_path, completed=True)
+    report = json.loads((tmp_path / "run-1.json").read_bytes())
+    rows[2].update(published=minimum, **{flag: True})
+    rows[3]["done"] = rows[2]["done"]
+    # The other flag may still read false. The displayed slot precedes both loads.
+    assert explicit_history(tmp_path, rows, rows[0])
+    rows[2]["published"] -= 1
+    for check in (lambda: explicit_history(tmp_path, rows, rows[0]),
+                  lambda: match_report(report, report, [rows[2]])):
+        with pytest.raises(ValueError, match=rf"event 3.*{flag}.*published.*{minimum}.*actual {minimum-1}"):
+            check()
+
+
+def test_previous_publication_bound(tmp_path):
+    from check_viewer import match_report
+
+    rows = sample(tmp_path, completed=True)
+    report = json.loads((tmp_path / "run-1.json").read_bytes())
+    first = rows[2]
+    empty = dict(first, time_us=0, published=0, skipped=0)
+    # Initial unpublished display, repeat, jump, then equality at the prior count minus one.
+    intervening = dict(event="assist_invalidate", run=1, revision=1, generation=1)
+    rows[2:3] = [empty, dict(empty, published=1), first, intervening, dict(first, time_us=1500, published=6)]
+    rows[7]["time_us"] = 1500
+    rows = sequence(rows)
+    assert explicit_history(tmp_path, rows, rows[0])
+    rows[6]["time_us"] = rows[7]["time_us"] = 1125
+    shown = [r for r in rows if r["event"] == "present" and r["run"]]
+    for check in (lambda: explicit_history(tmp_path, rows, rows[0]),
+                  lambda: match_report(report, report, shown)):
+        with pytest.raises(ValueError, match=r"event 7.*time_us.*1500.*1125.*event 5.*published=5"):
+            check()
+
+
+def test_late_cancellation_during_next_trial(tmp_path):
+    rows = sample(tmp_path)
+    ready, start, frame, release, result, idle, closing, close = rows
+    (tmp_path / "run-2.json").write_bytes((tmp_path / "run-1.json").read_bytes())
+    second = dict(start, run=2, generation=3, run_id="55-1-2")
+    late = dict(result, run=2, generation=3, applied=False, reason="stale")
+    again = dict(frame, run=2, generation=3, published=2, time_us=0, skipped=0)
+    rows = sequence([ready, start, frame, release, second, again, late,
+                     dict(again, time_us=375), dict(release, run=2, generation=3, time_us=375, skipped=0),
+                     dict(result, result_run=2, run_id=second["run_id"], result_generation=3, generation=4),
+                     dict(idle, generation=4), dict(closing, generation=5), dict(close, generation=5)])
+    assert len(explicit_history(tmp_path, rows, ready)) == 2
+    rows[7]["time_us"] = rows[8]["time_us"] = 0
+    with pytest.raises(ValueError, match=r"55-1-2.*event 8.*time_us.*event 6"):
+        explicit_history(tmp_path, rows, ready)
+
+
 @pytest.mark.parametrize("count", [2, 3, 4])
 def test_published_or_displayed_beyond_cancelled_prefix(tmp_path, count):
     rows = sample(tmp_path, count=count)
@@ -106,6 +205,9 @@ def test_viewer_audit_rejects_published_but_absent_frame(tmp_path):
         report["records"][0]["backend"] = "Chrono"
     with pytest.raises(ValueError, match=r"event 3.*published"):
         match_report(partial, full, [rows[2]])
+    release = dict(rows[3], time_us=0, skipped=0, done=True)
+    with pytest.raises(ValueError, match=r"55-1-1 event 4.*release.done.*cancelled"):
+        match_report(partial, full, [], release=release, session=rows[0]["session"])
 
 
 @pytest.mark.parametrize("target,field,value", [

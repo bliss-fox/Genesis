@@ -7,7 +7,7 @@ import math
 from pathlib import Path, PureWindowsPath
 import subprocess
 
-from check_viewer import check_present_tick, check_shutdown
+from check_viewer import check_present_tick, check_release, check_shutdown
 from recheck_m22 import decode, identical, require
 
 
@@ -313,9 +313,11 @@ def check_report(folder, start, result, view):
             f"{where}: status")
     snapshots = record["snapshots"]
     step = record["simulation"]["step_us"]
-    total = record["simulation"]["steps"] + 1
-    require(type(step) is int and step > 0 and type(record["simulation"]["steps"]) is int and
-            type(snapshots) is list and 0 < len(snapshots) <= total, f"{where}: missing snapshots")
+    steps = record["simulation"]["steps"]
+    require(type(step) is int and step > 0 and type(steps) is int and steps >= 0,
+            f"{where}: invalid simulation step_us={step!r}, steps={steps!r}")
+    total = steps + 1
+    require(type(snapshots) is list and 0 < len(snapshots) <= total, f"{where}: missing snapshots")
     for i, item in enumerate(snapshots):
         check_snapshot(item, f"{where} snapshot {i}")
         require(item["time_us"] == i * step, f"{where}: missing snapshot {i}, "
@@ -419,7 +421,8 @@ def check_presentation(rows, views, records):
             evaluation = trajectory = ""
             verdict_run = None
         elif kind == "start":
-            previous = skipped = published = 0
+            prior = None
+            skipped = 0
             finished = done = False
             state = "running"
             evaluation = trajectory = "incomplete"
@@ -429,7 +432,7 @@ def check_presentation(rows, views, records):
             verdict_run = None
         elif kind == "result" and row["applied"]:
             state, evaluation, trajectory = row["status"], row["evaluation"], row["trajectory"]
-            if rid:
+            if rid and row["result_run"] == rid:
                 done = finished = True
         if kind not in ("present", "release"):
             continue
@@ -438,10 +441,9 @@ def check_presentation(rows, views, records):
             scope += f" run_id {session}-{rid}"
         where = f"{scope} event {row['event_number']}"
         if kind == "release":
-            _expect(row, where, "time_us", previous)
+            _expect(row, where, "time_us", prior["time_us"] if prior else 0)
             _expect(row, where, "skipped", skipped)
-            require(type(row.get("done")) is bool and (not done or row["done"]),
-                    f"{where}: release.done expected monotone bool, actual {row.get('done')!r}")
+            check_release(row, records[rid], done, where)
             # The worker can finish between logging done and requesting stop.
             if state == "running" and not row["done"]:
                 state = ("running", "stopping")
@@ -460,14 +462,15 @@ def check_presentation(rows, views, records):
         if rid:
             record = records[rid]
             step = record["simulation"]["step_us"]
-            t, published = check_present_tick(row, record, previous, published, where)
-            skipped += max(0, (t - previous) // step - 1)
+            check_present_tick(row, record, prior, where)
+            previous = prior["time_us"] if prior else 0
+            skipped += max(0, (row["time_us"] - previous) // step - 1)
             _expect(row, where, "skipped", skipped)
             for key, already in (("done", done), ("primary_finished", finished)):
-                require(type(row.get(key)) is bool and (not already or row[key]),
+                require(not already or row[key],
                         f"{where}: present.{key} expected monotone bool, actual {row.get(key)!r}")
             finished, done = row["primary_finished"], row["done"]
-            previous = t
+            prior = row
         else:
             for key in ("time_us", "published", "skipped", "done", "primary_finished"):
                 _expect(row, where, key, False if key in ("done", "primary_finished") else 0)
