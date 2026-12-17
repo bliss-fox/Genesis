@@ -15,7 +15,7 @@ enum class Overlay {
     preset_alu, preset_steel, preset_sample,
     field_thickness, field_density, enter_coords,
     // M2.2-AI Stage 1 manual comparison controls
-    compare_open, compare_close,
+    compare_open, compare_close, compare_toggle_panel,
     compare_pick_a, compare_pick_b, compare_edit_a, compare_edit_b,
     compare_run, compare_retry, compare_cancel_a, compare_cancel_b, compare_cancel_all,
     compare_field_x, compare_field_y, compare_apply_num, compare_cancel_num
@@ -101,6 +101,20 @@ public:
     void clear_preview(wi::graphics::GraphicsDevice* gpu = nullptr);
     void reset(bool front = false);
     void fit_part();
+    struct CameraBookmark {
+        DirectX::XMFLOAT3 focus{};
+        float camera_radius = .145f;
+        float zoom = 1.f;
+    };
+    CameraBookmark save_camera_frame() const { return {focus, camera_radius, zoom}; }
+    void restore_camera_frame(const CameraBookmark& b) {
+        focus = b.focus;
+        camera_radius = b.camera_radius;
+        zoom = b.zoom;
+        look();
+    }
+    void frame_comparison_safe(float norm_cx, float norm_cy, float norm_w, float norm_h,
+                               const std::vector<XYZ>& extra_pivots_mm);
     void orbit(float dx, float dy);
     void dolly(float delta);
     void pose(const world::Frame& frame);

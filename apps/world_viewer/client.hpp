@@ -168,6 +168,7 @@ class Client final : public wi::Application {
     bool comparison_numeric_active() const;
     json formal_state_snapshot() const;
     void begin_comparison();
+    void comparison_frame_viewport();
     void invalidate_comparison(const char* reason);
     void close_comparison(const char* reason);
     void poll_comparison(bool closing);

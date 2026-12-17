@@ -138,6 +138,7 @@ void Client::begin_comparison() {
 
     auto ui = std::make_unique<ComparisonUi>();
     ui->formal_before = formal_state_snapshot();
+    ui->saved_camera = viewport.save_camera_frame();
     auto opened = ui->session.open(design, generation, session, "work-" + session, "user_created");
     if (!opened.eligible) {
         show_notice(opened.reason);
@@ -147,6 +148,7 @@ void Client::begin_comparison() {
     ui->active_slot = cmp::Slot::A;
     ui->picking = true;
     comparison = std::move(ui);
+    comparison_frame_viewport();
     record("comparison_open", {
         {"task_id", comparison->session.task().task_id},
         {"base_revision", comparison->session.base().base_revision},
@@ -155,6 +157,36 @@ void Client::begin_comparison() {
         {"ai_enabled", false},
         {"model_calls", 0}
     });
+}
+
+void Client::comparison_frame_viewport() {
+    if (!comparison_active()) return;
+    const float scale = ui_scale();
+    if (scale <= 0.f) return;
+    const float W = canvas.GetLogicalWidth() / scale;
+    const float H = canvas.GetLogicalHeight() / scale;
+    const float phys_w = float(canvas.GetPhysicalWidth());
+    const float phys_h = float(canvas.GetPhysicalHeight());
+    if (W < 10.f || H < 10.f || phys_w < 10.f || phys_h < 10.f) return;
+
+    hud::ComparisonLayoutInput linp;
+    linp.W = W;
+    linp.H = H;
+    linp.physical_w = phys_w;
+    linp.physical_h = phys_h;
+    linp.collapsed = comparison->panel_collapsed;
+    const auto base_lay = hud::solve_comparison_layout(linp);
+    const auto safe = base_lay.safe_viewport;
+    const float norm_cx = (safe.x + safe.w * 0.5f) / W;
+    const float norm_cy = (safe.y + safe.h * 0.5f) / H;
+    const float norm_w = safe.w / W;
+    const float norm_h = safe.h / H;
+
+    std::vector<XYZ> extras;
+    const auto& cs = comparison->session;
+    if (cs.candidate(cmp::Slot::A).valid) extras.push_back(cs.candidate(cmp::Slot::A).pivot_mm);
+    if (cs.candidate(cmp::Slot::B).valid) extras.push_back(cs.candidate(cmp::Slot::B).pivot_mm);
+    viewport.frame_comparison_safe(norm_cx, norm_cy, norm_w, norm_h, extras);
 }
 
 void Client::invalidate_comparison(const char* reason) {
@@ -195,12 +227,14 @@ void Client::close_comparison(const char* reason) {
     if (comparison->dirty_export || comparison->session.task().budget.runs_used > 0) {
         comparison_export_evidence();
     }
+    const auto saved_cam = comparison->saved_camera;
     record("comparison_close", {
         {"task_id", tid},
         {"reason", reason},
         {"formal_unchanged", before == after}
     });
     comparison.reset();
+    if (saved_cam) viewport.restore_camera_frame(*saved_cam);
     edit_error.clear();
 }
 
@@ -404,6 +438,11 @@ bool Client::comparison_pointer_down(HWND, POINT pos, Overlay hit, Clock::time_p
     case Overlay::compare_close:
         close_comparison("button");
         return true;
+    case Overlay::compare_toggle_panel:
+        comparison->panel_collapsed = !comparison->panel_collapsed;
+        comparison_frame_viewport();
+        record("comparison_panel_toggled", {{"collapsed", comparison->panel_collapsed}});
+        return true;
     case Overlay::compare_pick_a:
         comparison->active_slot = cmp::Slot::A;
         comparison->picking = true;
@@ -439,16 +478,18 @@ bool Client::comparison_pointer_down(HWND, POINT pos, Overlay hit, Clock::time_p
         record("comparison_cancel_all", {{"reason", "button"}});
         return true;
     case Overlay::fit_view:
-        viewport.fit_part();
+        comparison_frame_viewport();
         return true;
     default:
         break;
     }
 
-    // Ignore clicks on other HUD overlays (including formal undo/redo/assist) while comparing!
+    // Ignore clicks on other HUD overlays (including panel background & formal undo/redo/assist) while comparing!
+    // Guarantees occluded regions NEVER penetrate to 3D plane picking.
     if (hit != Overlay::none) {
         if (hit == Overlay::undo || hit == Overlay::redo)
             show_notice("比较模式中正式撤销/重做已锁定，请关闭比较后操作");
+        record("comparison_overlay_blocked", {{"x", pos.x}, {"y", pos.y}, {"picking", comparison->picking}});
         return true;
     }
 
@@ -548,9 +589,10 @@ bool Client::comparison_key_down(HWND, WPARAM key, bool repeat) {
     case VK_HOME:
     case '1':
         viewport.reset(key == '1');
+        comparison_frame_viewport();
         return true;
     case 'F':
-        viewport.fit_part();
+        comparison_frame_viewport();
         return true;
     case VK_SPACE:
         show_notice("比较模式中正式试摆已锁定，请关闭比较后再按空格试摆");

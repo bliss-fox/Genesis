@@ -137,7 +137,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             L"按住松开右键旋转滚轮缩放正视复原视角左键选择拖动圆环移动先放"
             L"建议规则提示测试替身开关保持高度采纳自由世界平面原位编辑外置假设"
             L"体积质量质心来源用户输入铝钢试件诊断记录悬停选中锁定提交构形积分"
-            L"比较候选原版基准反向同向不可判定排队计算超时过期关闭始全重原因力矩惯量角加速度逆顺时针零近未修改历史保留调用模型次隔离只读选点";
+            L"比较候选原版基准反向同向不可判定排队计算超时过期关闭始全重原因力矩惯量角加速度逆顺时针零近未修改历史保留调用模型次隔离只读选点收起展开面板";
         for (int sz : {13, 14, 15, 16, 17, 18, 19, 21, 25, 30}) {
             text(-1000, -1000, kWarmup, sz, Color(0, 0, 0, 0), chinese);
             text(-1000, -1000, L"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-+/:()μ²³", sz, Color(0, 0, 0, 0), mono);
@@ -396,17 +396,56 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             } else if (visible(pin)) {
                 if (previous_pin && !active && !comparison_active()) trace_pin(ui(viewport.project_mm(*previous_pin)), pin);
                 mark(points, selected ? mint : hover ? white : amber, selected || hover);
-                if (comparison_active()) {
-                    box(pin.x - 24, pin.y - 34, 48, 20, ink, 4);
-                    text(pin.x, pin.y - 24, L"O 原版", 13, amber, chinese, wi::font::WIFALIGN_CENTER);
-                }
             }
-            // M2.2-AI Stage 1: Comparison markers A, B and live picking cursor
+            // M2.2-AI Stage 1: Comparison layout solver + non-overlapping O/A/B markers & labels
             if (comparison_active()) {
                 namespace cmp = world::comparison;
                 const auto& cs = comparison->session;
                 constexpr Color lilac(202, 183, 255);
+
+                // Solve unified dock + non-overlapping label layout BEFORE drawing markers & panels
+                hud::ComparisonLayoutInput linp;
+                linp.W = W;
+                linp.H = H;
+                linp.physical_w = float(canvas.GetPhysicalWidth());
+                linp.physical_h = float(canvas.GetPhysicalHeight());
+                linp.collapsed = comparison->panel_collapsed;
+                if (visible(pin)) {
+                    linp.markers[0] = {true, {pin.x, pin.y}, cs.base().hinge_outside_part};
+                }
+                for (int si : {1, 2}) {
+                    const auto slot = static_cast<cmp::Slot>(si);
+                    const auto& cnd = cs.candidate(slot);
+                    if (cnd.valid) {
+                        const auto q = ui(viewport.axis_points(&cnd.pivot_mm)[0]);
+                        if (visible(q)) linp.markers[si] = {true, {q.x, q.y}, cnd.outside_part};
+                    }
+                }
+                if (visible(c) && gravity) {
+                    linp.gravity_box = hud::Rect{
+                        std::min(c.x, g.x) - 8.f, std::min(c.y, g.y) - 8.f,
+                        std::abs(c.x - g.x) + 16.f, std::abs(c.y - g.y) + 16.f
+                    };
+                }
+                linp.transient = transient_rects;
+                comparison->layout = hud::solve_comparison_layout(linp);
+                comparison->panel_rect = comparison->layout.panel;
+
+                auto draw_label_badge = [&](int idx_m, XMFLOAT2 anchor, Color col, const std::wstring& lbl) {
+                    const auto lr = comparison->layout.labels[idx_m];
+                    if (lr.w <= 0.f) return;
+                    if (comparison->layout.needs_leader[idx_m]) {
+                        const float lcx = std::clamp(anchor.x, lr.x + 4.f, lr.x + lr.w - 4.f);
+                        const float lcy = (lr.y + lr.h < anchor.y) ? (lr.y + lr.h) :
+                                          (lr.y > anchor.y) ? lr.y : (lr.y + lr.h * 0.5f);
+                        line(anchor, {lcx, lcy}, Color(col.getR(), col.getG(), col.getB(), 180), 1.5f);
+                    }
+                    box(lr.x, lr.y, lr.w, lr.h, ink, 4);
+                    text(lr.x + lr.w * 0.5f, lr.y + lr.h * 0.5f, lbl, 13, col, chinese, wi::font::WIFALIGN_CENTER);
+                };
+
                 auto draw_candidate_marker = [&](cmp::Slot slot, Color col, const wchar_t* tag) {
+                    const int idx_m = static_cast<int>(slot);
                     const auto& cnd = cs.candidate(slot);
                     if (!cnd.valid) return;
                     const auto ax = viewport.axis_points(&cnd.pivot_mm);
@@ -439,11 +478,10 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                     }
                     if (visible(q)) {
                         const std::wstring lbl = std::wstring(tag) + (cnd.outside_part ? L" 外置" : L"");
-                        const float bw = cnd.outside_part ? 62.f : 34.f;
-                        box(q.x - bw * .5f, q.y - 34, bw, 20, ink, 4);
-                        text(q.x, q.y - 24, lbl, 13, col, chinese, wi::font::WIFALIGN_CENTER);
+                        draw_label_badge(idx_m, q, col, lbl);
                     }
                 };
+                if (visible(pin)) draw_label_badge(0, pin, amber, L"O 原版");
                 draw_candidate_marker(cmp::Slot::A, mint, L"A");
                 draw_candidate_marker(cmp::Slot::B, lilac, L"B");
                 if (comparison->picking && !comparison->numeric && comparison->cursor_mm) {
@@ -452,8 +490,13 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                         const Color col = (comparison->active_slot == cmp::Slot::A) ? mint : lilac;
                         circle(cur.x, cur.y, 6, ink);
                         circle(cur.x, cur.y, 3.5f, col);
-                        const float rx = std::clamp(cur.x + 14, 14.f, W - 250);
-                        const float ry = std::clamp(cur.y - 36, 68.f, H - 96);
+                        float rx = std::clamp(cur.x + 14, 14.f, W - 250);
+                        float ry = std::clamp(cur.y - 36, 68.f, H - 96);
+                        hud::Rect tip{rx, ry, 232.f, 26.f};
+                        if (tip.overlaps(comparison->layout.panel, 4.f)) {
+                            rx = std::clamp(cur.x - 246.f, 14.f, W - 250);
+                            ry = std::clamp(cur.y + 16.f, 68.f, H - 96);
+                        }
                         box(rx, ry, 232, 26, ink, 5);
                         const wchar_t* sname = (comparison->active_slot == cmp::Slot::A) ? L"A" : L"B";
                         text(rx + 8, ry + 13,
@@ -579,20 +622,22 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             text(44, ny + 5, L"外置轴 · 试验假设", 13, amber);
         }
     } else {
-        if (last_alpha && !draft) panel(Overlay::block, 22, 80, 225, 128, ink, 8);
-        else fixed_panel(2, Overlay::block, ink, 8);
-        circle(42, 103, 4, accent);
-        text(54, 103, mode, 19, accent);
-        text(227, 103, (draft || creation) ? L"DRAFT" : serial && state != "design" ? std::format(L"RUN {:02}", serial) : L"OCCT",
+        const hud::Rect sc = comparison_active() ? comparison->layout.status_card : fixed[2];
+        const float sx0 = sc.x, sy0 = sc.y;
+        if (last_alpha && !draft && !comparison_active()) panel(Overlay::block, sx0, sy0, 225, 128, ink, 8);
+        else panel(Overlay::block, sx0, sy0, sc.w, sc.h, ink, 8);
+        circle(sx0 + 20, sy0 + 23, 4, accent);
+        text(sx0 + 32, sy0 + 23, mode, 19, accent);
+        text(sx0 + sc.w - 20, sy0 + 23, (draft || creation) ? L"DRAFT" : serial && state != "design" ? std::format(L"RUN {:02}", serial) : L"OCCT",
              16, muted, mono, wi::font::WIFALIGN_RIGHT);
-        text(38, 136, std::format(L"{:.5f}", frame.time_ns * 1e-9), 30, white, mono);
-        text(161, 136, std::format(L"/ {:.2f} s", end_s), 16, muted, mono);
-        text(39, 161, (draft || creation) ? L"确认后进入正式设计" : active ? std::format(L"Chrono  /  {} μs", step_us) :
+        text(sx0 + 16, sy0 + 56, std::format(L"{:.5f}", frame.time_ns * 1e-9), 30, white, mono);
+        text(sx0 + 139, sy0 + 56, std::format(L"/ {:.2f} s", end_s), 16, muted, mono);
+        text(sx0 + 17, sy0 + 81, (draft || creation) ? L"确认后进入正式设计" : active ? std::format(L"Chrono  /  {} μs", step_us) :
              (state == "completed" ? L"上次试摆已完成" : L"Wicked Engine  /  DX12"), 16, muted, active ? mono : chinese);
-        if (last_alpha && !draft) {
-            box(39, 176, 189, 1, key);
-            text(39, 192, L"起转", 15, muted);
-            text(229, 192, std::format(L"{:+.5f} rad/s²", *last_alpha), 16, white, mono, wi::font::WIFALIGN_RIGHT);
+        if (last_alpha && !draft && !comparison_active()) {
+            box(sx0 + 17, sy0 + 96, 189, 1, key);
+            text(sx0 + 17, sy0 + 112, L"起转", 15, muted);
+            text(sx0 + 207, sy0 + 112, std::format(L"{:+.5f} rad/s²", *last_alpha), 16, white, mono, wi::font::WIFALIGN_RIGHT);
         }
     }
 
@@ -619,199 +664,248 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         }
     }
 
-    // 6b. M2.2-AI Stage 1 Right-hand Manual Comparison Panel (fits 1440x900 & 960x900 cleanly above scale bar)
+    // 6b. M2.2-AI Stage 1 Adaptive Manual Comparison Panel (right/left/bottom dock + collapsible pill)
     if (comparison_active()) {
         namespace cmp = world::comparison;
         const auto& cs = comparison->session;
         const auto& ev = cs.evaluation();
         const auto& task = cs.task();
+        const bool eval_fresh = (ev.request_generation == task.request_generation);
         constexpr Color lilac(202, 183, 255);
-        const float pw = 456.f, ph = 432.f;
-        const float px0 = W - pw - 16.f, py0 = 68.f;
-        comparison->panel_rect = {px0, py0, pw, ph};
+        const auto& lay = comparison->layout;
+        const float px0 = lay.panel.x, py0 = lay.panel.y, pw = lay.panel.w, ph = lay.panel.h;
+        comparison->panel_rect = lay.panel;
+        // Register Overlay::block FIRST so occluded panel region strictly blocks 3D picking!
         panel(Overlay::block, px0, py0, pw, ph, ink, 8);
 
-        // Title & close button
-        text(px0 + 14, py0 + 18, L"支点比较 · 隔离试算", 17, mint);
-        box(px0 + 186, py0 + 8, 126, 20, Color(31, 62, 68), 4);
-        text(px0 + 249, py0 + 18, L"只读 · 不改正式作品", 12, mint, chinese, wi::font::WIFALIGN_CENTER);
-        panel(Overlay::compare_close, px0 + pw - 86, py0 + 6, 74, 24,
-              hot(px0 + pw - 86, py0 + 6, 74, 24) ? danger : key, 4);
-        text(px0 + pw - 49, py0 + 18, L"关闭 Esc", 13, white, chinese, wi::font::WIFALIGN_CENTER);
-
-        // Candidate A & B selection controls
-        auto draw_cand_row = [&](cmp::Slot slot, float ry, Color col, const wchar_t* tag,
-                                 Overlay ov_pick, Overlay ov_edit, Overlay ov_cancel) {
-            const auto& cnd = cs.candidate(slot);
-            const bool active_pick = comparison->picking && comparison->active_slot == slot;
-            const auto st = cs.slot_status(slot);
-            const bool can_cancel = cs.is_running() && (st == cmp::RunStatus::running || st == cmp::RunStatus::queued);
-            panel(ov_pick, px0 + 12, ry, 70, 24,
-                  active_pick ? col : (hot(px0 + 12, ry, 70, 24) ? key : Color(31, 49, 64)), 4);
-            text(px0 + 47, ry + 12, std::wstring(L"选点 ") + tag, 13, active_pick ? ink : col, chinese, wi::font::WIFALIGN_CENTER);
-            panel(ov_edit, px0 + 88, ry, 52, 24,
-                  hot(px0 + 88, ry, 52, 24) ? key : Color(31, 49, 64), 4);
-            text(px0 + 114, ry + 12, L"坐标", 13, white, chinese, wi::font::WIFALIGN_CENTER);
-            if (cnd.valid) {
-                text(px0 + 148, ry + 12,
-                     std::format(L"({:.2f}, {:.2f}) mm", cnd.pivot_mm[0], cnd.pivot_mm[1]),
-                     13, white, mono);
-                if (cnd.outside_part) {
-                    box(px0 + 314, ry + 2, 54, 20, Color(74, 54, 24), 3);
-                    text(px0 + 341, ry + 12, L"外置轴", 12, amber, chinese, wi::font::WIFALIGN_CENTER);
-                }
-            } else {
-                text(px0 + 148, ry + 12, L"未指定（点击视口或坐标输入）", 13, muted);
-            }
-            if (can_cancel) {
-                panel(ov_cancel, px0 + pw - 74, ry, 62, 24, Color(110, 46, 46), 4);
-                text(px0 + pw - 43, ry + 12, std::wstring(L"取消 ") + tag, 12, white, chinese, wi::font::WIFALIGN_CENTER);
-            }
-        };
-        draw_cand_row(cmp::Slot::A, py0 + 38, mint, L"A", Overlay::compare_pick_a, Overlay::compare_edit_a, Overlay::compare_cancel_a);
-        draw_cand_row(cmp::Slot::B, py0 + 68, lilac, L"B", Overlay::compare_pick_b, Overlay::compare_edit_b, Overlay::compare_cancel_b);
-
-        // Action row: Run / Retry / Cancel All + AI=0 badge
-        const bool both_valid = cs.candidate(cmp::Slot::A).valid && cs.candidate(cmp::Slot::B).valid && task.valid;
-        const bool is_run = cs.is_running();
-        const float ay = py0 + 98;
-        if (is_run) {
-            box(px0 + 12, ay, 118, 26, Color(31, 68, 72), 4);
-            text(px0 + 71, ay + 13, L"串行试算中...", 13, mint, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::compare_cancel_all, px0 + 136, ay, 82, 26, danger, 4);
-            text(px0 + 177, ay + 13, L"取消全部", 13, ink, chinese, wi::font::WIFALIGN_CENTER);
+        if (lay.dock == hud::ComparisonDock::collapsed) {
+            text(px0 + 12, py0 + 17, L"支点比较 · 已收起", 14, mint);
+            panel(Overlay::compare_toggle_panel, px0 + pw - 134, py0 + 5, 52, 24,
+                  hot(px0 + pw - 134, py0 + 5, 52, 24) ? key : Color(31, 62, 68), 4);
+            text(px0 + pw - 108, py0 + 17, L"展开", 13, mint, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::compare_close, px0 + pw - 76, py0 + 5, 66, 24,
+                  hot(px0 + pw - 76, py0 + 5, 66, 24) ? danger : key, 4);
+            text(px0 + pw - 43, py0 + 17, L"关闭 Esc", 12, white, chinese, wi::font::WIFALIGN_CENTER);
         } else {
-            const bool ran_before = task.budget.runs_used > 0;
-            panel(Overlay::compare_run, px0 + 12, ay, 108, 26,
-                  both_valid ? mint : Color(42, 60, 74), 4);
-            text(px0 + 66, ay + 13, ran_before ? L"重新试算  R" : L"开始试算  Enter", 13,
-                 both_valid ? ink : muted, chinese, wi::font::WIFALIGN_CENTER);
-            if (ran_before && both_valid) {
-                panel(Overlay::compare_retry, px0 + 126, ay, 92, 26,
-                      hot(px0 + 126, ay, 92, 26) ? key : Color(31, 49, 64), 4);
-                text(px0 + 172, ay + 13, L"仅重算未成", 13, white, chinese, wi::font::WIFALIGN_CENTER);
-            }
-        }
-        text(px0 + pw - 14, ay + 13,
-             std::format(L"AI 关 · 模型调用 {} 次 · 预算 {}/{}", task.model_calls, task.budget.runs_used, task.budget.max_runs),
-             12, muted, chinese, wi::font::WIFALIGN_RIGHT);
+            const bool is_bottom = (lay.dock == hud::ComparisonDock::bottom);
+            const float ctrl_w = is_bottom ? 378.f : pw;
 
-        // 3-Column Comparison Results Table (O | A | B)
-        const float ty = py0 + 130;
-        const float col_x[4] = {px0 + 14, px0 + 104, px0 + 220, px0 + 336};
-        box(px0 + 10, ty, pw - 20, 20, Color(24, 42, 56), 3);
-        text(col_x[0], ty + 10, L"指标", 12, muted);
-        text(col_x[1], ty + 10, L"原始 O", 12, amber);
-        text(col_x[2], ty + 10, L"候选 A", 12, mint);
-        text(col_x[3], ty + 10, L"候选 B", 12, lilac);
+            // Header bar (title + collapse toggle + close button)
+            text(px0 + 12, py0 + 17, L"支点比较 · 隔离试算", 16, mint);
+            if (!is_bottom && pw >= 390.f) {
+                box(px0 + 164, py0 + 7, 108, 20, Color(31, 62, 68), 4);
+                text(px0 + 218, py0 + 17, L"只读 · 不改作品", 11, mint, chinese, wi::font::WIFALIGN_CENTER);
+            }
+            panel(Overlay::compare_toggle_panel, px0 + ctrl_w - 134, py0 + 5, 50, 24,
+                  hot(px0 + ctrl_w - 134, py0 + 5, 50, 24) ? key : Color(31, 49, 64), 4);
+            text(px0 + ctrl_w - 109, py0 + 17, L"收起", 12, white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::compare_close, px0 + ctrl_w - 78, py0 + 5, 68, 24,
+                  hot(px0 + ctrl_w - 78, py0 + 5, 68, 24) ? danger : key, 4);
+            text(px0 + ctrl_w - 44, py0 + 17, L"关闭 Esc", 12, white, chinese, wi::font::WIFALIGN_CENTER);
 
-        auto status_cn = [](cmp::RunStatus s) -> const wchar_t* {
-            switch (s) {
-            case cmp::RunStatus::queued: return L"待运行";
-            case cmp::RunStatus::running: return L"计算中";
-            case cmp::RunStatus::completed: return L"完成";
-            case cmp::RunStatus::cancelled: return L"已取消";
-            case cmp::RunStatus::timeout: return L"超时";
-            case cmp::RunStatus::failed: return L"失败";
-            case cmp::RunStatus::stale: return L"已过期";
-            }
-            return L"—";
-        };
-        auto dir_cn = [](cmp::StartupDirection d) -> const wchar_t* {
-            switch (d) {
-            case cmp::StartupDirection::positive: return L"+Z 逆时针";
-            case cmp::StartupDirection::negative: return L"-Z 顺时针";
-            case cmp::StartupDirection::near_zero: return L"近零";
-            case cmp::StartupDirection::indeterminate: return L"未判定";
-            }
-            return L"—";
-        };
-        auto rev_cn = [](cmp::ReversalVerdict v) -> std::pair<const wchar_t*, Color> {
-            switch (v) {
-            case cmp::ReversalVerdict::baseline: return {L"基准", amber};
-            case cmp::ReversalVerdict::yes: return {L"反向", mint};
-            case cmp::ReversalVerdict::no: return {L"同向", muted};
-            case cmp::ReversalVerdict::indeterminate: return {L"不可判定", amber};
-            }
-            return {L"—", muted};
-        };
-
-        const wchar_t* row_lbls[8] = {
-            L"支点 mm", L"力矩 N·m", L"惯量 kgm²", L"起步 rad/s²",
-            L"起转方向", L"相对反向", L"计算状态", L"工程校核"
-        };
-        for (int r = 0; r < 8; ++r) {
-            const float ry = ty + 29.f + r * 19.5f;
-            if (r % 2 == 1) box(px0 + 10, ry - 9, pw - 20, 19, Color(18, 32, 44, 180), 0);
-            text(col_x[0], ry, row_lbls[r], 12, muted);
-            for (int c = 0; c < 3; ++c) {
-                const auto slot = static_cast<cmp::Slot>(c);
+            // Candidate A & B selection controls
+            auto draw_cand_row = [&](cmp::Slot slot, float ry, Color col, const wchar_t* tag,
+                                     Overlay ov_pick, Overlay ov_edit, Overlay ov_cancel) {
                 const auto& cnd = cs.candidate(slot);
-                const auto& se = ev.slots[c];
-                const auto live_st = cs.slot_status(slot);
-                const bool has_res = cs.result(slot).has_value();
-                std::wstring cell = L"—";
-                Color cc = muted;
-                int style = mono;
-                if (r == 0) {
-                    if (cnd.valid) { cell = std::format(L"{:.1f},{:.1f}", cnd.pivot_mm[0], cnd.pivot_mm[1]); cc = white; }
-                } else if (r == 1) {
-                    if (has_res && se.trial_completed) { cell = std::format(L"{:+.4f}", se.torque_z_nm); cc = white; }
-                } else if (r == 2) {
-                    if (has_res && se.trial_completed) { cell = std::format(L"{:.2e}", se.inertia_pivot_kg_m2); cc = white; }
-                } else if (r == 3) {
-                    if (has_res && se.has_observed_alpha) { cell = std::format(L"{:+.2f}", se.observed_alpha_rad_s2); cc = white; }
-                } else if (r == 4) {
-                    style = chinese;
-                    if (has_res) { cell = dir_cn(se.startup_direction); cc = (se.startup_direction == cmp::StartupDirection::near_zero) ? amber : white; }
-                } else if (r == 5) {
-                    style = chinese;
-                    if (c == 0 || has_res) { auto [txt, col] = rev_cn(se.reverses_relative_to_base); cell = txt; cc = col; }
-                } else if (r == 6) {
-                    style = chinese;
-                    const auto st_show = has_res ? se.run_status : live_st;
-                    cell = status_cn(st_show);
-                    cc = (st_show == cmp::RunStatus::completed) ? mint
-                       : (st_show == cmp::RunStatus::failed || st_show == cmp::RunStatus::timeout) ? danger
-                       : (st_show == cmp::RunStatus::running) ? amber : muted;
-                } else if (r == 7) {
-                    style = chinese;
-                    if (has_res) {
-                        cell = std::wstring(se.startup_matches_reference ? L"起通/" : L"起异/") +
-                               verdict(cmp::to_string(se.trajectory_status));
-                        cc = (se.startup_matches_reference && se.trajectory_passed) ? mint
-                           : (se.trajectory_status == cmp::EvalStatus::failed || !se.startup_matches_reference) ? danger : amber;
+                const bool active_pick = comparison->picking && comparison->active_slot == slot;
+                const auto st = cs.slot_status(slot);
+                const bool can_cancel = cs.is_running() && (st == cmp::RunStatus::running || st == cmp::RunStatus::queued);
+                panel(ov_pick, px0 + 10, ry, 62, 23,
+                      active_pick ? col : (hot(px0 + 10, ry, 62, 23) ? key : Color(31, 49, 64)), 4);
+                text(px0 + 41, ry + 11.5f, std::wstring(L"选点 ") + tag, 12, active_pick ? ink : col, chinese, wi::font::WIFALIGN_CENTER);
+                panel(ov_edit, px0 + 76, ry, 46, 23,
+                      hot(px0 + 76, ry, 46, 23) ? key : Color(31, 49, 64), 4);
+                text(px0 + 99, ry + 11.5f, L"坐标", 12, white, chinese, wi::font::WIFALIGN_CENTER);
+                if (cnd.valid) {
+                    text(px0 + 128, ry + 11.5f,
+                         std::format(L"({:.2f},{:.2f}) mm", cnd.pivot_mm[0], cnd.pivot_mm[1]),
+                         12, white, mono);
+                    if (cnd.outside_part && !can_cancel) {
+                        box(px0 + ctrl_w - 58, ry + 1.5f, 48, 20, Color(74, 54, 24), 3);
+                        text(px0 + ctrl_w - 34, ry + 11.5f, L"外置轴", 11, amber, chinese, wi::font::WIFALIGN_CENTER);
                     }
+                } else {
+                    text(px0 + 128, ry + 11.5f, L"未指定（点击视口或输入）", 12, muted);
                 }
-                text(col_x[c + 1], ry, cell, 12, cc, style);
+                if (can_cancel) {
+                    panel(ov_cancel, px0 + ctrl_w - 66, ry, 56, 23, Color(110, 46, 46), 4);
+                    text(px0 + ctrl_w - 38, ry + 11.5f, std::wstring(L"取消 ") + tag, 11, white, chinese, wi::font::WIFALIGN_CENTER);
+                }
+            };
+            draw_cand_row(cmp::Slot::A, py0 + 36, mint, L"A", Overlay::compare_pick_a, Overlay::compare_edit_a, Overlay::compare_cancel_a);
+            draw_cand_row(cmp::Slot::B, py0 + 64, lilac, L"B", Overlay::compare_pick_b, Overlay::compare_edit_b, Overlay::compare_cancel_b);
+
+            // Action row: Run / Retry / Cancel All + AI=0 badge
+            const bool both_valid = cs.candidate(cmp::Slot::A).valid && cs.candidate(cmp::Slot::B).valid && task.valid;
+            const bool is_run = cs.is_running();
+            const float ay = py0 + 93;
+            if (is_run) {
+                box(px0 + 10, ay, 108, 25, Color(31, 68, 72), 4);
+                text(px0 + 64, ay + 12.5f, L"串行试算中...", 12, mint, chinese, wi::font::WIFALIGN_CENTER);
+                panel(Overlay::compare_cancel_all, px0 + 124, ay, 74, 25, danger, 4);
+                text(px0 + 161, ay + 12.5f, L"取消全部", 12, ink, chinese, wi::font::WIFALIGN_CENTER);
+            } else {
+                const bool ran_before = task.budget.runs_used > 0;
+                panel(Overlay::compare_run, px0 + 10, ay, 98, 25,
+                      both_valid ? mint : Color(42, 60, 74), 4);
+                text(px0 + 59, ay + 12.5f, ran_before ? L"重新试算 R" : L"开始试算 Enter", 12,
+                     both_valid ? ink : muted, chinese, wi::font::WIFALIGN_CENTER);
+                if (ran_before && both_valid) {
+                    panel(Overlay::compare_retry, px0 + 114, ay, 82, 25,
+                          hot(px0 + 114, ay, 82, 25) ? key : Color(31, 49, 64), 4);
+                    text(px0 + 155, ay + 12.5f, L"仅重算未成", 12, white, chinese, wi::font::WIFALIGN_CENTER);
+                }
+            }
+            text(px0 + ctrl_w - 10, ay + 12.5f,
+                 std::format(L"AI 关 · {}次 · {}/{}", task.model_calls, task.budget.runs_used, task.budget.max_runs),
+                 11, muted, chinese, wi::font::WIFALIGN_RIGHT);
+
+            // 3-Column Comparison Results Table (O | A | B)
+            const float tx = is_bottom ? (px0 + ctrl_w + 10.f) : (px0 + 10.f);
+            const float ty = is_bottom ? (py0 + 10.f) : (py0 + 124.f);
+            const float tw = is_bottom ? (pw - ctrl_w - 20.f) : (pw - 20.f);
+            const float c0 = tx + 6.f;
+            const float cw = (tw - 84.f) / 3.f;
+            const float col_x[4] = {c0, c0 + 78.f, c0 + 78.f + cw, c0 + 78.f + cw * 2.f};
+            box(tx, ty, tw, 20, Color(24, 42, 56), 3);
+            text(col_x[0], ty + 10, L"指标", 12, muted);
+            text(col_x[1], ty + 10, L"原始 O", 12, amber);
+            text(col_x[2], ty + 10, L"候选 A", 12, mint);
+            text(col_x[3], ty + 10, L"候选 B", 12, lilac);
+
+            auto status_cn = [](cmp::RunStatus s) -> const wchar_t* {
+                switch (s) {
+                case cmp::RunStatus::queued: return L"待运行";
+                case cmp::RunStatus::running: return L"计算中";
+                case cmp::RunStatus::completed: return L"完成";
+                case cmp::RunStatus::cancelled: return L"已取消";
+                case cmp::RunStatus::timeout: return L"超时";
+                case cmp::RunStatus::failed: return L"失败";
+                case cmp::RunStatus::stale: return L"已过期";
+                }
+                return L"—";
+            };
+            auto dir_cn = [](cmp::StartupDirection d) -> const wchar_t* {
+                switch (d) {
+                case cmp::StartupDirection::positive: return L"+Z 逆时针";
+                case cmp::StartupDirection::negative: return L"-Z 顺时针";
+                case cmp::StartupDirection::near_zero: return L"近零";
+                case cmp::StartupDirection::indeterminate: return L"未判定";
+                }
+                return L"—";
+            };
+            auto rev_cn = [](cmp::ReversalVerdict v) -> std::pair<const wchar_t*, Color> {
+                switch (v) {
+                case cmp::ReversalVerdict::baseline: return {L"基准", amber};
+                case cmp::ReversalVerdict::yes: return {L"反向", mint};
+                case cmp::ReversalVerdict::no: return {L"同向", muted};
+                case cmp::ReversalVerdict::indeterminate: return {L"不可判定", amber};
+                }
+                return {L"—", muted};
+            };
+
+            const wchar_t* row_lbls[8] = {
+                L"支点 mm", L"力矩 N·m", L"惯量 kgm²", L"起步 rad/s²",
+                L"起转方向", L"相对反向", L"计算状态", L"工程校核"
+            };
+            const float row_h = is_bottom ? 25.f : 19.f;
+            for (int r = 0; r < 8; ++r) {
+                const float ry = ty + 20.f + row_h * 0.5f + r * row_h;
+                if (r % 2 == 1) box(tx, ry - row_h * 0.5f, tw, row_h, Color(18, 32, 44, 180), 0);
+                text(col_x[0], ry, row_lbls[r], 12, muted);
+                for (int c_idx = 0; c_idx < 3; ++c_idx) {
+                    const auto slot = static_cast<cmp::Slot>(c_idx);
+                    const auto& cnd = cs.candidate(slot);
+                    const auto& se = ev.slots[c_idx];
+                    const auto live_st = cs.slot_status(slot);
+                    const bool has_res = eval_fresh && cs.result(slot).has_value();
+                    std::wstring cell = L"—";
+                    Color cc = muted;
+                    int style = mono;
+                    if (r == 0) {
+                        if (cnd.valid) { cell = std::format(L"{:.1f},{:.1f}", cnd.pivot_mm[0], cnd.pivot_mm[1]); cc = white; }
+                    } else if (r == 1) {
+                        if (has_res && se.trial_completed) { cell = std::format(L"{:+.4f}", se.torque_z_nm); cc = white; }
+                    } else if (r == 2) {
+                        if (has_res && se.trial_completed) { cell = std::format(L"{:.2e}", se.inertia_pivot_kg_m2); cc = white; }
+                    } else if (r == 3) {
+                        if (has_res && se.has_observed_alpha) { cell = std::format(L"{:+.2f}", se.observed_alpha_rad_s2); cc = white; }
+                    } else if (r == 4) {
+                        style = chinese;
+                        if (has_res) { cell = dir_cn(se.startup_direction); cc = (se.startup_direction == cmp::StartupDirection::near_zero) ? amber : white; }
+                    } else if (r == 5) {
+                        style = chinese;
+                        if (c_idx == 0 || has_res) { auto [txt, col] = rev_cn(se.reverses_relative_to_base); cell = txt; cc = col; }
+                    } else if (r == 6) {
+                        style = chinese;
+                        const auto st_show = has_res ? se.run_status : live_st;
+                        cell = status_cn(st_show);
+                        cc = (st_show == cmp::RunStatus::completed) ? mint
+                           : (st_show == cmp::RunStatus::failed || st_show == cmp::RunStatus::timeout) ? danger
+                           : (st_show == cmp::RunStatus::running) ? amber : muted;
+                    } else if (r == 7) {
+                        style = chinese;
+                        if (has_res) {
+                            cell = std::wstring(se.startup_matches_reference ? L"起通/" : L"起异/") +
+                                   verdict(cmp::to_string(se.trajectory_status));
+                            cc = (se.startup_matches_reference && se.trajectory_passed) ? mint
+                               : (se.trajectory_status == cmp::EvalStatus::failed || !se.startup_matches_reference) ? danger : amber;
+                        }
+                    }
+                    text(col_x[c_idx + 1], ry, cell, 11, cc, style);
+                }
+            }
+
+            // Conclusion + R2-guarded physical explanation + traceability footer
+            const float cx_box = px0 + 10.f;
+            const float cw_box = is_bottom ? (ctrl_w - 16.f) : (pw - 20.f);
+            const float cy_box = is_bottom ? (py0 + 124.f) : (ty + 178.f);
+            const float ch_box = std::max(96.f, py0 + ph - cy_box - 8.f);
+            box(cx_box, cy_box, cw_box, ch_box, Color(19, 35, 48), 5);
+
+            const std::string shown_conclusion = eval_fresh ? ev.conclusion : std::string("incomplete");
+            const bool shown_complete = eval_fresh && ev.comparison_evidence_complete;
+            const Color conc_col = shown_complete ? mint
+                                 : (shown_conclusion == "out_of_tolerance" || shown_conclusion == "partial_failure" || shown_conclusion == "timeout") ? danger
+                                 : amber;
+            text(cx_box + 8, cy_box + 13, L"比较结论：" + wide(shown_conclusion), 13, conc_col);
+
+            std::string reason_line = eval_fresh
+                ? ev.summary_explanation
+                : std::string("新代次试算进行中，上一轮结论已撤销。");
+            // R2 guard: only format torque values for slots that actually completed in the fresh evaluation!
+            if (eval_fresh && ev.slots[0].trial_completed && ev.slots[1].trial_completed && ev.slots[2].trial_completed) {
+                reason_line += std::format(" (O τ={:+.4f}, A τ={:+.4f}, B τ={:+.4f} N·m)",
+                                           ev.slots[0].torque_z_nm, ev.slots[1].torque_z_nm, ev.slots[2].torque_z_nm);
+            }
+            text(cx_box + 8, cy_box + 42, wide(reason_line), 11, white, chinese, wi::font::WIFALIGN_LEFT, cw_box - 16);
+
+            const auto rev_now = world::view_data(design).at("revision").get<int>();
+            auto short_id = [](const std::string& s) {
+                return s.empty() ? std::string("-") : s.substr(0, std::min<size_t>(14, s.size()));
+            };
+            const std::string id_o = eval_fresh ? short_id(ev.run_ids[0]) : "-";
+            const std::string id_a = eval_fresh ? short_id(ev.run_ids[1]) : "-";
+            const std::string id_b = eval_fresh ? short_id(ev.run_ids[2]) : "-";
+            if (is_bottom) {
+                const float fy = ty + 20.f + 8 * row_h + 14.f;
+                text(tx + 6, fy,
+                     std::format(L"运行引用 O:{} A:{} B:{} · 代次 G{}", wide(id_o), wide(id_a), wide(id_b), task.request_generation),
+                     10, muted, mono);
+                text(cx_box + 8, cy_box + ch_box - 14,
+                     std::format(L"任务 {} · 正式 R{:02} 未改（历史与重做栈完整）",
+                                 wide(task.task_id.substr(0, std::min<size_t>(18, task.task_id.size()))), rev_now),
+                     11, muted, chinese);
+            } else {
+                text(cx_box + 8, cy_box + ch_box - 30,
+                     std::format(L"运行 O:{} A:{} B:{}", wide(id_o), wide(id_a), wide(id_b)),
+                     10, muted, mono);
+                text(cx_box + 8, cy_box + ch_box - 13,
+                     std::format(L"任务 {} · 正式 R{:02} 未改（重做栈完整）",
+                                 wide(task.task_id.substr(0, std::min<size_t>(16, task.task_id.size()))), rev_now),
+                     11, muted, chinese);
             }
         }
-
-        // Conclusion + deterministic physical explanation + traceability footer
-        const float cy_box = ty + 186.f;
-        box(px0 + 10, cy_box, pw - 20, 108, Color(19, 35, 48), 5);
-        const Color conc_col = ev.comparison_evidence_complete ? mint
-                             : (ev.conclusion == "out_of_tolerance" || ev.conclusion == "partial_failure" || ev.conclusion == "timeout") ? danger
-                             : amber;
-        text(px0 + 18, cy_box + 13, L"比较结论：" + wide(ev.conclusion), 13, conc_col);
-        std::string reason_line = ev.summary_explanation;
-        if (ev.slots[1].trial_completed && ev.slots[0].trial_completed) {
-            reason_line += std::format(" (O τ={:+.4f}, A τ={:+.4f}, B τ={:+.4f} N·m)",
-                                       ev.slots[0].torque_z_nm, ev.slots[1].torque_z_nm, ev.slots[2].torque_z_nm);
-        }
-        text(px0 + 18, cy_box + 44, wide(reason_line), 12, white, chinese, wi::font::WIFALIGN_LEFT, pw - 36);
-        const auto rev_now = world::view_data(design).at("revision").get<int>();
-        auto short_id = [](const std::string& s) {
-            return s.empty() ? std::string("-") : s.substr(0, std::min<size_t>(14, s.size()));
-        };
-        text(px0 + 18, cy_box + 76,
-             std::format(L"运行引用 O:{} A:{} B:{}",
-                         wide(short_id(ev.run_ids[0])), wide(short_id(ev.run_ids[1])), wide(short_id(ev.run_ids[2]))),
-             10, muted, mono);
-        text(px0 + 18, cy_box + 95,
-             std::format(L"任务 {} · 正式 R{:02} 未改（历史与重做栈完整）",
-                         wide(task.task_id.substr(0, std::min<size_t>(18, task.task_id.size()))), rev_now),
-             11, muted, chinese);
     }
 
     if (creation && !creation->numeric) {
@@ -898,24 +992,29 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         text(W * .5f - 290, H - 118, wide(diagnostic), 16, white, mono, wi::font::WIFALIGN_LEFT, 570);
     }
 
-    // 7. Bottom-left AI toggle + legend + Bottom-right Scale Bar (fixed[3..5])
+    // 7. Bottom-left AI toggle + legend + Bottom-right Scale Bar (fixed[3..5] or comparison-adapted rects)
     if (design) {
+        const hud::Rect leg_r = comparison_active() ? comparison->layout.legend_card : fixed[4];
+        const hud::Rect scl_r = comparison_active() ? comparison->layout.scale_card : fixed[5];
         if (has_hinge) {
-            const bool enabled = assist_mode != "off";
-            const auto feature = enabled_mode == "rule" ? L"规则提示" :
-                                 enabled_mode == "test" ? L"测试替身" : L"AI 建议";
-            fixed_panel(3, Overlay::assist, hot(22, H - 160, 168, 35) ? key : ink);
-            text(36, H - 143, std::wstring(feature) + (enabled ? L"  开" : L"  关"), 16, enabled ? mint : muted);
-            box(147, H - 153, 30, 21, key, 4);
-            text(162, H - 143, L"F8", 15, white, mono, wi::font::WIFALIGN_CENTER);
-            fixed_panel(4);
-            circle(42, H - 91, 6, amber);
-            circle(42, H - 91, 4, ink);
-            text(57, H - 91, L"转轴", 16, white);
-            circle(108, H - 91, 5, blue);
-            box(107, H - 96, 2, 10, ink);
-            box(103, H - 92, 10, 2, ink);
-            text(122, H - 91, gravity ? L"质心与重力" : L"质心 · 零重力", 16, white);
+            if (!comparison_active()) {
+                const bool enabled = assist_mode != "off";
+                const auto feature = enabled_mode == "rule" ? L"规则提示" :
+                                     enabled_mode == "test" ? L"测试替身" : L"AI 建议";
+                fixed_panel(3, Overlay::assist, hot(22, H - 160, 168, 35) ? key : ink);
+                text(36, H - 143, std::wstring(feature) + (enabled ? L"  开" : L"  关"), 16, enabled ? mint : muted);
+                box(147, H - 153, 30, 21, key, 4);
+                text(162, H - 143, L"F8", 15, white, mono, wi::font::WIFALIGN_CENTER);
+            }
+            panel(Overlay::block, leg_r.x, leg_r.y, leg_r.w, leg_r.h, ink, 6);
+            const float ly = leg_r.y + leg_r.h * 0.5f;
+            circle(leg_r.x + 20, ly, 6, amber);
+            circle(leg_r.x + 20, ly, 4, ink);
+            text(leg_r.x + 35, ly, L"转轴", 16, white);
+            circle(leg_r.x + 86, ly, 5, blue);
+            box(leg_r.x + 85, ly - 5, 2, 10, ink);
+            box(leg_r.x + 81, ly - 1, 10, 2, ink);
+            text(leg_r.x + 100, ly, gravity ? L"质心与重力" : L"质心 · 零重力", 16, white);
         } else {
             fixed_panel(4);
             circle(42, H - 91, 5, mint);
@@ -926,11 +1025,12 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         if (size * metric < 24) size *= 5;
         else if (size * metric < 52) size *= 2;
         float span = metric * size;
-        fixed_panel(5);
-        text(W - 98, H - 100, std::format(L"{:.4g} mm", size * 1000), 16, white, mono, wi::font::WIFALIGN_CENTER);
-        box(W - 98 - span * .5f, H - 81, span, 1.5f, white);
+        panel(Overlay::block, scl_r.x, scl_r.y, scl_r.w, scl_r.h, ink, 6);
+        const float scx = scl_r.x + scl_r.w * 0.5f;
+        text(scx, scl_r.y + 15, std::format(L"{:.4g} mm", size * 1000), 16, white, mono, wi::font::WIFALIGN_CENTER);
+        box(scx - span * .5f, scl_r.y + 34, span, 1.5f, white);
         for (int i = 0; i <= 4; ++i)
-            box(W - 98 - span * .5f + i * span / 4, H - 84, 1.5f, i % 2 ? 4.f : 8.f, white);
+            box(scx - span * .5f + i * span / 4, scl_r.y + 31, 1.5f, i % 2 ? 4.f : 8.f, white);
     }
 
     // 8. Bottom Bar (fixed[1])
@@ -1043,7 +1143,14 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         text(x + 198, y + 150, L"确认  Enter", 16, ink, chinese, wi::font::WIFALIGN_CENTER);
     } else if (comparison_numeric_active()) {
         constexpr float w = 264, h = 178;
-        const float x = std::max(22.f, comparison->panel_rect.x - w - 16.f), y = 136.f;
+        float x = std::max(22.f, comparison->panel_rect.x - w - 16.f);
+        float y = 136.f;
+        if (comparison->layout.dock == hud::ComparisonDock::bottom) {
+            x = W - w - 22.f;
+            y = 132.f;
+        } else if (comparison->layout.dock == hud::ComparisonDock::left) {
+            x = std::min(W - w - 22.f, comparison->panel_rect.x + comparison->panel_rect.w + 16.f);
+        }
         panel(Overlay::block, x, y, w, h, ink, 8);
         const wchar_t* sname = (comparison->numeric_slot == world::comparison::Slot::A) ? L"候选支点 A 坐标" : L"候选支点 B 坐标";
         text(x + 15, y + 21, sname, 17, white);

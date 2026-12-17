@@ -1,7 +1,8 @@
 #pragma once
 
 #include <comparison.hpp>
-#include "pivot_layout.hpp"
+#include "comparison_layout.hpp"
+#include "viewport.hpp"
 #include "trial.hpp"
 
 #include <array>
@@ -27,6 +28,9 @@ struct ComparisonUi {
     std::string error;
     json formal_before;
     hud::Rect panel_rect{};
+    hud::ComparisonLayout layout{};
+    bool panel_collapsed = false;
+    std::optional<Viewport::CameraBookmark> saved_camera;
     bool dirty_export = false;
 };
 

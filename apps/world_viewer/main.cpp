@@ -308,19 +308,31 @@ void Client::render_frame() {
         data["comparison_numeric"] = comparison->numeric;
         data["comparison_running"] = cs.is_running();
         data["comparison_conclusion"] = ev.conclusion;
+        data["comparison_task_generation"] = cs.task().request_generation;
+        data["comparison_eval_generation"] = ev.request_generation;
         data["comparison_ai_model_calls"] = cs.task().model_calls;
+        data["comparison_panel_dock"] = hud::to_string(comparison->layout.dock);
+        data["comparison_panel_collapsed"] = comparison->panel_collapsed;
+        data["comparison_layout_clear"] = comparison->layout.clear;
         if (comparison->panel_rect.w > 0)
             data["comparison_panel_rect"] = comparison->panel_rect.pixels(px);
+        const auto po = viewport.project_mm(cs.base().pivot_mm);
+        data["comparison_o_px"] = {po.x, po.y};
+        json lrects = json::object();
+        if (comparison->layout.labels[0].w > 0) lrects["O"] = comparison->layout.labels[0].pixels(px);
         if (cs.candidate(world::comparison::Slot::A).valid) {
             const auto pa = viewport.project_mm(cs.candidate(world::comparison::Slot::A).pivot_mm);
             data["comparison_a_px"] = {pa.x, pa.y};
             data["comparison_a_mm"] = cs.candidate(world::comparison::Slot::A).pivot_mm;
+            if (comparison->layout.labels[1].w > 0) lrects["A"] = comparison->layout.labels[1].pixels(px);
         }
         if (cs.candidate(world::comparison::Slot::B).valid) {
             const auto pb = viewport.project_mm(cs.candidate(world::comparison::Slot::B).pivot_mm);
             data["comparison_b_px"] = {pb.x, pb.y};
             data["comparison_b_mm"] = cs.candidate(world::comparison::Slot::B).pivot_mm;
+            if (comparison->layout.labels[2].w > 0) lrects["B"] = comparison->layout.labels[2].pixels(px);
         }
+        data["comparison_label_rects"] = std::move(lrects);
         if (comparison->numeric) {
             data["field"] = comparison->field;
             data["buffer"] = comparison->buffer;
@@ -459,7 +471,10 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     case WM_SIZE:
         invalidate("resize");
         if (draft) draft->moved = input;
-        if (ready && w != SIZE_MINIMIZED) SetWindow(h);
+        if (ready && w != SIZE_MINIMIZED) {
+            SetWindow(h);
+            if (comparison_active()) comparison_frame_viewport();
+        }
         if (w == SIZE_MINIMIZED) {
             orbiting = false;
             cancel_edit(h, "minimize");
@@ -528,6 +543,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         break;
     case WM_RBUTTONDOWN:
         if ((draft && draft->numeric) || creation_numeric_active() || comparison_numeric_active()) break;
+        if (comparison_active() && viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
         invalidate("orbit");
         mouse = pos;
         orbiting = true;

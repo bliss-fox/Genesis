@@ -112,7 +112,81 @@ def _set_candidate_numeric(drv: LiveDriver, slot_key: str, x_s: str, y_s: str):
     drv.present(comparison_numeric=False)
 
 
-def run_stage1_window_suite(out_root: Path, viewer_exe: Path, cli_exe: Path) -> dict:
+def _rects_overlap(a: list[float], b: list[float], gap: float = 0.0) -> bool:
+    return (
+        a[2] > 0 and b[2] > 0
+        and a[0] < b[0] + b[2] + gap and b[0] < a[0] + a[2] + gap
+        and a[1] < b[1] + b[3] + gap and b[1] < a[1] + a[3] + gap
+    )
+
+
+def _point_in_rect(pt: list[float], rect: list[float], margin: float = 0.0) -> bool:
+    return (
+        rect[0] - margin <= pt[0] <= rect[0] + rect[2] + margin
+        and rect[1] - margin <= pt[1] <= rect[1] + rect[3] + margin
+    )
+
+
+def _assert_comparison_layout_clear(frame: dict, label: str) -> dict:
+    w, h = float(frame["width"]), float(frame["height"])
+    panel = frame.get("comparison_panel_rect")
+    require(panel is not None and panel[2] > 0 and panel[3] > 0, f"{label}: missing comparison_panel_rect")
+    require(frame.get("comparison_layout_clear") is True, f"{label}: comparison_layout_clear is not True")
+    lrects = frame.get("comparison_label_rects") or {}
+    centers = {
+        "O": frame.get("comparison_o_px"),
+        "A": frame.get("comparison_a_px"),
+        "B": frame.get("comparison_b_px"),
+    }
+    for slot in ("O", "A", "B"):
+        pt = centers[slot]
+        require(pt is not None, f"{label}: missing center for {slot}")
+        require(0 <= pt[0] <= w and 0 <= pt[1] <= h, f"{label}: {slot} center outside window: {pt}")
+        require(not _point_in_rect(pt, panel, margin=6.0), f"{label}: {slot} center {pt} covered by panel {panel}")
+        lr = lrects.get(slot)
+        require(lr is not None and lr[2] > 0 and lr[3] > 0, f"{label}: missing label rect for {slot}")
+        require(0 <= lr[0] and lr[0] + lr[2] <= w and 0 <= lr[1] and lr[1] + lr[3] <= h, f"{label}: {slot} label outside window: {lr}")
+        require(not _rects_overlap(lr, panel, gap=1.0), f"{label}: {slot} label {lr} overlaps panel {panel}")
+    for s1, s2 in (("O", "A"), ("O", "B"), ("A", "B")):
+        require(not _rects_overlap(lrects[s1], lrects[s2], gap=1.0), f"{label}: labels {s1} and {s2} overlap: {lrects[s1]} vs {lrects[s2]}")
+    return {
+        "label": label,
+        "size": [int(w), int(h)],
+        "dock": frame.get("comparison_panel_dock"),
+        "collapsed": frame.get("comparison_panel_collapsed"),
+        "panel_rect_px": panel,
+        "centers_px": centers,
+        "label_rects_px": lrects,
+        "layout_clear": True,
+    }
+
+
+def _assert_panel_blocks_picking(drv: LiveDriver, frame: dict, label: str) -> dict:
+    """Click inside the comparison panel background while picking is active and prove input does NOT penetrate."""
+    drv.key(ord("A"))
+    fp = drv.present(comparison_active=True, comparison_active_slot="A", comparison_picking=True)
+    before_a = fp.get("comparison_a_mm")
+    panel = fp["comparison_panel_rect"]
+    # Click on the bottom-right table/explanation interior of the comparison panel (no button there)
+    probe_pt = (int(round(panel[0] + panel[2] * 0.72)), int(round(panel[1] + panel[3] * 0.68)))
+    t_blk = drv.rows()[-1]["wall_ms"]
+    drv.click(probe_pt)
+    blk_ev = drv.wait("comparison_overlay_blocked", since_ms=t_blk, timeout=5)
+    after_fp = drv.present(comparison_active=True)
+    require(after_fp.get("comparison_a_mm") == before_a, f"{label}: click inside panel penetrated and mutated A!")
+    require(after_fp.get("comparison_picking") is True, f"{label}: click inside panel unexpectedly ended picking!")
+    return {
+        "label": label,
+        "probe_px": list(probe_pt),
+        "panel_rect_px": panel,
+        "blocked_event": blk_ev.get("event"),
+        "candidate_unchanged": True,
+    }
+
+
+def run_stage1_window_suite(
+    out_root: Path, viewer_exe: Path, cli_exe: Path, *, targeted_r3: bool = False
+) -> dict:
     out_root.mkdir(parents=True, exist_ok=True)
     sessions_dir = out_root / "sessions"
     shots_dir = out_root / "screenshots"
@@ -129,8 +203,11 @@ def run_stage1_window_suite(out_root: Path, viewer_exe: Path, cli_exe: Path) -> 
         "non_empty_redo_restored": False,
         "clean_close_while_running": False,
         "layouts_verified": [],
+        "layout_checks": [],
+        "non_penetration_checks": [],
         "perf_rounds": [],
         "perf_p95_ms": 0.0,
+        "targeted_r3_only": targeted_r3,
         "resources": [],
     }
 
@@ -203,23 +280,47 @@ def run_stage1_window_suite(out_root: Path, viewer_exe: Path, cli_exe: Path) -> 
         require(fr_done["revision"] == 5, "comparison changed formal revision")
         require(fr_done["comparison_ai_model_calls"] == 0, "unexpected AI calls")
         drv.shot(shots_dir / "02_comparison_results_1440x900.png")
+        summary["layout_checks"].append(_assert_comparison_layout_clear(fr_done, "1440x900_initial"))
         summary["layouts_verified"].append("1440x900")
 
-        # Camera orbit during comparison must not change conclusion
+        # Verify panel non-penetration at 1440x900 while picking is active
+        summary["non_penetration_checks"].append(_assert_panel_blocks_picking(drv, fr_done, "1440x900_panel_block"))
+
+        # Verify panel collapse/expand toggle at 1440x900
+        tog_rect = fr_done["overlays"]["compare_toggle_panel"]
+        drv.click((int(round(tog_rect[0] + tog_rect[2] * 0.5)), int(round(tog_rect[1] + tog_rect[3] * 0.5))))
+        fr_col = drv.present(comparison_active=True, comparison_panel_collapsed=True)
+        drv.shot(shots_dir / "04_comparison_collapsed_1440x900.png")
+        summary["layout_checks"].append(_assert_comparison_layout_clear(fr_col, "1440x900_collapsed"))
+        tog_rect2 = fr_col["overlays"]["compare_toggle_panel"]
+        drv.click((int(round(tog_rect2[0] + tog_rect2[2] * 0.5)), int(round(tog_rect2[1] + tog_rect2[3] * 0.5))))
+        drv.present(comparison_active=True, comparison_panel_collapsed=False)
+
+        # Camera orbit during comparison must not change conclusion AND must keep O/A/B + labels unobstructed
         drv.send(WM_RBUTTONDOWN, 2, (320, 420))
         drv.send(WM_MOUSEMOVE, 2, (420, 390))
         drv.send(WM_RBUTTONUP, 0, (420, 390))
         fr_orb = drv.present(comparison_active=True, comparison_conclusion="only_a_reverses")
         require(fr_orb["revision"] == 5, "orbit during comparison changed revision")
+        drv.shot(shots_dir / "02b_comparison_orbited_1440x900.png")
+        summary["layout_checks"].append(_assert_comparison_layout_clear(fr_orb, "1440x900_after_orbit"))
 
-        # Verify 960x900 layout cleanly
+        # Verify 960x900 layout cleanly (with the SAME orbited camera angle!)
         drv.resize_client(960, 900)
         fr_960 = drv.present(width=960, height=900, comparison_active=True)
         drv.shot(shots_dir / "03_comparison_results_960x900.png")
+        summary["layout_checks"].append(_assert_comparison_layout_clear(fr_960, "960x900_after_orbit"))
+        summary["non_penetration_checks"].append(_assert_panel_blocks_picking(drv, fr_960, "960x900_panel_block"))
+        # Also verify direct mouse picking works cleanly in the unobstructed upper viewport at 960x900
+        a_px_960 = fr_960["comparison_a_px"]
+        t_pick960 = drv.rows()[-1]["wall_ms"]
+        drv.click((int(round(a_px_960[0] + 18)), int(round(a_px_960[1]))))
+        drv.wait("comparison_candidate_set", since_ms=t_pick960, timeout=5)
         summary["layouts_verified"].append("960x900")
         drv.resize_client(1440, 900)
+        drv.present(width=1440, height=900, comparison_active=True)
 
-        # Modify candidate A -> (105, 30) and re-run
+        # Modify candidate A -> (105, 30) and re-run (also proves R2: no stale conclusion during running Presents!)
         _set_candidate_numeric(drv, "A", "105", "30")
         t_rerun = drv.rows()[-1]["wall_ms"]
         drv.key(VK_RETURN)
@@ -232,6 +333,21 @@ def run_stage1_window_suite(out_root: Path, viewer_exe: Path, cli_exe: Path) -> 
             comparison_running=False,
             comparison_conclusion="only_a_reverses",
         )
+        # Check R2 in real-window Present trace: while running, never show stale generation or prior pass conclusion
+        running_presents = [
+            r for r in drv.rows()
+            if r.get("event") == "present" and r.get("wall_ms", 0) >= t_rerun and r.get("comparison_running") is True
+        ]
+        for rp in running_presents:
+            require(
+                rp.get("comparison_eval_generation") == rp.get("comparison_task_generation"),
+                f"R2 violation in live Present: eval_gen={rp.get('comparison_eval_generation')} != task_gen={rp.get('comparison_task_generation')}",
+            )
+            require(
+                rp.get("comparison_conclusion") != "only_a_reverses",
+                f"R2 violation in live Present: stale conclusion while running",
+            )
+        summary["r2_live_running_presents_checked"] = len(running_presents)
         summary["resources"].append({"phase": "after_rerun", **sample_process_resources(drv.proc.pid)})
 
         # Close comparison (Esc) — must NOT close window! Formal revision stays R05, redo restores R06 (75, 30)!
@@ -245,64 +361,67 @@ def run_stage1_window_suite(out_root: Path, viewer_exe: Path, cli_exe: Path) -> 
         summary["non_empty_redo_restored"] = (fr_redo["pivot_mm"] == [75.0, 30.0, 0.0])
         require(summary["non_empty_redo_restored"], f"redo did not restore (75,30): {fr_redo['pivot_mm']}")
 
-    # Independently recheck the exported comparison bundle from Session 1!
+    # Independently recheck the exported comparison bundle from Session 1 (ALL 6 runs + SHA256SUMS coverage!)
     cmp_bundle = s1_dir / "comparison"
-    recheck_res, recheck_ledger = verify_bundle(cmp_bundle, cli_exe, check_hashes=True, verify_half_step_raw=False)
+    recheck_res, recheck_ledger = verify_bundle(cmp_bundle, cli_exe, check_hashes=True, verify_half_step_raw=True)
     write_json(out_root / "window-recheck-results.json", recheck_res)
     write_json(out_root / "window-recheck-ledger.json", recheck_ledger)
-    require(recheck_res["passed"], f"window exported comparison failed recheck: {recheck_res['first_mismatch']}")
+    require(recheck_res["passed"], f"window exported comparison failed recheck: {recheck_res['first_mismatch'] or recheck_res['hash_check']}")
+    require(recheck_ledger["verified"] == 6 and recheck_ledger["failed"] == 0 and recheck_ledger["unverified"] == 0,
+            f"expected 6/6 verified runs in window comparison bundle, got {recheck_ledger}")
 
-    # --- Session 2: 3-round 60Hz comparison preview latency measurement (>=160 updates, >=120 distinct, P95<=50ms) ---
-    s2_dir = sessions_dir / "preview_latency"
-    latency_rows_csv = []
-    with LiveDriver(viewer_exe, s2_dir, "--assist", "off") as drv:
-        drv.resize_client(1440, 900)
-        drv.create_polygon([(0, 0), (120, 0), (120, 60), (0, 60)], "10", "2700", expect_rev=2)
-        drv.place_hinge("30", "30", expect_rev=3)
-        drv.key(ord("C"))
-        drv.present(comparison_active=True, comparison_picking=True)
+    if not targeted_r3:
+        # --- Session 2: 3-round 60Hz comparison preview latency measurement (>=160 updates, >=120 distinct, P95<=50ms) ---
+        s2_dir = sessions_dir / "preview_latency"
+        latency_rows_csv = []
+        with LiveDriver(viewer_exe, s2_dir, "--assist", "off") as drv:
+            drv.resize_client(1440, 900)
+            drv.create_polygon([(0, 0), (120, 0), (120, 60), (0, 60)], "10", "2700", expect_rev=2)
+            drv.place_hinge("30", "30", expect_rev=3)
+            drv.key(ord("C"))
+            drv.present(comparison_active=True, comparison_picking=True)
 
-        for rnd in range(1, 4):
-            t_rnd = drv.rows()[-1]["wall_ms"]
-            y_base = 280 + (rnd - 1) * 140
-            targets = [(370 + (i % 55) * 6, y_base + (i // 55) * 40) for i in range(165)]
-            for xy in targets:
-                drv.move(xy)
-                time.sleep(0.017)
+            for rnd in range(1, 4):
+                t_rnd = drv.rows()[-1]["wall_ms"]
+                y_base = 280 + (rnd - 1) * 140
+                targets = [(370 + (i % 55) * 6, y_base + (i // 55) * 40) for i in range(165)]
+                for xy in targets:
+                    drv.move(xy)
+                    time.sleep(0.017)
+                drv.present(comparison_active=True)
+                rnd_rows = [r for r in drv.rows() if r["wall_ms"] > t_rnd]
+                stats = _measure_comparison_preview_latency(rnd_rows, targets)
+                for idx_s, val in enumerate(stats["samples_ms"]):
+                    latency_rows_csv.append({"round": rnd, "sample_index": idx_s, "latency_ms": val})
+                stats_out = {k: v for k, v in stats.items() if k != "samples_ms"}
+                stats_out["round"] = rnd
+                summary["perf_rounds"].append(stats_out)
+
+        summary["perf_p95_ms"] = max(r["p95_ms"] for r in summary["perf_rounds"])
+        with (perf_dir / "latency.csv").open("w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=["round", "sample_index", "latency_ms"])
+            w.writeheader()
+            w.writerows(latency_rows_csv)
+
+        # --- Session 3: Close window cleanly while comparison trials are running ---
+        s3_dir = sessions_dir / "close_while_running"
+        with LiveDriver(viewer_exe, s3_dir, "--assist", "off") as drv:
+            drv.resize_client(1440, 900)
+            drv.create_polygon([(0, 0), (120, 0), (120, 60), (0, 60)], "10", "2700", expect_rev=2)
+            drv.place_hinge("30", "30", expect_rev=3)
+            drv.key(ord("C"))
             drv.present(comparison_active=True)
-            rnd_rows = [r for r in drv.rows() if r["wall_ms"] > t_rnd]
-            stats = _measure_comparison_preview_latency(rnd_rows, targets)
-            for idx_s, val in enumerate(stats["samples_ms"]):
-                latency_rows_csv.append({"round": rnd, "sample_index": idx_s, "latency_ms": val})
-            stats_out = {k: v for k, v in stats.items() if k != "samples_ms"}
-            stats_out["round"] = rnd
-            summary["perf_rounds"].append(stats_out)
-
-    summary["perf_p95_ms"] = max(r["p95_ms"] for r in summary["perf_rounds"])
-    with (perf_dir / "latency.csv").open("w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=["round", "sample_index", "latency_ms"])
-        w.writeheader()
-        w.writerows(latency_rows_csv)
-
-    # --- Session 3: Close window cleanly while comparison trials are running ---
-    s3_dir = sessions_dir / "close_while_running"
-    with LiveDriver(viewer_exe, s3_dir, "--assist", "off") as drv:
-        drv.resize_client(1440, 900)
-        drv.create_polygon([(0, 0), (120, 0), (120, 60), (0, 60)], "10", "2700", expect_rev=2)
-        drv.place_hinge("30", "30", expect_rev=3)
-        drv.key(ord("C"))
-        drv.present(comparison_active=True)
-        _set_candidate_numeric(drv, "A", "90", "30")
-        _set_candidate_numeric(drv, "B", "45", "30")
-        t_s3 = drv.rows()[-1]["wall_ms"]
-        drv.key(VK_RETURN)
-        drv.wait("comparison_start", since_ms=t_s3)
-        # Immediately exit LiveDriver -> sends WM_CLOSE while comparison worker is running!
-    summary["clean_close_while_running"] = True
+            _set_candidate_numeric(drv, "A", "90", "30")
+            _set_candidate_numeric(drv, "B", "45", "30")
+            t_s3 = drv.rows()[-1]["wall_ms"]
+            drv.key(VK_RETURN)
+            drv.wait("comparison_start", since_ms=t_s3)
+            # Immediately exit LiveDriver -> sends WM_CLOSE while comparison worker is running!
+        summary["clean_close_while_running"] = True
+        write_json(perf_dir / "summary.json", {"perf_rounds": summary["perf_rounds"], "max_p95_ms": summary["perf_p95_ms"]})
 
     summary["passed"] = True
     write_json(out_root / "summary.json", summary)
-    write_json(perf_dir / "summary.json", {"perf_rounds": summary["perf_rounds"], "max_p95_ms": summary["perf_p95_ms"]})
     return summary
 
 
@@ -311,8 +430,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("out", type=Path, help="New output evidence directory")
     parser.add_argument("--viewer", type=Path, required=True, help="Path to Genesis.exe")
     parser.add_argument("--cli", type=Path, required=True, help="Path to world_release.exe")
+    parser.add_argument("--targeted-r3", action="store_true", help="Run targeted R3 layout/orbit/hit-test session only (skip preview perf rerun)")
     args = parser.parse_args(argv)
-    run_stage1_window_suite(args.out.resolve(), args.viewer.resolve(), args.cli.resolve())
+    run_stage1_window_suite(args.out.resolve(), args.viewer.resolve(), args.cli.resolve(), targeted_r3=args.targeted_r3)
     return 0
 
 
