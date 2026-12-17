@@ -252,3 +252,41 @@ def test_replay_checks_event_types_before_filtering_or_truth_tests(tmp_path):
     assert not accepted
 
 
+def test_legacy_sample_flag_structured_evaluation_and_ledger_guards():
+    import check_m22_replay
+
+    eval_fn = check_m22_replay.evaluate_replay_result
+    expected_ids = ["r-1", "r-2", "r-3", "h-1", "h-2", "h-3"]
+    good_idx = {
+        "complete": False,
+        "first_mismatch": (
+            "session 17974106551758303-23500 1-d09_heptagon_regression event 7: "
+            "explicit sample session (sample_mode=True) ready.design_state expected "
+            "'hinged' or 'invalid', actual 'empty'"
+        ),
+        "required": expected_ids,
+        "verified": ["r-1", "r-2", "r-3"],
+        "unverified": ["h-1", "h-2", "h-3"],
+        "unassigned": [],
+    }
+    expectation = check_m22_replay.sample_flag_expectation(7)
+    assert eval_fn(1, good_idx, expected_ids, expectation=expectation,
+                   expected_verified=["r-1", "r-2", "r-3"], expected_unverified=["h-1", "h-2", "h-3"]) is True
+    # Wrong event number (event 70 must not match event 7).
+    bad_ev = dict(good_idx, first_mismatch=good_idx["first_mismatch"].replace("event 7:", "event 70:"))
+    assert eval_fn(1, bad_ev, expected_ids, expectation=expectation,
+                   expected_verified=["r-1", "r-2", "r-3"], expected_unverified=["h-1", "h-2", "h-3"]) is False
+    # Unrelated sample_mode error must NOT pass.
+    bad_msg = dict(good_idx, first_mismatch="session 1 x event 7: present.sample_mode expected False, actual True")
+    assert eval_fn(1, bad_msg, expected_ids, expectation=expectation,
+                   expected_verified=["r-1", "r-2", "r-3"], expected_unverified=["h-1", "h-2", "h-3"]) is False
+    # Arbitrary exit 1 without matching diagnostic must NOT pass.
+    assert eval_fn(1, dict(good_idx, first_mismatch="KeyError: 'x'"), expected_ids, expectation=expectation,
+                   expected_verified=["r-1", "r-2", "r-3"], expected_unverified=["h-1", "h-2", "h-3"]) is False
+    # Corrupted multi-run ledger (failed run entered verified) must NOT pass.
+    bad_ledger = dict(good_idx, verified=["r-1", "r-2", "r-3", "h-1"], unverified=["h-2", "h-3"])
+    assert eval_fn(1, bad_ledger, expected_ids, expectation=expectation,
+                   expected_verified=["r-1", "r-2", "r-3"], expected_unverified=["h-1", "h-2", "h-3"]) is False
+
+
+

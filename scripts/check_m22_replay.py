@@ -4,6 +4,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -39,19 +40,82 @@ def hashes(root):
     return {p.relative_to(root).as_posix(): digest(p) for p in root.rglob("*") if p.is_file()}
 
 
+def sample_flag_expectation(event_number: int) -> dict:
+    """Structured diagnostic contract for flipping blank-stage ready.sample_mode False -> True."""
+    return {
+        "event_number": int(event_number),
+        "required_fragments": (
+            "explicit sample session (sample_mode=True)",
+            "ready.design_state",
+            "'hinged' or 'invalid'",
+            "'empty'",
+        ),
+    }
+
+
+def evaluate_replay_result(returncode, index, expected_ids, *, reason=None, expectation=None,
+                           remove=None, expected_verified=None, expected_unverified=None) -> bool:
+    """Evaluate a replay_m22_runs result using structured diagnostic and ledger checks."""
+    if not isinstance(index, dict):
+        return False
+    expected_ok = Counter(index.get("required", [])) == Counter(expected_ids)
+    if not expected_ok:
+        return False
+    cause = index.get("first_mismatch")
+    if reason is None and expectation is None:
+        return (
+            returncode == 0
+            and index.get("complete") is True
+            and not cause
+            and Counter(index.get("verified", [])) == Counter(expected_ids)
+            and not index.get("unverified")
+        )
+    if returncode != 1 or index.get("complete") is not False:
+        return False
+    if not isinstance(cause, str) or not cause.strip() or "\n" in cause.strip():
+        return False
+    if reason is not None and reason not in cause:
+        return False
+    if expectation is not None:
+        ev_num = expectation.get("event_number")
+        if ev_num is not None:
+            scope = cause.split(":", 1)[0]
+            if re.search(rf"\bevent\s+{int(ev_num)}\b", scope) is None:
+                return False
+        for frag in expectation.get("required_fragments", ()):
+            if frag not in cause:
+                return False
+    verified = index.get("verified", [])
+    unverified = index.get("unverified", [])
+    if Counter(verified) + Counter(unverified) != Counter(expected_ids):
+        return False
+    if expected_verified is not None and Counter(verified) != Counter(expected_verified):
+        return False
+    if expected_unverified is not None and Counter(unverified) != Counter(expected_unverified):
+        return False
+    if remove == "events.jsonl":
+        if sorted(index.get("unassigned", [])) != sorted(unverified) or sorted(unverified) != sorted(expected_ids[3:]):
+            return False
+    return True
+
+
 def run_matrix(out, client, kit, repeat, heptagon, normal, revoked):
     out.mkdir(parents=True)
     replay = Path(__file__).with_name("replay_m22_runs.py").resolve()
     results = []
 
-    def case(label, inputs, reason=None, *, event=None, token=None, remove=None, mixed=False):
+    def case(label, inputs, reason=None, *, event=None, token=None, remove=None, mixed=False,
+             expectation=None, expect_split=False):
         directory = out / label
         root = directory / "sessions"
         expected = []
+        per_input_ids = []
         for i, src in enumerate(inputs):
             dest = root / f"{i}-{src.name}"
             shutil.copytree(src, dest)
-            expected.extend(e["run_id"] for e in read_events(src) if e["event"] == "start")
+            ids = [e["run_id"] for e in read_events(src) if e["event"] == "start"]
+            per_input_ids.append(ids)
+            expected.extend(ids)
         before = hashes(root)
         if event:
             delta = change_event(dest, *event)
@@ -70,7 +134,8 @@ def run_matrix(out, client, kit, repeat, heptagon, normal, revoked):
             delta = None
         after = hashes(root)
         changed = [p for p in before if before[p] != after.get(p)]
-        require(len(changed) == int(reason is not None), f"{label}: delta")
+        is_negative = reason is not None or expectation is not None
+        require(len(changed) == int(is_negative), f"{label}: delta")
         write(directory / "delta.json", dict(inputs=list(map(str, inputs)), before=before, after=after,
                                              changed=changed, detail=delta, expected_ids=expected))
         cmd = [sys.executable, "-B", "-u", str(replay), str(directory / "out"),
@@ -85,16 +150,16 @@ def run_matrix(out, client, kit, repeat, heptagon, normal, revoked):
         index_path = directory / "out/index.json"
         index = read(index_path) if index_path.is_file() else {}
         cause = index.get("first_mismatch")
-        expected_ok = Counter(index.get("required", [])) == Counter(expected)
-        if reason:
-            ok = proc.returncode == 1 and index.get("complete") is False and cause and reason in cause
-            if remove == "events.jsonl":
-                ok = ok and sorted(index["unassigned"]) == sorted(index["unverified"]) == sorted(expected[3:])
-        else:
-            ok = (proc.returncode == 0 and index.get("complete") is True and not cause
-                  and Counter(index["verified"]) == Counter(expected) and not index["unverified"])
+        resolved_expectation = expectation(delta) if callable(expectation) else expectation
+        exp_verified = [rid for ids in per_input_ids[:-1] for rid in ids] if expect_split and len(per_input_ids) > 1 else None
+        exp_unverified = per_input_ids[-1] if expect_split and per_input_ids else None
+        matched = evaluate_replay_result(
+            proc.returncode, index, expected,
+            reason=reason, expectation=resolved_expectation, remove=remove,
+            expected_verified=exp_verified, expected_unverified=exp_unverified,
+        )
         item = dict(name=label, command=cmd, cwd=str(directory), started=start, ended=stamp(), exit=proc.returncode,
-                    expected=reason or "success", first_mismatch=cause, matched=bool(ok and expected_ok),
+                    expected=resolved_expectation or reason or "success", first_mismatch=cause, matched=bool(matched),
                     stdout=digest(directory / "stdout"), stderr=digest(directory / "stderr"))
         results.append(item)
         write(out / "checks.json", results)
@@ -122,7 +187,8 @@ def run_matrix(out, client, kit, repeat, heptagon, normal, revoked):
     case("missing-session-events", combined, "missing events.jsonl", remove="events.jsonl")
     case("missing-session-runtime", combined, "missing runtime.json", remove="runtime.json")
     case("missing-run3", combined, "run-3.json", remove="run-3.json")
-    case("sample-flag", combined, "sample_mode mismatch", event=("ready", "sample_mode", True))
+    case("sample-flag", combined, event=("ready", "sample_mode", True),
+         expectation=lambda d: sample_flag_expectation(d["line"]), expect_split=True)
     case("mixed-world", combined, "loaded world.dll", mixed=True)
     case("timestamp-as-bool", [repeat], "integer time_us", token=(b'"time_us":0,', b'"time_us":false,'))
     case("timestamp-plus-one", [repeat], "missing snapshot 0", token=(b'"time_us":0,', b'"time_us":1,'))
