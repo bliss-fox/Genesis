@@ -398,3 +398,66 @@ def test_p16_p17_solver_failure_and_trajectory_out_of_tolerance():
     assert r17["comparison"]["conclusion"] == "out_of_tolerance"
     assert r17["comparison"]["comparison_evidence_complete"] is False
     assert r17["comparison"]["overall_engineering_status"] == "failed"
+
+
+def test_r1_unchecked_trajectory_never_passes_engineering_or_complete():
+    """R1: Omitting trajectory_limits preserves startup fact but MUST NOT pass engineering or claim complete evidence."""
+    import hashlib
+    import json
+
+    def _snap_hash(slot_res: dict) -> str:
+        snaps = slot_res["report"]["records"][0]["snapshots"]
+        return hashlib.sha256(json.dumps(snaps, sort_keys=True).encode("utf-8")).hexdigest()
+
+    # Paired P17 control: identical coarse-step physics with vs without trajectory_limits
+    base_coarse = {
+        "op": "run_comparison",
+        "part": rect_part(),
+        "pivot_o": [30, 30, 0],
+        "pivot_a": [90, 30, 0],
+        "pivot_b": [45, 30, 0],
+        "simulation": default_sim(step_us=1000, steps=1000),
+    }
+    checked = run_comparison_contract(dict(base_coarse, trajectory_limits=TRAJECTORY_LIMITS))
+    unchecked = run_comparison_contract(dict(base_coarse))
+
+    # Physics snapshots must be bit-for-bit identical between checked and unchecked
+    for s in ("O", "A", "B"):
+        assert _snap_hash(checked["results"][s]) == _snap_hash(unchecked["results"][s])
+        assert checked["results"][s]["startup_check_status"] == "passed"
+        assert unchecked["results"][s]["startup_check_status"] == "passed"
+        assert checked["results"][s]["trajectory_check_status"] == "failed"
+        assert unchecked["results"][s]["trajectory_check_status"] == "not_checked"
+        assert unchecked["results"][s]["target_evaluation_status"] == "not_checked"
+        assert unchecked["results"][s]["evidence_complete"] is False
+        assert unchecked["comparison"]["slots"][s]["trajectory_status"] == "not_checked"
+        assert unchecked["comparison"]["slots"][s]["evidence_complete"] is False
+
+    # Checked P17 remains failed
+    assert checked["comparison"]["startup_comparison_conclusion"] == "only_a_reverses"
+    assert checked["comparison"]["conclusion"] == "out_of_tolerance"
+    assert checked["comparison"]["overall_engineering_status"] == "failed"
+    assert checked["comparison"]["comparison_evidence_complete"] is False
+
+    # Unchecked P17 preserves startup fact separately, MUST NOT report passed or complete!
+    assert unchecked["comparison"]["startup_comparison_conclusion"] == "only_a_reverses"
+    assert unchecked["comparison"]["overall_engineering_status"] == "not_checked"
+    assert unchecked["comparison"]["comparison_evidence_complete"] is False
+    assert unchecked["comparison"]["conclusion"] in ("not_checked", "incomplete")
+
+    # Standard fine-step (250 us) without trajectory_limits ALSO must not claim engineering passed
+    unchecked_fine = run_comparison_contract(
+        {
+            "op": "run_comparison",
+            "part": rect_part(),
+            "pivot_o": [30, 30, 0],
+            "pivot_a": [90, 30, 0],
+            "pivot_b": [45, 30, 0],
+            "simulation": default_sim(step_us=250, steps=80),
+        }
+    )
+    assert unchecked_fine["comparison"]["startup_comparison_conclusion"] == "only_a_reverses"
+    assert unchecked_fine["comparison"]["overall_engineering_status"] == "not_checked"
+    assert unchecked_fine["comparison"]["comparison_evidence_complete"] is False
+    assert unchecked_fine["comparison"]["conclusion"] == "not_checked"
+

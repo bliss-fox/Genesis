@@ -1041,6 +1041,249 @@ json op_lifecycle_suite(const json& req) {
     return out;
 }
 
+json op_r2_generation_and_watchdog(const json& req) {
+    const auto sim = build_sim_wrapper(req);
+    const auto& part = req.at("part");
+    const auto pivot_o = req.at("pivot_o").get<Point>();
+    const auto pivot_a = req.at("pivot_a").get<Point>();
+    const auto pivot_b = req.at("pivot_b").get<Point>();
+    const std::string sid = "sess-r2-01";
+    const std::string wid = "work-" + sid;
+
+    world::History history;
+    build_formal_work(history, part, pivot_o, sim);
+    const auto formal_v = history.current();
+    const auto fb = snapshot_formal_state(history, wid, 1);
+    json out = json::object();
+
+    // 1. Full restart: prior evaluation & run_ids must be revoked BEFORE worker poll
+    {
+        cmp::ComparisonSession s;
+        s.open(formal_v, 1, sid, wid);
+        s.set_candidate(cmp::Slot::A, pivot_a, "numeric");
+        s.set_candidate(cmp::Slot::B, pivot_b, "numeric");
+        s.start_trials(formal_v, 1, wid, false);
+        run_to_completion(s, formal_v, 1, wid);
+        out["restart_first_run_ids"] = s.evaluation().to_json().at("run_ids");
+
+        auto [ok2, msg2] = s.start_trials(formal_v, 1, wid, false);
+        if (!ok2) throw std::runtime_error("restart failed: " + msg2);
+        const auto ev_mid = s.evaluation().to_json();
+        out["restart_before_poll"] = {
+            {"task_request_generation", s.task().request_generation},
+            {"eval_request_generation", ev_mid.at("request_generation")},
+            {"comparison_evidence_complete", ev_mid.at("comparison_evidence_complete")},
+            {"overall_engineering_status", ev_mid.at("overall_engineering_status")},
+            {"conclusion", ev_mid.at("conclusion")},
+            {"run_ids", ev_mid.at("run_ids")}
+        };
+        run_to_completion(s, formal_v, 1, wid);
+        const auto ev_after = s.evaluation().to_json();
+        out["restart_after_poll"] = {
+            {"comparison_evidence_complete", ev_after.at("comparison_evidence_complete")},
+            {"conclusion", ev_after.at("conclusion")},
+            {"run_ids", ev_after.at("run_ids")}
+        };
+    }
+
+    // 2. Partial retry: preserves valid O/A facts, clears B & prior cancelled verdict immediately
+    {
+        std::atomic<bool> cancel_b_once{true};
+        cmp::ComparisonSession* s_ptr = nullptr;
+        cmp::ComparisonSession s([&](const cmp::TrialRequest& tr, std::stop_token st, std::atomic<int>&) {
+            if (tr.slot == cmp::Slot::B && cancel_b_once.exchange(false)) {
+                return cmp::analyze_trial_report(
+                    tr, json{{"records", json::array()}, {"diagnostic", "cancelled before scheduling"}},
+                    cmp::RunStatus::cancelled, "queued", "cancelled before scheduling", 1.0,
+                    "controlled_fault_injection");
+            }
+            auto rep = world::run_experiment(tr.candidate_view, {}, st);
+            return cmp::analyze_trial_report(tr, std::move(rep), cmp::RunStatus::completed, "", "", 10.0,
+                                             "controlled_fault_injection");
+        });
+        s_ptr = &s;
+        (void)s_ptr;
+        s.open(formal_v, 1, sid, wid);
+        s.set_candidate(cmp::Slot::A, pivot_a, "numeric");
+        s.set_candidate(cmp::Slot::B, pivot_b, "numeric");
+        s.start_trials(formal_v, 1, wid, false);
+        run_to_completion(s, formal_v, 1, wid);
+        const std::string b_old_run_id = s.result(cmp::Slot::B)->run_id;
+
+        auto [ok_r, msg_r] = s.start_trials(formal_v, 1, wid, true);
+        if (!ok_r) throw std::runtime_error("partial retry failed: " + msg_r);
+        const auto ev_pm = s.evaluation().to_json();
+        out["partial_retry_before_poll"] = {
+            {"task_request_generation", s.task().request_generation},
+            {"eval_request_generation", ev_pm.at("request_generation")},
+            {"comparison_evidence_complete", ev_pm.at("comparison_evidence_complete")},
+            {"overall_engineering_status", ev_pm.at("overall_engineering_status")},
+            {"conclusion", ev_pm.at("conclusion")},
+            {"o_preserved", s.result(cmp::Slot::O).has_value() && s.result(cmp::Slot::O)->run_status == cmp::RunStatus::completed},
+            {"a_preserved", s.result(cmp::Slot::A).has_value() && s.result(cmp::Slot::A)->run_status == cmp::RunStatus::completed},
+            {"b_cleared", !s.result(cmp::Slot::B).has_value()}
+        };
+        run_to_completion(s, formal_v, 1, wid);
+        const auto ev_pa = s.evaluation().to_json();
+        out["partial_retry_after_poll"] = {
+            {"comparison_evidence_complete", ev_pa.at("comparison_evidence_complete")},
+            {"conclusion", ev_pa.at("conclusion")},
+            {"b_old_run_id", b_old_run_id},
+            {"b_new_run_id", s.result(cmp::Slot::B)->run_id},
+            {"o_reused_from_generation", ev_pa.at("slots").at("O").at("request_generation")},
+            {"a_reused_from_generation", ev_pa.at("slots").at("A").at("request_generation")},
+            {"b_request_generation", ev_pa.at("slots").at("B").at("request_generation")}
+        };
+    }
+
+    // 3. Watchdog late completion: executor computes real Chrono, waits past watchdog stop, returns completed!
+    {
+        bool stop_seen = false;
+        cmp::TrialResult late_completed_copy;
+        cmp::ComparisonBudget tight;
+        tight.single_trial_timeout_ms = 120;
+        tight.task_timeout_ms = 2000;
+        tight.max_runs = 12;
+        cmp::ComparisonSession s([&](const cmp::TrialRequest& tr, std::stop_token st, std::atomic<int>&) {
+            const auto t0 = Clock::now();
+            auto rep = world::run_experiment(tr.candidate_view, {}, st);
+            if (tr.slot == cmp::Slot::A) {
+                while (!st.stop_requested() &&
+                       std::chrono::duration<double, std::milli>(Clock::now() - t0).count() < 2000.0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+                stop_seen = st.stop_requested();
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            }
+            const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+            auto status = rep.at("records").back().at("status") == "completed"
+                              ? cmp::RunStatus::completed
+                              : cmp::RunStatus::failed;
+            auto analyzed = cmp::analyze_trial_report(
+                tr, std::move(rep), status, "", "", ms, "controlled_fault_injection");
+            if (tr.slot == cmp::Slot::A) late_completed_copy = analyzed;
+            return analyzed;
+        });
+        s.open(formal_v, 1, sid, wid, "user_created", tight);
+        s.set_candidate(cmp::Slot::A, pivot_a, "numeric");
+        s.set_candidate(cmp::Slot::B, pivot_b, "numeric");
+        s.start_trials(formal_v, 1, wid, false);
+        run_to_completion(s, formal_v, 1, wid);
+        const auto direct_rec = s.deliver_result(late_completed_copy, formal_v, 1, wid);
+        const auto ev_wd = s.evaluation().to_json();
+        out["watchdog_late_completed"] = {
+            {"watchdog_stop_observed", stop_seen},
+            {"a_status", s.result(cmp::Slot::A) ? cmp::to_string(s.result(cmp::Slot::A)->run_status) : "none"},
+            {"a_evidence_complete", s.result(cmp::Slot::A) ? s.result(cmp::Slot::A)->evidence_complete : false},
+            {"a_has_observed_alpha", s.result(cmp::Slot::A) ? s.result(cmp::Slot::A)->has_observed_alpha : false},
+            {"conclusion", ev_wd.at("conclusion")},
+            {"overall_engineering_status", ev_wd.at("overall_engineering_status")},
+            {"comparison_evidence_complete", ev_wd.at("comparison_evidence_complete")},
+            {"direct_late_completed_rejected", !direct_rec.applied},
+            {"direct_late_completed_reason", direct_rec.reason}
+        };
+    }
+
+    out["formal_unchanged"] = (fb == snapshot_formal_state(history, wid, 1));
+    return out;
+}
+
+json op_export_r4_scenarios(const json& req) {
+    const auto sim = build_sim_wrapper(req);
+    const auto& part = req.at("part");
+    const auto pivot_o = req.at("pivot_o").get<Point>();
+    const auto pivot_a = req.at("pivot_a").get<Point>();
+    const auto pivot_a_edit = req.at("pivot_a_edit").get<Point>();
+    const auto pivot_b = req.at("pivot_b").get<Point>();
+    const std::string sid6 = "sess-r4-6runs";
+    const std::string wid6 = "work-" + sid6;
+    const std::string sid7 = "sess-r4-7runs";
+    const std::string wid7 = "work-" + sid7;
+
+    world::History history;
+    build_formal_work(history, part, pivot_o, sim);
+    const auto formal_v = history.current();
+
+    // Scenario 1: 6-run multi-round session (round 1 O/A/B, edit A, round 2 O/A/B, close)
+    int runs6 = 0;
+    {
+        const auto fb = snapshot_formal_state(history, wid6, 1);
+        cmp::ComparisonSession s;
+        s.open(formal_v, 1, sid6, wid6);
+        s.set_candidate(cmp::Slot::A, pivot_a, "numeric");
+        s.set_candidate(cmp::Slot::B, pivot_b, "numeric");
+        s.start_trials(formal_v, 1, wid6, false);
+        run_to_completion(s, formal_v, 1, wid6);
+        // Simulate viewer exporting after round 1 AND again after round 2 & close!
+        const std::filesystem::path dir6(req.at("export_6_dir").get<std::string>());
+        s.export_evidence(dir6, fb, snapshot_formal_state(history, wid6, 1));
+        s.set_candidate(cmp::Slot::A, pivot_a_edit, "numeric");
+        s.start_trials(formal_v, 1, wid6, false);
+        run_to_completion(s, formal_v, 1, wid6);
+        runs6 = s.task().budget.runs_used;
+        s.close("escape");
+        s.export_evidence(dir6, fb, snapshot_formal_state(history, wid6, 1));
+    }
+
+    // Scenario 2: 7-run session (gen1 O/A complete + B queued cancel; gen2 partial retry B complete;
+    // gen3 O cancelled in primary with real Chrono prefix + A/B cancelled in queued; close)
+    int runs7 = 0;
+    {
+        const auto fb = snapshot_formal_state(history, wid7, 1);
+        cmp::ComparisonSession* s_ptr = nullptr;
+        cmp::ComparisonSession s([&](const cmp::TrialRequest& tr, std::stop_token st, std::atomic<int>& phase) {
+            const auto t0 = Clock::now();
+            phase.store(1, std::memory_order_release);
+            if (tr.request_generation == 1 && tr.slot == cmp::Slot::B) {
+                return cmp::analyze_trial_report(
+                    tr, json{{"records", json::array()}, {"diagnostic", "cancelled before scheduling"}},
+                    cmp::RunStatus::cancelled, "queued", "cancelled before scheduling", 0.0, "real_production");
+            }
+            std::size_t frames = 0;
+            auto rep = world::run_experiment(
+                tr.candidate_view,
+                [&](const world::Frame&) -> bool {
+                    ++frames;
+                    if (tr.request_generation == 3 && tr.slot == cmp::Slot::O && frames == 120) {
+                        if (s_ptr) s_ptr->cancel_all("escape");
+                        return false;
+                    }
+                    return !st.stop_requested();
+                },
+                st);
+            const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+            const std::string rec_st = rep.contains("records") && !rep.at("records").empty()
+                                           ? rep.at("records").back().value("status", std::string{})
+                                           : std::string{};
+            const auto rs = (rec_st == "completed") ? cmp::RunStatus::completed
+                          : (rec_st == "cancelled") ? cmp::RunStatus::cancelled
+                                                    : cmp::RunStatus::failed;
+            const std::string cstage = (rs == cmp::RunStatus::cancelled) ? "primary" : "";
+            const std::string diag = rep.value("diagnostic", std::string{});
+            return cmp::analyze_trial_report(tr, std::move(rep), rs, cstage, diag, ms, "real_production");
+        });
+        s_ptr = &s;
+        s.open(formal_v, 1, sid7, wid7);
+        s.set_candidate(cmp::Slot::A, pivot_a, "numeric");
+        s.set_candidate(cmp::Slot::B, pivot_b, "numeric");
+        // Gen 1
+        s.start_trials(formal_v, 1, wid7, false);
+        run_to_completion(s, formal_v, 1, wid7);
+        // Gen 2: partial retry B only (reuses O and A from gen 1)
+        s.start_trials(formal_v, 1, wid7, true);
+        run_to_completion(s, formal_v, 1, wid7);
+        // Gen 3: full rerun cancelled during O primary -> O prefix cancelled, A/B queued cancelled
+        s.start_trials(formal_v, 1, wid7, false);
+        run_to_completion(s, formal_v, 1, wid7);
+        runs7 = s.task().budget.runs_used;
+        s.close("escape");
+        const std::filesystem::path dir7(req.at("export_7_dir").get<std::string>());
+        s.export_evidence(dir7, fb, snapshot_formal_state(history, wid7, 1));
+    }
+
+    return {{"bundle6_runs", runs6}, {"bundle7_runs", runs7}};
+}
+
 }  // namespace
 
 int main() try {
@@ -1053,6 +1296,8 @@ int main() try {
     else if (op == "run_comparison") result = op_run_comparison(req);
     else if (op == "near_zero_unit") result = op_near_zero_unit();
     else if (op == "lifecycle_suite") result = op_lifecycle_suite(req);
+    else if (op == "r2_generation_and_watchdog") result = op_r2_generation_and_watchdog(req);
+    else if (op == "export_r4_scenarios") result = op_export_r4_scenarios(req);
     else throw std::invalid_argument("unknown op: " + op);
     std::cout << result.dump();
     return 0;

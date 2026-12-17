@@ -132,3 +132,59 @@ def test_exit4_l01_to_l20_async_cancel_failure_and_staleness():
     assert res["L20"]["cycles"] >= 10
     assert res["L20"]["active_workers_after"] == 0
     assert res["L20"]["formal_unchanged"] is True
+
+
+def test_r2_generation_revocation_and_watchdog_late_completion():
+    """R2: Unified generation invalidation on restart/partial-retry and watchdog revocation of late completed."""
+    res = run_comparison_contract(
+        {
+            "op": "r2_generation_and_watchdog",
+            "part": rect_part(),
+            "pivot_o": [30, 30, 0],
+            "pivot_a": [90, 30, 0],
+            "pivot_b": [45, 30, 0],
+            "simulation": default_sim(step_us=250, steps=400),
+            "trajectory_limits": TRAJECTORY_LIMITS,
+        }
+    )
+
+    # 1. Full restart: immediately before poll, prior gen evaluation & run_ids MUST be revoked
+    mid = res["restart_before_poll"]
+    assert mid["task_request_generation"] == 2
+    assert mid["eval_request_generation"] == 2
+    assert mid["comparison_evidence_complete"] is False
+    assert mid["overall_engineering_status"] == "incomplete"
+    assert mid["conclusion"] == "incomplete"
+    assert mid["run_ids"] == {"O": "", "A": "", "B": ""}
+    assert res["restart_after_poll"]["comparison_evidence_complete"] is True
+    assert res["restart_after_poll"]["conclusion"] == "only_a_reverses"
+    assert len(set(res["restart_first_run_ids"].values()) & set(res["restart_after_poll"]["run_ids"].values())) == 0
+
+    # 2. Partial retry: keeps valid prior O/A facts, revokes prior cancelled verdict & B run_id before poll
+    pm = res["partial_retry_before_poll"]
+    assert pm["task_request_generation"] == 2
+    assert pm["eval_request_generation"] == 2
+    assert pm["comparison_evidence_complete"] is False
+    assert pm["overall_engineering_status"] == "incomplete"
+    assert pm["conclusion"] == "incomplete"
+    assert pm["o_preserved"] is True and pm["a_preserved"] is True and pm["b_cleared"] is True
+    pa = res["partial_retry_after_poll"]
+    assert pa["comparison_evidence_complete"] is True
+    assert pa["conclusion"] == "only_a_reverses"
+    assert pa["b_new_run_id"] != pa["b_old_run_id"]
+    assert pa["o_reused_from_generation"] == 1
+    assert pa["a_reused_from_generation"] == 1
+    assert pa["b_request_generation"] == 2
+
+    # 3. Watchdog fires before executor returns late completed -> MUST become timeout, NEVER pass!
+    wd = res["watchdog_late_completed"]
+    assert wd["watchdog_stop_observed"] is True
+    assert wd["a_status"] == "timeout"
+    assert wd["a_evidence_complete"] is False
+    assert wd["a_has_observed_alpha"] is False
+    assert wd["conclusion"] == "timeout"
+    assert wd["overall_engineering_status"] == "incomplete"
+    assert wd["comparison_evidence_complete"] is False
+    assert wd["direct_late_completed_rejected"] is True
+    assert wd["direct_late_completed_reason"] in ("slot_timeout", "run_id_mismatch", "duplicate_delivery")
+    assert res["formal_unchanged"] is True

@@ -191,6 +191,8 @@ std::string build_slot_explanation(const PivotCandidate& cand, const std::option
     if (cand.outside_part) text += " [外置轴 · 试验假设]";
     if (se.trajectory_status == EvalStatus::failed)
         text += " [警告：整段轨迹校核超差，不得视为完整比较通过]";
+    else if (se.trajectory_status == EvalStatus::not_checked)
+        text += " [说明：整段轨迹未检查，不得判定工程通过]";
     else if (se.trajectory_status == EvalStatus::incomplete)
         text += " [说明：整段轨迹校核未完成（如能量尺度不可用）]";
     (void)base;
@@ -426,6 +428,8 @@ json SlotEvaluation::to_json() const {
         {"slot", to_string(slot)},
         {"candidate_id", candidate_id},
         {"run_id", run_id},
+        {"request_generation", request_generation},
+        {"reused_from_prior_generation", reused_from_prior_generation},
         {"run_status", to_string(run_status)},
         {"trial_completed", trial_completed},
         {"startup_matches_reference", startup_matches_reference},
@@ -520,6 +524,7 @@ TrialResult analyze_trial_report(
     if (req.candidate_view) {
         const auto& vdata = world::view_data(req.candidate_view);
         const auto& vinput = world::view_input(req.candidate_view);
+        res.input_snapshot = vinput;
         const auto& geo = vdata.at("geometry");
         const auto& hinge = vinput.at("design").at("hinge");
         const auto& sim = vinput.at("simulation");
@@ -609,17 +614,15 @@ TrialResult analyze_trial_report(
         res.direction = StartupDirection::indeterminate;
     }
 
-    const bool traj_requested = req.candidate_view &&
-        world::view_input(req.candidate_view).contains("trajectory_limits");
-    const bool traj_ok = traj_requested
-        ? (res.trajectory_check_status == EvalStatus::passed)
-        : (res.trajectory_check_status == EvalStatus::passed ||
-           res.trajectory_check_status == EvalStatus::not_checked);
-
+    // Unified engineering completeness invariant (AGENTS.md Hard Invariant #1, R1):
+    // Target evaluation (evaluation=not_checked) and whole-trajectory checking
+    // (trajectory=not_checked/incomplete/failed/passed) are distinct fields.
+    // An unchecked trajectory MUST NEVER satisfy engineering pass or evidence_complete.
+    const bool traj_passed = (res.trajectory_check_status == EvalStatus::passed);
     res.evidence_complete = (res.run_status == RunStatus::completed) &&
                             res.has_observed_alpha && res.has_reference_alpha &&
                             (res.startup_check_status == EvalStatus::passed) &&
-                            traj_ok;
+                            traj_passed;
     return res;
 }
 
@@ -644,6 +647,10 @@ ComparisonEvaluation evaluate_comparison(
             const auto& r = *results[i];
             ev.run_ids[i] = r.run_id;
             se.run_id = r.run_id;
+            se.request_generation = r.request_generation;
+            se.reused_from_prior_generation =
+                (task.request_generation > 0 && r.request_generation > 0 &&
+                 r.request_generation < task.request_generation);
             se.run_status = r.run_status;
             se.trial_completed = (r.run_status == RunStatus::completed);
             se.startup_matches_reference = (r.startup_check_status == EvalStatus::passed);
@@ -721,10 +728,12 @@ ComparisonEvaluation evaluate_comparison(
 
     ev.startup_comparison_conclusion = derive_startup_conclusion();
 
-    // Overall conclusion strictly respects task validity, run status, startup & trajectory checks
+    // Overall conclusion strictly respects task validity, run status, startup & trajectory checks.
+    // Unified engineering evaluation: unchecked trajectory NEVER yields passed or evidence_complete.
     bool any_timeout = false, any_cancelled = false, any_failed = false;
-    bool any_missing_or_active = false, any_startup_fail = false, any_traj_fail = false;
-    bool any_traj_incomplete = false, all_complete = true;
+    bool any_missing_or_active = false, any_startup_fail = false, any_startup_incomplete = false;
+    bool any_traj_fail = false, any_traj_incomplete = false, any_traj_not_checked = false;
+    bool all_complete = true;
     for (int i = 0; i < 3; ++i) {
         if (!results[i]) {
             any_missing_or_active = true;
@@ -737,8 +746,10 @@ ComparisonEvaluation evaluate_comparison(
         else if (r.run_status == RunStatus::failed) any_failed = true;
         else if (r.run_status != RunStatus::completed) any_missing_or_active = true;
         if (r.startup_check_status == EvalStatus::failed) any_startup_fail = true;
+        else if (r.startup_check_status != EvalStatus::passed) any_startup_incomplete = true;
         if (r.trajectory_check_status == EvalStatus::failed) any_traj_fail = true;
-        if (r.trajectory_check_status == EvalStatus::incomplete) any_traj_incomplete = true;
+        else if (r.trajectory_check_status == EvalStatus::incomplete) any_traj_incomplete = true;
+        else if (r.trajectory_check_status == EvalStatus::not_checked) any_traj_not_checked = true;
         all_complete = all_complete && r.evidence_complete;
     }
 
@@ -750,8 +761,11 @@ ComparisonEvaluation evaluate_comparison(
                                              task.invalidation_reason);
     } else if (task.goal == "none" || task.goal.empty()) {
         ev.conclusion = "not_checked";
-        ev.overall_engineering_status = any_startup_fail || any_traj_fail ? EvalStatus::failed
-                                        : (all_complete ? EvalStatus::not_checked : EvalStatus::incomplete);
+        ev.overall_engineering_status =
+            (any_failed || any_startup_fail || any_traj_fail) ? EvalStatus::failed
+            : (any_timeout || any_cancelled || any_missing_or_active ||
+               any_startup_incomplete || any_traj_incomplete) ? EvalStatus::incomplete
+            : EvalStatus::not_checked;
         ev.comparison_evidence_complete = all_complete;
         ev.summary_explanation = "未请求比较目标（not_checked），已保留三组独立原始物理试算结果。";
     } else if (any_timeout) {
@@ -785,14 +799,20 @@ ComparisonEvaluation evaluate_comparison(
         } else {
             ev.summary_explanation = "起步角加速度校核超差，整体比较未通过。";
         }
+    } else if (any_startup_incomplete) {
+        ev.conclusion = "incomplete";
+        ev.overall_engineering_status = EvalStatus::incomplete;
+        ev.comparison_evidence_complete = false;
+        ev.summary_explanation = "起步角加速度校核未完成，比较证据不完整。";
     } else if (zero_gravity) {
         ev.conclusion = "zero_gravity";
-        ev.overall_engineering_status = EvalStatus::incomplete;
+        ev.overall_engineering_status = any_traj_not_checked ? EvalStatus::not_checked : EvalStatus::incomplete;
         ev.comparison_evidence_complete = false;
         ev.summary_explanation = "重力为零，无重力矩驱动，三组均保持静止，不存在反向起转比较基准。";
     } else if (ev.slots[0].startup_direction == StartupDirection::near_zero) {
         ev.conclusion = "base_near_zero";
-        ev.overall_engineering_status = any_traj_incomplete ? EvalStatus::incomplete : EvalStatus::passed;
+        ev.overall_engineering_status = any_traj_incomplete ? EvalStatus::incomplete
+                                      : (any_traj_not_checked ? EvalStatus::not_checked : EvalStatus::passed);
         ev.comparison_evidence_complete = all_complete;
         ev.summary_explanation = std::format(
             "原始支点 O 起步角加速度落入近零区间（|α| <= {:.2f} rad/s²），缺乏可靠方向比较基准。",
@@ -800,7 +820,8 @@ ComparisonEvaluation evaluate_comparison(
     } else if (ev.slots[1].startup_direction == StartupDirection::near_zero ||
                ev.slots[2].startup_direction == StartupDirection::near_zero) {
         ev.conclusion = "candidate_near_zero";
-        ev.overall_engineering_status = any_traj_incomplete ? EvalStatus::incomplete : EvalStatus::passed;
+        ev.overall_engineering_status = any_traj_incomplete ? EvalStatus::incomplete
+                                      : (any_traj_not_checked ? EvalStatus::not_checked : EvalStatus::passed);
         ev.comparison_evidence_complete = all_complete;
         ev.summary_explanation = std::format(
             "至少一个候选支点起步角加速度落入近零区间（|α| <= {:.2f} rad/s²），该候选方向不可可靠判定；另一候选的单项判断已单独列出。",
@@ -809,10 +830,19 @@ ComparisonEvaluation evaluate_comparison(
         ev.conclusion = "incomplete";
         ev.overall_engineering_status = EvalStatus::incomplete;
         ev.comparison_evidence_complete = false;
-        ev.summary_explanation = "整段轨迹校核未完成，比较证据不完整。";
+        ev.summary_explanation = std::format(
+            "整段轨迹校核未完成，比较证据不完整（单列起步事实：{}）。",
+            ev.startup_comparison_conclusion);
+    } else if (any_traj_not_checked) {
+        ev.conclusion = "not_checked";
+        ev.overall_engineering_status = EvalStatus::not_checked;
+        ev.comparison_evidence_complete = false;
+        ev.summary_explanation = std::format(
+            "整段轨迹未检查（缺少 trajectory_limits），不得判定工程通过（单列起步事实：{}）。",
+            ev.startup_comparison_conclusion);
     } else {
         ev.conclusion = ev.startup_comparison_conclusion;
-        ev.overall_engineering_status = EvalStatus::passed;
+        ev.overall_engineering_status = all_complete ? EvalStatus::passed : EvalStatus::incomplete;
         ev.comparison_evidence_complete = all_complete;
         if (ev.conclusion == "only_a_reverses")
             ev.summary_explanation = "仅候选 A 相对于原支点 O 反向起转，候选 B 与原版 O 同向。";
@@ -848,6 +878,8 @@ struct ComparisonSession::Impl {
     mutable std::mutex mu;
     std::array<RunStatus, 3> statuses{RunStatus::queued, RunStatus::queued, RunStatus::queued};
     std::array<bool, 3> slot_cancelled{false, false, false};
+    std::array<bool, 3> slot_timed_out{false, false, false};
+    std::array<std::string, 3> timed_out_run_id;
     std::array<std::shared_ptr<std::stop_source>, 3> active_slot_stop;
     std::array<std::atomic<int>, 3> slot_phase{0, 0, 0};
     std::shared_ptr<std::stop_source> task_stop;
@@ -883,6 +915,18 @@ struct ComparisonSession::Impl {
         if (worker.joinable()) worker.join();
         std::lock_guard<std::mutex> lock(mu);
         worker_running = false;
+    }
+
+    void archive_slot_result(int si) {
+        if (!results[si]) return;
+        const auto& rid = results[si]->run_id;
+        const bool already_archived = !rid.empty() && std::any_of(
+            archived_results.begin(), archived_results.end(),
+            [&](const TrialResult& ar) { return ar.run_id == rid; });
+        if (!already_archived) {
+            archived_results.push_back(std::move(*results[si]));
+        }
+        results[si].reset();
     }
 
     void recompute_eval() {
@@ -981,6 +1025,8 @@ world::ComparisonEligibility ComparisonSession::open(
         std::lock_guard<std::mutex> lock(impl->mu);
         impl->statuses = {RunStatus::queued, RunStatus::queued, RunStatus::queued};
         impl->slot_cancelled = {false, false, false};
+        impl->slot_timed_out = {false, false, false};
+        impl->timed_out_run_id = {};
         impl->active_slot_stop = {};
         impl->inbox.clear();
         impl->worker_running = false;
@@ -1103,14 +1149,16 @@ std::pair<bool, std::string> ComparisonSession::set_candidate(
     cand.view = std::move(cand_view);
     cand.experiment_fingerprint = world::view_data(cand.view).at("experiment_fingerprint").get<std::string>();
 
-    // Invalidate ONLY this slot's prior expected run & result; sibling remains untouched!
+    // Invalidate ONLY this slot's prior expected run & result; archive displaced result for ledger completeness.
     impl->expected_run_id[si].clear();
     impl->expected_req_gen[si] = 0;
-    impl->results[si].reset();
+    impl->archive_slot_result(si);
     {
         std::lock_guard<std::mutex> lock(impl->mu);
         impl->statuses[si] = RunStatus::queued;
         impl->slot_cancelled[si] = false;
+        impl->slot_timed_out[si] = false;
+        impl->timed_out_run_id[si].clear();
     }
 
     impl->recompute_eval();
@@ -1158,12 +1206,15 @@ std::optional<TrialRequest> ComparisonSession::issue_slot_request_for_test(
 
     impl->expected_run_id[si] = req.run_id;
     impl->expected_req_gen[si] = req.request_generation;
-    impl->results[si].reset();
+    impl->archive_slot_result(si);
     {
         std::lock_guard<std::mutex> lock(impl->mu);
         impl->statuses[si] = RunStatus::running;
         impl->slot_cancelled[si] = false;
+        impl->slot_timed_out[si] = false;
+        impl->timed_out_run_id[si].clear();
     }
+    impl->recompute_eval();
     impl->record_event("comparison_run_issued", {
         {"slot", to_string(slot)}, {"run_id", req.run_id},
         {"candidate_id", req.candidate_id}, {"request_generation", req.request_generation}
@@ -1192,11 +1243,20 @@ std::pair<bool, std::string> ComparisonSession::start_trials(
         return {false, "候选 A 与候选 B 共轴重合"};
 
     std::vector<Slot> schedule;
+    json reused_slots = json::object();
     for (int i = 0; i < 3; ++i) {
         const Slot s = static_cast<Slot>(i);
         if (retry_only_incomplete && impl->results[i] &&
+            impl->results[i]->applied &&
             impl->results[i]->run_status == RunStatus::completed &&
-            impl->results[i]->candidate_id == impl->candidates[i].candidate_id) {
+            impl->results[i]->candidate_id == impl->candidates[i].candidate_id &&
+            impl->results[i]->candidate_generation == impl->candidates[i].candidate_generation &&
+            impl->results[i]->candidate_experiment_fingerprint == impl->candidates[i].experiment_fingerprint) {
+            reused_slots[to_string(s)] = {
+                {"run_id", impl->results[i]->run_id},
+                {"candidate_id", impl->results[i]->candidate_id},
+                {"request_generation", impl->results[i]->request_generation}
+            };
             continue;
         }
         schedule.push_back(s);
@@ -1244,13 +1304,20 @@ std::pair<bool, std::string> ComparisonSession::start_trials(
 
             impl->expected_run_id[si] = req.run_id;
             impl->expected_req_gen[si] = req_gen;
-            impl->results[si].reset();
+            impl->archive_slot_result(si);
             impl->statuses[si] = RunStatus::queued;
             impl->slot_cancelled[si] = false;
+            impl->slot_timed_out[si] = false;
+            impl->timed_out_run_id[si].clear();
             impl->slot_phase[si].store(0, std::memory_order_release);
             requests.push_back(std::move(req));
         }
     }
+
+    // Unified generation transition (R2): immediately revoke prior round's comparison verdict
+    // and cleared slot references BEFORE launching the worker, while keeping valid reused
+    // single-slot facts on partial retry (without inheriting the prior round's conclusion).
+    impl->recompute_eval();
 
     json run_ids = json::object();
     for (const auto& r : requests) run_ids[to_string(r.slot)] = r.run_id;
@@ -1258,6 +1325,7 @@ std::pair<bool, std::string> ComparisonSession::start_trials(
         {"request_generation", req_gen},
         {"retry_only_incomplete", retry_only_incomplete},
         {"scheduled_runs", run_ids},
+        {"reused_slots", reused_slots},
         {"runs_used", impl->task_info.budget.runs_used}
     });
 
@@ -1330,6 +1398,11 @@ std::pair<bool, std::string> ComparisonSession::start_trials(
                     if (!wd_cv.wait_for(lk, std::chrono::milliseconds(eff_timeout_ms),
                                         [&]() { return wd_done || slot_stop->stop_requested(); })) {
                         timed_out.store(true, std::memory_order_release);
+                        {
+                            std::lock_guard<std::mutex> slock(impl->mu);
+                            impl->slot_timed_out[si] = true;
+                            impl->timed_out_run_id[si] = req.run_id;
+                        }
                         slot_stop->request_stop();
                     }
                 });
@@ -1344,11 +1417,16 @@ std::pair<bool, std::string> ComparisonSession::start_trials(
             wd_cv.notify_all();
             if (watchdog.joinable()) watchdog.join();
 
-            if (timed_out.load(std::memory_order_acquire) && res.run_status != RunStatus::completed) {
-                res.run_status = RunStatus::timeout;
-                res.cancel_stage = "timeout";
-                res.diagnostic = std::format("single trial exceeded {} ms budget", eff_timeout_ms);
-                res.evidence_complete = false;
+            // Unified watchdog revocation (R2): once the watchdog fires, even a late
+            // RunStatus::completed return MUST be downgraded to timeout and never pass.
+            if (timed_out.load(std::memory_order_acquire)) {
+                const bool late_completed = (res.run_status == RunStatus::completed);
+                const std::string diag = late_completed
+                    ? std::format("single trial exceeded {} ms budget (late completion revoked by watchdog)", eff_timeout_ms)
+                    : std::format("single trial exceeded {} ms budget", eff_timeout_ms);
+                res = analyze_trial_report(
+                    req, std::move(res.report), RunStatus::timeout, "timeout", diag,
+                    res.wall_ms, res.evidence_kind);
             }
 
             {
@@ -1500,17 +1578,24 @@ DeliveryReceipt ComparisonSession::deliver_result(
         res.base_geometry_key != impl->base_info.base_geometry_key) {
         return reject("generation_mismatch");
     }
-    // 9. Slot cancellation gate: if slot was explicitly cancelled, do not accept a late "completed" result
+    // 9. Slot cancellation & watchdog timeout revocation gate:
+    // Never accept a late "completed" result once the slot was explicitly cancelled or timed out.
     bool was_slot_cancelled = false;
+    bool was_slot_timed_out = false;
     {
         std::lock_guard<std::mutex> lock(impl->mu);
         was_slot_cancelled = impl->slot_cancelled[si];
+        was_slot_timed_out = impl->slot_timed_out[si] &&
+                             (impl->timed_out_run_id[si].empty() || impl->timed_out_run_id[si] == res.run_id);
     }
     if (was_slot_cancelled && res.run_status == RunStatus::completed) {
         return reject("slot_cancelled");
     }
+    if (was_slot_timed_out && res.run_status == RunStatus::completed) {
+        return reject("slot_timeout");
+    }
 
-    // Accepted! Record consumption and update ONLY this slot.
+    // Accepted! Record consumption, archive any displaced prior result, and update ONLY this slot.
     impl->delivered_run_ids.insert(res.run_id);
     res.applied = true;
     res.reject_reason.clear();
@@ -1518,6 +1603,7 @@ DeliveryReceipt ComparisonSession::deliver_result(
         std::lock_guard<std::mutex> lock(impl->mu);
         impl->statuses[si] = res.run_status;
     }
+    impl->archive_slot_result(si);
     impl->results[si] = res;
     impl->recompute_eval();
     impl->record_event("comparison_result_delivered", {
@@ -1611,17 +1697,24 @@ void ComparisonSession::export_evidence(
         written.push_back(ev_path);
     }
 
-    auto export_run = [&](const TrialResult& r, const world::View& view) {
+    std::set<std::string> exported_run_ids;
+    auto export_run = [&](const TrialResult& r, const world::View& fallback_view) {
         if (r.run_id.empty()) return;
+        if (!exported_run_ids.insert(r.run_id).second) return;
         const fs::path rdir = root_dir / "runs" / r.run_id;
         fs::create_directories(rdir);
-        if (view) save_j(rdir / "input.json", world::view_input(view));
+        if (!r.input_snapshot.is_null() && r.input_snapshot.is_object()) {
+            save_j(rdir / "input.json", r.input_snapshot);
+        } else if (fallback_view) {
+            save_j(rdir / "input.json", world::view_input(fallback_view));
+        }
         save_j(rdir / "identity.json", r.identity_json());
         save_j(rdir / "report.json", r.report);
         save_j(rdir / "evaluation.json", r.evaluation_json());
         save_j(rdir / "diagnostics.json", r.diagnostics_json());
     };
 
+    // Export current active slot runs first, then EVERY archived/superseded/cancelled/rejected run.
     for (int i = 0; i < 3; ++i) {
         if (impl->results[i]) {
             export_run(*impl->results[i], impl->candidates[i].view);
@@ -1632,7 +1725,16 @@ void ComparisonSession::export_evidence(
         export_run(ar, (c.candidate_id == ar.candidate_id) ? c.view : world::View{});
     }
 
-    // Write SHA256SUMS.txt covering all exported files in deterministic sorted relative path order
+    // Write SHA256SUMS.txt covering ALL session & run artifacts under root_dir in deterministic sorted order
+    // (never silently omitting historical/superseded runs on re-export).
+    for (const char* sub : {"sessions", "runs"}) {
+        const fs::path sub_dir = root_dir / sub;
+        if (fs::exists(sub_dir)) {
+            for (const auto& entry : fs::recursive_directory_iterator(sub_dir)) {
+                if (entry.is_regular_file()) written.push_back(entry.path());
+            }
+        }
+    }
     std::sort(written.begin(), written.end());
     written.erase(std::unique(written.begin(), written.end()), written.end());
     std::string sums;

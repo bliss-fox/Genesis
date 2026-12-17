@@ -155,6 +155,7 @@ struct TrialResult {
     std::string diagnostic;
     double wall_ms = 0.0;
     std::string evidence_kind = "real_production";
+    nlohmann::json input_snapshot;
     nlohmann::json report;
 
     // Physical quantities (SI)
@@ -193,6 +194,8 @@ struct SlotEvaluation {
     Slot slot = Slot::O;
     std::string candidate_id;
     std::string run_id;
+    int request_generation = 0;
+    bool reused_from_prior_generation = false;
     RunStatus run_status = RunStatus::queued;
     bool trial_completed = false;
     bool startup_matches_reference = false;
