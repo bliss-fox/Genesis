@@ -3,7 +3,9 @@
 2026-12-17 · [统一审核契约](M2_2_AUDIT_CONTRACT.md) · [收口工单](M2_2_CLOSEOUT.md) · [阶段放行表](ARCHITECTURE.md#genesis-release) · [开发规划](GENESIS_ROADMAP.md) · [工程契约](../AGENTS.md)
 
 > [!IMPORTANT]
-> **当前阶段状态：A 批次已通过第十轮独立复验（`f38d0bb`，`build/verification/f38d0bb/independent-10c2f2aa/REPORT.md` SHA-256 `abd20f60d029f8415d286226e327bb7e85ae021c16551953d82cf0f9a8e06edd`，五个约定出口全部满足，第九轮退回项全部关闭），现正式进入 B 批次；但 M2.2 整体独立状态仍为 `退回`（尚未通过），D12 真人陌生题未验，D14 尚未完成正式同版独立复现，C 批次、M2.2-AI 与 M2.3 均未启动。**
+> **历史清单**　以下状态和任务停留在 A 交接 B 时。B、C 已按[限定放行记录](M2_2_RELEASE.md)留存结果，不再据此取证。开工以[阶段放行表](ARCHITECTURE.md#genesis-release)为准。
+>
+> **交接时状态**　A 批次已通过第十轮独立复验（`f38d0bb`，`build/verification/f38d0bb/independent-10c2f2aa/REPORT.md` SHA-256 `abd20f60d029f8415d286226e327bb7e85ae021c16551953d82cf0f9a8e06edd`，五个约定出口全部满足，第九轮退回项全部关闭），随后进入 B 批次。当时 M2.2 整体独立状态仍为 `退回`（尚未通过），D12 真人陌生题未验，D14 尚未完成正式同版独立复现，C 批次、M2.2-AI 与 M2.3 均未启动。
 > 本文保留 A 批次开发自验、引用旧证边界与历史退回记录，以及 B 阶段正式取证与去重准备清单。全部开发自验**不替代独立复验、不签署 D01–D14 任一项**；不得将 A 批次通过写成 M2.2 整体通过。
 
 ---

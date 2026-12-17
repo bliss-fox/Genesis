@@ -82,12 +82,27 @@ def _check_genesis_stages(rows: list[list[str]], docs: Path) -> None:
     assert [row[:2] for row in rows] == [
         [stage, previous] for previous, stage in zip(stages, stages[1:])
     ], "Genesis 阶段缺失、重复或前置关系错误"
-    previous_passed = True  # M2.1 frozen at 1560d69.
-    for stage, previous, status, record in rows:
-        assert status in {"未启动", "开发中", "待独立验收", "退回", "通过"}, stage
-        assert previous_passed or status == "未启动", f"{previous} 未通过，不能进入 {stage}"
-        previous_passed = status == "通过"
-        if previous_passed:
+    limited = rows[0][2] == "限定放行"
+    if limited:
+        ledger = docs / "M2_2_RELEASE.md"
+        assert ledger.is_file(), "缺少 ADR-015 限定放行记录"
+        decision = _genesis_table(
+            ledger.read_text(encoding="utf-8"), "| 决策 | 冻结源码 | 唯一授权阶段 | D12 | D14 |"
+        )
+        assert decision == [
+            ["ADR-015", "3a49f6a0f542573814bf5197d9e0126c1017e643", "M2.2-AI", "未验", "未验"]
+        ], "ADR-015 冻结版本、范围或原始结论不符"
+
+    all_passed = True  # M2.1 frozen at 1560d69.
+    for stage, _, status, record in rows:
+        if status == "限定放行":
+            assert stage == "M2.2", "ADR-015 仅适用 M2.2"
+        else:
+            assert status in {"未启动", "开发中", "待独立验收", "退回", "通过"}, stage
+        eligible = all_passed or (limited and stage == "M2.2-AI")
+        assert eligible or status == "未启动", f"前置阶段未全部通过，不能进入 {stage}"
+        all_passed = all_passed and status == "通过"
+        if status == "通过":
             _check_genesis_review(docs, stage, record)
         else:
             assert record == "—", f"{stage} 尚未通过，不能挂放行记录"
@@ -148,6 +163,44 @@ def test_gate_genesis_rejects_skips_and_unsubstantiated_passes(tmp_path: Path) -
         _check_genesis_stages(rows, tmp_path)
     ai_report.write_text(ai_summary, encoding="utf-8")
     _check_genesis_stages(rows, tmp_path)
+
+    # Even a signed AI review cannot carry ADR-015 forward to M2.3.
+    rows[0][2:] = ["限定放行", "—"]
+    ledger = "M2_2_RELEASE.md"
+    (tmp_path / ledger).write_bytes((REPO_ROOT / "docs" / ledger).read_bytes())
+    rows[2][2] = "未启动"
+    _check_genesis_stages(rows, tmp_path)
+    rows[2][2] = "开发中"
+    with pytest.raises(AssertionError, match="不能进入 M2.3"):
+        _check_genesis_stages(rows, tmp_path)
+
+
+def test_gate_genesis_limited_release_is_bound_to_one_decision(tmp_path: Path) -> None:
+    rows = [
+        ["M2.2", "M2.1", "限定放行", "—"],
+        ["M2.2-AI", "M2.2", "开发中", "—"],
+        ["M2.3", "M2.2-AI", "未启动", "—"],
+    ]
+    ledger = tmp_path / "M2_2_RELEASE.md"
+    original = (REPO_ROOT / "docs" / ledger.name).read_text(encoding="utf-8")
+    for invalid in (
+        original.replace("3a49f6a0f542", "0" * 12),
+        original.replace("M2.2-AI", "M2.3"),
+        original.replace("| 未验 | 未验 |", "| 通过 | 未验 |"),
+        original.replace("| 未验 | 未验 |", "| 未验 | 通过 |"),
+    ):
+        ledger.write_text(invalid, encoding="utf-8")
+        with pytest.raises(AssertionError, match="ADR-015"):
+            _check_genesis_stages(rows, tmp_path)
+    ledger.write_text(original, encoding="utf-8")
+    _check_genesis_stages(rows, tmp_path)
+    rows[1][2] = "限定放行"
+    with pytest.raises(AssertionError, match="仅适用 M2.2"):
+        _check_genesis_stages(rows, tmp_path)
+    rows[1][2] = "开发中"
+    rows[0][3] = "[ADR-015](M2_2_RELEASE.md)"
+    with pytest.raises(AssertionError, match="不能挂放行记录"):
+        _check_genesis_stages(rows, tmp_path)
 
 
 def test_gate_zero_gplv3_dependencies_in_manifests() -> None:

@@ -7,7 +7,7 @@
 ## 1. 单一真值源（Single Source of Truth）
 
 - **架构基线与真实达成状态**：`docs/ARCHITECTURE.md`
-- **Genesis 开工顺序**见[总体蓝图](docs/WORLD_ENGINE.md)和[开发规划](docs/GENESIS_ROADMAP.md)。领取切片前核对[阶段放行表](docs/ARCHITECTURE.md#genesis-release)。M2.2 独立通过后才启动 [M2.2-AI 架构验证](docs/M2_2_AI.md)，后者独立通过后才可立项 M2.3。AI-01 连通性、开发自验和文档门禁均不能代签。
+- **Genesis 开工顺序**见[总体蓝图](docs/WORLD_ENGINE.md)和[开发规划](docs/GENESIS_ROADMAP.md)。领取切片前核对[阶段放行表](docs/ARCHITECTURE.md#genesis-release)。[ADR-015](docs/DECISIONS.md#adr-015) 仅授权以 `3a49f6a0f542` 为基版启动 [M2.2-AI 架构验证](docs/M2_2_AI.md)。保留 D12、D14 未验，不重开 M2.2 补测，不触发清理。M2.3 仍需两个前置阶段全项独立通过并另行立项。AI-01 连通性、开发自验和文档门禁均不能代签。
 - **偏离初版蓝图的所有架构变更决策**：`docs/DECISIONS.md`（ADR）
 - **自动化防跑偏红线门禁**：`tests/test_architecture_gates.py`
 - **外部只读参考库**：`E:\project`（**严格只读，禁止写入、修改或提交任何变更**）
@@ -44,7 +44,7 @@
 
 ## 3. 防跑偏工作流（Contract-First Vertical Slices）
 
-1. **按完整交付目标组织工作**。Genesis 在主仓 `E:\Genesis` 的 `main` 上直接开发，同一时刻只安排一个写入者。先核对本地状态和 `origin/main`，保留用户未提交的改动。默认不建新工作树、克隆、备份分支或逐轮源码包。一个工单完成同一阶段内相关规则、全部受影响入口、反例、必要回归、文档和交付准备，按逻辑分次提交，一次交接。禁止跨越未通过的独立门禁。当前任务见[收口工单](docs/M2_2_CLOSEOUT.md)。
+1. **按完整交付目标组织工作**。Genesis 在主仓 `E:\Genesis` 的 `main` 上直接开发，同一时刻只安排一个写入者。先核对本地状态和 `origin/main`，保留用户未提交的改动。默认不建新工作树、克隆、备份分支或逐轮源码包。一个工单完成同一阶段内相关规则、全部受影响入口、反例、必要回归、文档和交付准备，按逻辑分次提交，一次交接。严格按放行表授权范围开工。当前任务见[手工比较与隔离](docs/M2_2_AI.md#start)。
    - 版本历史交给 Git 和 GitHub。检查暂存范围，只推送当前任务的代码、轻量测试与文档到既有 `origin/main`，核实远端提交。禁止强推、改写共享历史、上传密钥、私有录制或原始运行库。无关改动不得搭车提交。
    - **禁止在 E 盘根目录新建 Genesis 任务、备份、交付、验收或临时文件夹。** 本规则同时适用于开发者、独立验收者、AI 助手和脚本。工单写入主仓 `docs/`，临时导出、解包及测试副本使用系统临时目录下的任务子目录，交付前清理。需长期保留的本机回执只存一份，放在主仓 `build/verification/<受测提交>/`。旧报告中的盘根路径仅供读取，禁止照搬为输出路径。
    - **M2.2 正式通过后统一清理历史目录。** 以[阶段放行表](docs/ARCHITECTURE.md#genesis-release)和同版 D01–D14 独立签署为准。通过前保留仍被引用的环境、反例和唯一原件。通过后按[归档清单](docs/GENESIS_ROADMAP.md#m22-cleanup)先归档、核验摘要与引用，再清理已解除依赖的旧目录。保护主仓和兼容连接，禁止按名称前缀批量删除。
