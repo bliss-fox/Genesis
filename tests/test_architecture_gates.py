@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -46,6 +47,107 @@ def test_gate_architecture_contract_docs_exist() -> None:
     assert agents_md.exists() and len(agents_md.read_text(encoding="utf-8")) > 500
     assert arch_md.exists() and "Reality Status Matrix" in arch_md.read_text(encoding="utf-8")
     assert decisions_md.exists() and "ADR-001" in decisions_md.read_text(encoding="utf-8")
+
+
+def _genesis_table(markdown: str, header: str) -> list[list[str]]:
+    assert markdown.splitlines().count(header) == 1, f"缺少唯一表头 {header}"
+    table = markdown.split(header, 1)[1].strip().split("\n\n", 1)[0].splitlines()
+    assert table[0] == "| --- " * (header.count("|") - 1) + "|", header
+    return [[field.strip() for field in line.strip("|").split("|")] for line in table[1:]]
+
+
+def _check_genesis_review(docs: Path, stage: str, record: str) -> None:
+    relative = f"reviews/{stage}.md"
+    match = re.fullmatch(r"\[([0-9a-f]{40})\]\(" + re.escape(relative) + r"\)", record)
+    assert match, f"{stage} 缺少冻结提交与独立放行记录"
+    path = docs / relative
+    assert path.is_file(), relative
+    report = path.read_text(encoding="utf-8")
+    assert report.startswith(f"# {stage} 独立通过 · {match[1]}\n"), stage
+    results = _genesis_table(report, "| 编号 | 结论 | 证据 |")
+    assert results and all(
+        key and status == "通过" and evidence not in ("", "—") for key, status, evidence in results
+    ), f"{stage} 存在未通过或缺证据的项目"
+    required = {"M2.2": ("D", 14), "M2.2-AI": ("A", 10)}
+    if stage in required:
+        prefix, count = required[stage]
+        assert sorted(row[0] for row in results) == [
+            f"{prefix}{i:02}" for i in range(1, count + 1)
+        ], f"{stage} 独立验收项目缺失或重复"
+
+
+def _check_genesis_stages(rows: list[list[str]], docs: Path) -> None:
+    """Check declared eligibility only. Independent reviewers judge the evidence."""
+    stages = ["M2.1", "M2.2", "M2.2-AI", "M2.3"]
+    assert [row[:2] for row in rows] == [
+        [stage, previous] for previous, stage in zip(stages, stages[1:])
+    ], "Genesis 阶段缺失、重复或前置关系错误"
+    previous_passed = True  # M2.1 frozen at 1560d69.
+    for stage, previous, status, record in rows:
+        assert status in {"未启动", "开发中", "待独立验收", "退回", "通过"}, stage
+        assert previous_passed or status == "未启动", f"{previous} 未通过，不能进入 {stage}"
+        previous_passed = status == "通过"
+        if previous_passed:
+            _check_genesis_review(docs, stage, record)
+        else:
+            assert record == "—", f"{stage} 尚未通过，不能挂放行记录"
+
+
+def test_gate_genesis_stage_order() -> None:
+    docs = REPO_ROOT / "docs"
+    matrix = (docs / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    rows = _genesis_table(matrix, "| 阶段 | 前置阶段 | 状态 | 独立放行记录 |")
+    _check_genesis_stages(rows, docs)
+    for name in ("GENESIS_ROADMAP.md", "M2_2_AI.md"):
+        assert (docs / name).is_file() and f"]({name})" in matrix, name
+
+
+def test_gate_genesis_rejects_skips_and_unsubstantiated_passes(tmp_path: Path) -> None:
+    rows = [
+        ["M2.2", "M2.1", "退回", "—"],
+        ["M2.2-AI", "M2.2", "未启动", "—"],
+        ["M2.3", "M2.2-AI", "未启动", "—"],
+    ]
+    with pytest.raises(AssertionError, match="前置关系"):
+        _check_genesis_stages([rows[0], ["M2.3", "M2.2", "未启动", "—"]], tmp_path)
+    rows[1][2] = "开发中"
+    with pytest.raises(AssertionError, match="不能进入 M2.2-AI"):
+        _check_genesis_stages(rows, tmp_path)
+    rows[0][2] = "通过"
+    with pytest.raises(AssertionError, match="缺少冻结提交"):
+        _check_genesis_stages(rows, tmp_path)
+    (tmp_path / "reviews").mkdir()
+    sha = "a" * 40
+    rows[0][3] = f"[{sha}](reviews/M2.2.md)"
+    report = tmp_path / "reviews" / "M2.2.md"
+    summary = f"# M2.2 独立通过 · {sha}\n\n| 编号 | 结论 | 证据 |\n| --- | --- | --- |\n"
+    summary += "".join(f"| D{i:02} | 通过 | run/{i} |\n" for i in range(1, 15))
+    for invalid in (
+        sha,
+        summary.replace(sha, "b" * 40),
+        summary.replace("独立通过", "退回"),
+        summary.replace("D12 | 通过", "D12 | 未验"),
+        summary.replace("D14 | 通过", "D14 | 失败"),
+        summary.replace("D14", "D13"),
+    ):
+        report.write_text(invalid, encoding="utf-8")
+        with pytest.raises(AssertionError):
+            _check_genesis_stages(rows, tmp_path)
+    report.write_text(summary, encoding="utf-8")
+    _check_genesis_stages(rows, tmp_path)
+    rows[2][2] = "开发中"
+    with pytest.raises(AssertionError, match="不能进入 M2.3"):
+        _check_genesis_stages(rows, tmp_path)
+    ai_sha = "c" * 40
+    ai_summary = f"# M2.2-AI 独立通过 · {ai_sha}\n\n| 编号 | 结论 | 证据 |\n| --- | --- | --- |\n"
+    ai_summary += "".join(f"| A{i:02} | 通过 | run/{i} |\n" for i in range(1, 11))
+    rows[1][2:] = ["通过", f"[{ai_sha}](reviews/M2.2-AI.md)"]
+    ai_report = tmp_path / "reviews" / "M2.2-AI.md"
+    ai_report.write_text(ai_summary.split("| A10")[0], encoding="utf-8")
+    with pytest.raises(AssertionError):
+        _check_genesis_stages(rows, tmp_path)
+    ai_report.write_text(ai_summary, encoding="utf-8")
+    _check_genesis_stages(rows, tmp_path)
 
 
 def test_gate_zero_gplv3_dependencies_in_manifests() -> None:

@@ -7,6 +7,7 @@
 ## 1. 单一真值源（Single Source of Truth）
 
 - **架构基线与真实达成状态**：`docs/ARCHITECTURE.md`
+- **Genesis 开工顺序**见[总体蓝图](docs/WORLD_ENGINE.md)和[开发规划](docs/GENESIS_ROADMAP.md)。领取切片前核对[阶段放行表](docs/ARCHITECTURE.md#genesis-release)。M2.2 独立通过后才启动 [M2.2-AI 架构验证](docs/M2_2_AI.md)，后者独立通过后才可立项 M2.3。AI-01 连通性、开发自验和文档门禁均不能代签。
 - **偏离初版蓝图的所有架构变更决策**：`docs/DECISIONS.md`（ADR）
 - **自动化防跑偏红线门禁**：`tests/test_architecture_gates.py`
 - **外部只读参考库**：`E:\project`（**严格只读，禁止写入、修改或提交任何变更**）
