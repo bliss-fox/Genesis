@@ -61,3 +61,19 @@ P 为 `replay_m22_runs.py --roots`，V 为 `check_viewer.py`，L 为 `recheck_m2
 先审查 `git diff --cached`，按职责在主仓提交。完成定向验证后执行 `git push origin main`，用 `git ls-remote origin refs/heads/main` 核对远端和本地 HEAD 一致。报告代码起止提交、受测树、提交清单、结果索引、最小复验命令、未验项和证据路径。若远端已前进，先保全本地工作和核对分歧，禁止强推。
 
 本批交付只代表开发自验完成。独立复验通过且正式交付已安排后，B 才可在同一干净候选上构建、冻结、补齐同版开发证据并封存。C 由独立验收者和未参与实现的真人进行，D12 先做关闭辅助的陌生题，D14 在干净目录复现。全部 D01–D14 同版通过才能登记 M2.2。M2.2-AI、M2.3 均不得提前启动。
+
+## A 批次第九轮退回收口记录（开发自验，待独立复验）
+
+- **第九轮独立结论保留**：`96fe9f4` 在第九轮独立复验（`build/verification/96fe9f4/independent-f39e6145/REPORT.md`，SHA-256 `cf2d9bd152fe1f4e349ec90a18c285b07378a4741748dfcaba6d82d752df8726`）通过原 R8 三项、13 次指定入口、4 项协议保护、D13 精简预检与离线生成核对，因 A9-1（`hinge_outside_part`）、A9-2（`design.hinge.part_id`）、A9-3（`design_fingerprint` 缺失）、复验工具错位首差与旧 `sample-flag` 断言不兼容退回 A，B 暂停。
+- **本轮统一修复与受测代码提交**：基于 `88caac9`（含 `96fe9f4`）依次落地 `3a0ec71`（统一设计档/引用/三指纹/预热与多修订绑定）、`2cb5cf2`（复验工具真实差量 T1、定向选择 T2、子进程模块取证与失败回执持久化 T3）、`83192e7`（旧 `check_m22_replay.py` `sample-flag` 结构化判定）。完整契约与覆盖矩阵见 [M2_2_AUDIT_CONTRACT.md](M2_2_AUDIT_CONTRACT.md)。
+- **开发自验回执**（受测提交 `83192e72a58cc27c53666638b18d19b3ef4e80ff`，树 `31dc9c6b9469aba3bc9aaca07b797d281c60427d`）：仅留一份于 `build/verification/83192e7/`（`pre_fix_red.json`、`pytest-post-fix.json`、`targeted-recheck.json`、`SHA256SUMS.txt`）。最小复验命令：
+  ```powershell
+  .\.venv\Scripts\python.exe -I -B -X utf8 scripts/recheck_m22_targeted.py `
+    --evidence-root E:\G8i-49e11ad --client E:\G8i-49e11ad\client\Genesis `
+    --kit E:\G8i-49e11ad\delivery\compat\tools --tools-root E:\Genesis `
+    --python E:\Genesis\.venv\Scripts\python.exe `
+    --gen-source-archive E:\G8-r8d14\Genesis-M2.2-df515ca85ee8-D14-Offline.zip `
+    --group a9,package,sample-flag --case present-no-mode-exact-field,design-mode `
+    --out "$env:TEMP\m22-a9-recheck.json"
+  ```
+- **状态声明**：仅声明 A 批次协议完整性统一修复开发自验完成、等待独立复验；未签署 D01–D14，D12 未验，M2.2 仍为 `退回`。

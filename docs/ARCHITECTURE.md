@@ -56,7 +56,7 @@ M2.1 已在 `1560d69` 冻结。下表是[开发规划](GENESIS_ROADMAP.md)的开
 - 第七轮 `1db2209` 验证上述三类时序及构造边界已修复。新发现破损会话降级、正延迟松手前结算及结算后显示旧槽，退回 D14。
 - 第八轮 `df515ca` 使用 `f2bf4bb` 历史客户端通过第七轮原题。独立复验对四份单字段异常副本实跑十次，九次误收。D14 仍失败。须统一核对启动时有效设计、会话与设计档的样例属性、松手后归档的延迟下界。未发现真实客户端产生这些矛盾。D12 未验，D01–D11 和 D13 仍缺完整同版独立结论。
 - 第八轮独立报告与差量索引位于本机 `E:\G8i-49e11ad\REPORT.md` 和 `RECHECK.md`。独立证据包 SHA-256 为 `3c5f2e5bcd6b97ffab2384eacbee54869be9ebe683534580e8095687907ffba3`。后续在主仓继续修复，复用已有证据。
-- **A 批次开发收口自验（待独立复验）**：已在主仓统一严格 M2.2 的启动状态（R8-1）、会话与设计档样例属性一致性（R8-2）、松手后普通归档延迟下界（R8-3）及同类状态转换校验，补齐 D13 精简 `gate-root` 共享 7 文件依赖清单与隔离静态预检，新增可复用的定向复验入口 [recheck_m22_targeted.py](../scripts/recheck_m22_targeted.py) 与 B 阶段验收准备清单 [M2_2_EVIDENCE_PREP.md](M2_2_EVIDENCE_PREP.md)。以上仅属开发自验；M2.2 仍维持 `退回`，等待独立复验，未启动 B 阶段、M2.2-AI 或 M2.3。
+- **A 批次开发收口自验（含第九轮退回协议完整性统一修复，待独立复验）**：第九轮独立复验（`96fe9f4`，本机只读报告 `build/verification/96fe9f4/independent-f39e6145/REPORT.md`，SHA-256 `cf2d9bd1...`）确认 R8-1/2/3、13 次指定入口、协议分流、D13 精简 7 文件依赖预检与离线生成核对全部通过，因 A9-1（同修订 `hinge_outside_part` 矛盾）、A9-2（`design.hinge.part_id` 未解析）、A9-3（`design_fingerprint` 缺失及裸 `KeyError`）、复验工具首差错位及旧 `sample-flag` 断言不兼容退回 A。本轮已在主仓（受测代码提交 `83192e7`，覆盖契约见 [M2_2_AUDIT_CONTRACT.md](M2_2_AUDIT_CONTRACT.md)）一次性建立五层共享协议完整性校验（设计档字段与三类 64-hex 指纹、单零件引用完整性、含预热帧 #1 的逐修订状态绑定与 V/L 跨文件视图核对）、修复 `recheck_m22_targeted.py` 真实差量/精确首差/定向选择/子进程实际模块取证与崩溃落盘，并同步 `check_m22_replay.py` 的 `sample-flag` 结构化判定；同步更新 [M2_2_EVIDENCE_PREP.md](M2_2_EVIDENCE_PREP.md) 与 [M2_2_CLOSEOUT.md](M2_2_CLOSEOUT.md)。以上仅属开发自验；M2.2 仍维持 `退回`，D12 未验，等待独立复验，未启动 B 阶段、M2.2-AI 或 M2.3。
 
 **2026-12-17 · AI-01 独立分支**　`3b21333` 从 M2.1 演进，范围为模型配置与合成文本探针。开发报告 `E:\Genesis\build\ai-01-fix\AIC1-AIC12_REPORT.md` 仍将真实外部连接 AIC5/G10 和独立架构复核 G11 列为待验。该分支未合入上述主线基点，不能抵扣 M2.2-AI。
 
