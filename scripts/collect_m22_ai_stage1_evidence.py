@@ -20,6 +20,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -95,7 +96,7 @@ def _run_logged(cmd: list[str], log_path: Path, *, env: dict[str, str] | None = 
     }
 
 
-def _run_12_negatives(src_bundle: Path, out_root: Path) -> list[dict[str, Any]]:
+def _run_12_negatives(src_bundle: Path) -> list[dict[str, Any]]:
     tampers = [
         "delete_candidate_report",
         "swap_ab_run_refs",
@@ -111,16 +112,16 @@ def _run_12_negatives(src_bundle: Path, out_root: Path) -> list[dict[str, Any]]:
         "delete_formal_isolation_evidence",
     ]
     neg_records = []
-    work_tmp = out_root / "_tmp_negatives"
-    if work_tmp.exists():
-        shutil.rmtree(work_tmp)
-    try:
+    with tempfile.TemporaryDirectory(prefix="genesis-stage1-neg-") as tmp_str:
+        work_tmp = Path(tmp_str)
         for name in tampers:
             mut = work_tmp / f"mut_{name}"
-            shutil.copytree(src_bundle, mut)
+            shutil.copytree(src_bundle / "sessions", mut / "sessions")
+            shutil.copytree(src_bundle / "runs", mut / "runs")
+            if (src_bundle / "SHA256SUMS.txt").is_file():
+                shutil.copy2(src_bundle / "SHA256SUMS.txt", mut / "SHA256SUMS.txt")
             task_dirs = sorted(p for p in (mut / "sessions").iterdir() if p.is_dir())
             task_dir = task_dirs[0]
-            cands = json.loads((task_dir / "candidates.json").read_text(encoding="utf-8"))
             comp = json.loads((task_dir / "comparison.json").read_text(encoding="utf-8"))
             run_map = {s: mut / "runs" / comp["run_ids"][s] for s in ("O", "A", "B")}
 
@@ -165,9 +166,6 @@ def _run_12_negatives(src_bundle: Path, out_root: Path) -> list[dict[str, Any]]:
                 "first_mismatch": res_content["first_mismatch"],
                 "hash_check_status": res_hash["hash_check"]["status"],
             })
-    finally:
-        if work_tmp.exists():
-            shutil.rmtree(work_tmp)
     return neg_records
 
 
@@ -447,7 +445,7 @@ def main(argv: list[str] | None = None) -> int:
     if recheck_cmd_rec["exit_code"] != 0:
         raise RuntimeError(f"Positive recheck failed: see {recheck_log}")
     recheck_results = json.loads((stage_dir / "recheck" / "results.json").read_text(encoding="utf-8"))
-    neg_results = _run_12_negatives(stage_dir, stage_dir / "recheck")
+    neg_results = _run_12_negatives(stage_dir)
     _write_json(stage_dir / "recheck" / "negative-results.json", {
         "total": len(neg_results),
         "all_rejected_at_content_layer": all(r["content_rejected"] for r in neg_results),
@@ -468,6 +466,12 @@ def main(argv: list[str] | None = None) -> int:
                 shutil.copytree(src, stage_dir / "window" / sub, dirs_exist_ok=True)
         if (args.window_dir / "performance" / "latency.csv").is_file():
             shutil.copy2(args.window_dir / "performance" / "latency.csv", stage_dir / "performance" / "latency.csv")
+        if (args.window_dir / "window-pytest.log").is_file():
+            shutil.copy2(args.window_dir / "window-pytest.log", stage_dir / "green" / "logs" / "window_pytest.log")
+        if (args.window_dir / "window-recheck-results.json").is_file():
+            shutil.copy2(args.window_dir / "window-recheck-results.json", stage_dir / "window" / "window-recheck-results.json")
+        if (args.window_dir / "window-recheck-ledger.json").is_file():
+            shutil.copy2(args.window_dir / "window-recheck-ledger.json", stage_dir / "window" / "window-recheck-ledger.json")
         _write_json(stage_dir / "window" / "summary.json", window_summary)
 
     # Performance CSVs & summary

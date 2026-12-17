@@ -208,3 +208,19 @@ M2.1c 将原有的同轴判定提取为只读接口 `different_axis(base, from_m
 - 文件与 Windows 标准输入以二进制读到实际 EOF，读取错误和模式设置错误均阻止试摆。`world::parse_strict_json` 在语法解析前检查整个字节范围。原始 NUL、SUB、非法 UTF-8 和字符串内未转义控制字节均拒绝，保留合法尾空白和转义文本。字节诊断报告从零起算的序列起点、可定位的字段路径和最多四个原始字节的十六进制值。已解析文档仍执行原有的字段和物性预检。
 - `Genesis.exe <输入> --verify-view <视图>` 使用相同的文档读取和校验路径。缺少显式输入时单独给出视图文件也会报错。非法输入没有正式设计。语义校验失败时可留存已解析的 `input.json` 以便复核。
 - `tests/test_world_document_bytes.py` 覆盖原始字节、Windows 路径及未确认输入。使用 [check_m22_bytes.py](../../scripts/check_m22_bytes.py) 的 `--client` 指向新解压的 Genesis 目录，`--inputs` 指向第三轮 79 份原始请求和索引，另传全新输出目录。默认只跑文件和标准输入。独占桌面许可下的 `--windows` 追加 79 次显式装载和 12 项视图对照。直接调用世界 API 的原生探针单独记账。
+
+<a id="m22-ai-stage1"></a>
+
+## M2.2-AI 第一阶段：无副作用候选移轴与隔离比较
+
+对应 [ADR-016](../../docs/DECISIONS.md#adr-016) 与 [M2_2_AI_STAGE1.md](../../docs/M2_2_AI_STAGE1.md)。
+
+- **只读基版与纯候选派生**（[experiment.hpp](include/experiment.hpp)）：`check_comparison_base(base)` 核验有效 `hinged` 单件无切口 `+Z` 理想单轴与完整视图指纹；`prepare_pivot_candidate(base, pivot_mm)` 与 `History::move` 共用同一轴线与坐标校验（`validate_pivot`、`different_axis`、`exact_json_number`、`parse_hinge`），直接从不可变基版 O 派生独立候选 `View`（预计下一修订 `R_O + 1`，复用同一 OCCT 物性、网格与 `geometry_key`），不接收 `History` 写权、不修改撤销/重做栈、不消耗正式修订或对象编号。
+- **独立比较会话与确定性评价**（[comparison.hpp](include/comparison.hpp)、[comparison.cpp](src/comparison.cpp)）：`world::comparison::ComparisonSession` 区分 `work_id`、`session_id`、`task_id`、`candidate_id`、`run_id` 与各代次，在独立后台线程串行执行 `O → A → B` 真实 Chrono 试算（每路独立 `ChSystemNSC`、单路与整任务超时看门狗、主步及半步阶段协作取消），并在结果投递前执行 9 点身份/基版/代次/幂等终检。`evaluate_comparison` 依预登记近零闭区间 `|α| <= 0.05 rad/s²`（同时检验 Chrono 实测起步与理论参照 `τ_z / I_P`）给出确定性物理结论与原因说明，严格分离运行完成、起步校核、整段轨迹校核与比较证据完整性。
+- **无窗口合同与独立复核**：新增原生合同可执行件 `world_comparison_contract.exe`（[comparison_contract.cpp](tests/comparison_contract.cpp)）与独立复核脚本 `scripts/recheck_m22_ai_stage1.py`（调用同版 `world_release.exe` 逐帧复算、独立 `Fraction` 多边形积分、SciPy `DOP853` 轨迹校核、可选 `125 μs × 8000` 原始半步快照复算，以及摘要校验与内容层校验分离的 12 项负检）。
+
+```powershell
+.\scripts\build_world.ps1
+.\.venv\Scripts\python.exe -B -m pytest tests/test_m22_ai_candidates.py tests/test_m22_ai_isolation.py tests/test_m22_ai_physics.py tests/test_m22_ai_lifecycle.py tests/test_m22_ai_evidence.py -q -ra
+.\.venv\Scripts\python.exe -B scripts\recheck_m22_ai_stage1.py "<证据目录>" --cli .\build\world\world_release.exe --out "<新复算输出目录>" --check-hashes --verify-half-step-raw
+```
