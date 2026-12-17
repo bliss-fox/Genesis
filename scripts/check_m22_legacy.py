@@ -130,15 +130,7 @@ def main():
     elif group == "gate":
         # gate.py resolves the CLI and validation scripts through its working directory.
         root = out / "gate-root"
-        (root / "build/world").mkdir(parents=True)
-        (root / "scripts").mkdir()
-        for path in [cli, *client.glob("*.dll")]:
-            dest = root / "build/world" / path.name
-            shutil.copyfile(path, dest)
-            require(digest(dest) == version["sha256"][path.name], "gate copy changed")
-        for name in ("exercise_viewer", "check_viewer", "capture_m22", "record_m22_session", "recheck_m22", "m22_target"):
-            shutil.copyfile(SCRIPTS / f"{name}.py", root / "scripts" / f"{name}.py")
-        shutil.copytree(client / "cases", root / "apps/world_viewer/cases")
+        legacy.stage_gate_root(root, cli, client, scripts_dir=SCRIPTS, verify_hashes=version["sha256"])
         run(out, "gate", gate, folder, "--app", app, cwd=root)
     elif group in ("a", "b"):
         run(out, group, SCRIPTS / "recheck_m21c_windows.py", group, folder, app, cli)

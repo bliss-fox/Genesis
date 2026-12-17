@@ -6,7 +6,9 @@ original review gates. Add --client ZIP to use a new extraction. Include c in
 """
 
 import argparse
+import ast
 from collections import Counter
+from importlib.machinery import PathFinder
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,10 @@ import subprocess
 import sys
 import zipfile
 
+SCRIPT = Path(__file__).resolve()
+if str(SCRIPT.parent) not in sys.path:
+    sys.path.insert(0, str(SCRIPT.parent))
+
 from check_viewer import (ROOT, check_shutdown, check_trial_chronology, decode, digest,
                           match_report, read, reference, require)
 
@@ -23,7 +29,17 @@ APP = ROOT / "build/world_viewer/Genesis.exe"
 CLI = ROOT / "build/world/world_release.exe"
 BASE = "fa2ab14ebfefb4322d65820fafdc3635139a76d8"
 PRODUCT = "Genesis M2.1c-fix"
-SCRIPT = Path(__file__).resolve()
+GATE_ROOT_SCRIPTS = (
+    "exercise_viewer.py",
+    "check_viewer.py",
+    "capture_m22.py",
+    "record_m22_session.py",
+    "recheck_m22.py",
+    "m22_target.py",
+    "audit_m22.py",
+)
+GATE_ROOT_ENTRIES = ("exercise_viewer.py", "check_viewer.py")
+GATE_THIRD_PARTY_MODULES = frozenset({"numpy", "scipy", "PIL", "av"})
 sys.path.insert(0, str(ROOT / "tests"))
 
 
@@ -226,6 +242,123 @@ def run(out, name, *args, cwd=ROOT):
     proc.check_returncode()
 
 
+def stage_gate_root(root, cli, client_dir, *, scripts_dir=None, verify_hashes=None):
+    """Build the minimal gate-root directory using the single shared D13 script manifest."""
+    root = Path(root)
+    cli = Path(cli)
+    client_dir = Path(client_dir)
+    src_scripts = Path(scripts_dir) if scripts_dir is not None else SCRIPT.parent
+    (root / "build/world").mkdir(parents=True)
+    (root / "scripts").mkdir()
+    binary_hashes = {}
+    for path in [cli, *sorted(cli.parent.glob("*.dll"))]:
+        dest = root / "build/world" / path.name
+        shutil.copyfile(path, dest)
+        actual = digest(dest)
+        if verify_hashes is not None:
+            require(actual == verify_hashes[path.name], f"gate copy changed: {path.name}")
+        binary_hashes[path.name] = actual
+    script_hashes = {}
+    for name in GATE_ROOT_SCRIPTS:
+        src = src_scripts / name
+        dest = root / "scripts" / name
+        shutil.copyfile(src, dest)
+        expected = digest(src)
+        actual = digest(dest)
+        require(actual == expected, f"gate script copy changed: {name}")
+        script_hashes[name] = actual
+    shutil.copytree(client_dir / "cases", root / "apps/world_viewer/cases")
+    return {"root": str(root), "scripts": script_hashes, "binaries": binary_hashes}
+
+
+def verify_gate_root_dependencies(gate_root, *, expected_scripts=GATE_ROOT_SCRIPTS,
+                                  source_scripts_dir=None, entries=GATE_ROOT_ENTRIES):
+    """Static AST + restricted PathFinder dependency preflight for a staged gate-root.
+
+    Does not execute or import staged scripts, never consults PYTHONPATH or checkout paths,
+    and never launches windows, gate.py, input injection, or capture. Reports D13 dependency
+    preflight only (never signs D13).
+    """
+    gate_root = Path(gate_root).resolve(strict=True)
+    scripts_dir = (gate_root / "scripts").resolve(strict=True)
+    search_path = [str(scripts_dir)]
+    stdlib = sys.stdlib_module_names
+
+    queue = list(entries)
+    visited = set()
+    resolutions = []
+    third_party = set()
+
+    while queue:
+        filename = queue.pop(0)
+        if filename in visited:
+            continue
+        script_path = scripts_dir / filename
+        require(script_path.is_file(),
+                f"missing gate-root entry script {filename!r} in restricted path {scripts_dir}")
+        visited.add(filename)
+        tree = ast.parse(script_path.read_text(encoding="utf-8"), filename=str(script_path))
+        top_nodes = set(tree.body)
+        imports = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imports.append((node.lineno, alias.name.split(".")[0], node in top_nodes))
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                imports.append((node.lineno, node.module.split(".")[0], node in top_nodes))
+        imports.sort(key=lambda item: (item[0], item[1]))
+        for lineno, mod, is_top in imports:
+            if mod in stdlib:
+                continue
+            spec = PathFinder.find_spec(mod, search_path)
+            if spec is not None and spec.origin:
+                origin = Path(spec.origin).resolve(strict=True)
+                require(origin.parent == scripts_dir,
+                        f"module {mod!r} imported by {filename}:{lineno} resolved outside gate-root: {origin}")
+                resolutions.append({
+                    "from": filename,
+                    "line": lineno,
+                    "module": mod,
+                    "scope": "top" if is_top else "local",
+                    "resolved_path": str(origin),
+                    "sha256": digest(origin),
+                })
+                if origin.name not in visited:
+                    queue.append(origin.name)
+            elif mod in GATE_THIRD_PARTY_MODULES:
+                third_party.add(mod)
+            else:
+                raise ValueError(
+                    f"unresolved gate-root module {mod!r} imported by {filename}:{lineno} "
+                    f"(restricted path: {scripts_dir})"
+                )
+
+    actual_files = sorted(p.name for p in scripts_dir.iterdir() if p.is_file())
+    expected_sorted = sorted(expected_scripts)
+    require(actual_files == expected_sorted,
+            f"gate-root script manifest mismatch: expected {expected_sorted}, actual {actual_files}")
+    require(sorted(visited) == expected_sorted,
+            f"unreached gate-root scripts in manifest: {sorted(set(expected_sorted) - visited)}")
+    file_hashes = {name: digest(scripts_dir / name) for name in actual_files}
+    if source_scripts_dir is not None:
+        src_dir = Path(source_scripts_dir).resolve(strict=True)
+        for name, actual_hash in file_hashes.items():
+            expected_hash = digest(src_dir / name)
+            require(actual_hash == expected_hash,
+                    f"gate-root script digest mismatch for {name}: expected {expected_hash}, actual {actual_hash}")
+    return {
+        "preflight_only": True,
+        "d13_signed": False,
+        "method": "static AST + restricted PathFinder on staged gate-root/scripts; no import execution, no window, no gate, no input, no capture",
+        "gate_root": str(gate_root),
+        "scripts_dir": str(scripts_dir),
+        "manifest": list(expected_scripts),
+        "files": file_hashes,
+        "resolutions": resolutions,
+        "third_party": sorted(third_party),
+    }
+
+
 def suite(args):
     out, review = args.out.resolve(), args.review.resolve()
     out.mkdir(parents=True)
@@ -254,14 +387,7 @@ def suite(args):
             if args.client:
                 # gate.py resolves the reference CLI and validation scripts via cwd.
                 cwd = out / "gate-root"
-                (cwd / "build/world").mkdir(parents=True)
-                (cwd / "scripts").mkdir()
-                for file in [cli, *cli.parent.glob("*.dll")]:
-                    shutil.copyfile(file, cwd / "build/world" / file.name)
-                for name in ("exercise_viewer.py", "check_viewer.py", "capture_m22.py",
-                             "record_m22_session.py", "recheck_m22.py"):
-                    shutil.copyfile(SCRIPT.with_name(name), cwd / "scripts" / name)
-                shutil.copytree(app.parent / "cases", cwd / "apps/world_viewer/cases")
+                stage_gate_root(cwd, cli, app.parent)
             run(out, part, *record, gate, folder, "--app", app, cwd=cwd)
         elif part == "c":
             run(out, part, *record, "scripts/exercise_assist.py", folder, *pair, "--kit", kit, "--only", "demo")
@@ -310,11 +436,20 @@ def main():
     saved.add_argument("roots", type=Path, nargs="+")
     saved.add_argument("--exe", type=Path, default=CLI)
     saved.add_argument("--out", type=Path, required=True)
+    preflight = commands.add_parser("preflight-gate")
+    preflight.add_argument("gate_root", type=Path)
+    preflight.add_argument("--source-scripts", type=Path)
+    preflight.add_argument("--out", type=Path)
     args = parser.parse_args()
     if args.command == "suite":
         suite(args)
     elif args.command == "package":
         package(args.out, args.tested)
+    elif args.command == "preflight-gate":
+        report = verify_gate_root_dependencies(args.gate_root, source_scripts_dir=args.source_scripts)
+        if args.out:
+            write(args.out, report)
+        print(json.dumps({k: v for k, v in report.items() if k != "resolutions"}, ensure_ascii=False))
     else:
         summary = audit(args.roots, args.exe)
         write(args.out, summary)
