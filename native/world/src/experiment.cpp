@@ -1040,24 +1040,106 @@ bool different_axis(const View& base, Vec3 old, Vec3 pivot_mm) {
     return !same;
 }
 
-bool History::move(const View& base, Vec3 pivot_mm) {
-    if (!state || !base || base != current()) throw std::invalid_argument("stale hinge edit");
-    if (state->current_entry.state != DesignState::hinged)
+namespace {
+json build_moved_pivot_json(const View& base, Vec3 pivot_mm, bool& changed) {
+    if (!base || base->state != DesignState::hinged)
         throw std::invalid_argument("cannot move hinge before placing one");
-    const auto& old_json = state->current_entry.input.at("design").at("hinge").at("pivot_mm");
+    const auto& old_json = base->input.at("design").at("hinge").at("pivot_mm");
     const auto old = old_json.get<Vec3>();
-    if (!different_axis(base, old, pivot_mm)) return false;
+    if (!different_axis(base, old, pivot_mm)) {
+        changed = false;
+        return old_json;
+    }
     auto next_pivot = old_json;
     for (int i = 0; i < 3; ++i) {
         const double x = pivot_mm[i];
         if (x == old[i]) continue;
         next_pivot[i] = exact_json_number(x);
     }
+    json candidate_hinge = base->input.at("design").at("hinge");
+    candidate_hinge["pivot_mm"] = next_pivot;
+    parse_hinge(candidate_hinge, base->part, base->props.origin_mm);
+    changed = true;
+    return next_pivot;
+}
+}  // namespace
+
+bool History::move(const View& base, Vec3 pivot_mm) {
+    if (!state || !base || base != current()) throw std::invalid_argument("stale hinge edit");
+    bool changed = false;
+    auto next_pivot = build_moved_pivot_json(base, pivot_mm, changed);
+    if (!changed) return false;
     State::Entry next = state->current_entry;
     next.input["design"]["hinge"]["pivot_mm"] = std::move(next_pivot);
     state->commit_entry(std::move(next), state->past);
     state->future.clear();
     return true;
+}
+
+ComparisonEligibility check_comparison_base(const View& base) {
+    if (!base) return {false, "当前不存在有效正式作品（View 为空）"};
+    if (base->state == DesignState::empty)
+        return {false, "空白试验台无法进入支点比较：请先创建零件并放置第一根试摆轴"};
+    if (base->state == DesignState::part_only)
+        return {false, "无轴作品无法进入支点比较：请先放置第一根试摆轴"};
+    if (base->state != DesignState::hinged)
+        return {false, "当前正式作品状态不支持支点比较"};
+    try {
+        validate_view(base->input, base->data);
+        const auto& design = base->input.at("design");
+        const auto part = parse_part(design.at("part"));
+        if (!part.cuts_mm.empty())
+            return {false, "本阶段支点比较仅支持无切除的单个均质等厚板"};
+        const auto hinge = parse_hinge(design.at("hinge"), part, base->props.origin_mm);
+        if (std::abs(hinge.axis[0]) > 1e-12 || std::abs(hinge.axis[1]) > 1e-12 || hinge.axis[2] <= 0.0)
+            return {false, "本阶段支点比较仅支持世界 +Z 理想单轴"};
+        const auto pivot_mm = coordinates<3>(design.at("hinge").at("pivot_mm"), "pivot_mm");
+        validate_pivot(base, pivot_mm);
+        const auto& geo = base->data.at("geometry");
+        if (geo.value("solid_count", 0) != 1 || !geo.value("brep_valid", false))
+            return {false, "正式作品几何 B-Rep 无效或非单实体"};
+    } catch (const std::exception& ex) {
+        return {false, std::string("正式作品基版校验失败：") + ex.what()};
+    }
+    return {true, ""};
+}
+
+View prepare_pivot_candidate(const View& base, Vec3 pivot_mm) {
+    if (!base || base->state != DesignState::hinged)
+        throw std::invalid_argument("candidate pivot derivation requires a valid hinged base view");
+    validate_view(base->input, base->data);
+    bool changed = false;
+    auto next_pivot = build_moved_pivot_json(base, pivot_mm, changed);
+    if (!changed)
+        throw std::invalid_argument("candidate pivot lies on the same ideal axis as the base");
+    json next_input = base->input;
+    next_input["design"]["hinge"]["pivot_mm"] = std::move(next_pivot);
+
+    const auto base_rev = base->data.at("revision").get<std::size_t>();
+    const auto projected_rev = base_rev + 1;
+    auto candidate = std::make_shared<PreparedView>();
+    candidate->state = DesignState::hinged;
+    candidate->part = base->part;
+    candidate->props = base->props;
+    candidate->input = std::move(next_input);
+    const auto& design = candidate->input.at("design");
+    const auto& sim = candidate->input.at("simulation");
+    candidate->data = {
+        {"state", "hinged"},
+        {"revision", projected_rev},
+        {"design", design},
+        {"geometry", base->data.at("geometry")},
+        {"design_fingerprint", fingerprint(design)},
+        {"simulation", sim},
+        {"simulation_fingerprint", base->data.at("simulation_fingerprint")},
+        {"experiment_fingerprint", fingerprint(candidate->input)},
+        {"frame", "world_xy_midplane_z0"},
+        {"mesh", base->data.at("mesh")}
+    };
+    candidate->data["revision_fingerprint"] =
+        fingerprint({projected_rev, candidate->data.at("experiment_fingerprint")});
+    validate_view(candidate->input, candidate->data);
+    return candidate;
 }
 
 View History::peek_undo() const {

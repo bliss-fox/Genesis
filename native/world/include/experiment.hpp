@@ -62,6 +62,14 @@ WORLD_API bool different_axis(const View& base, std::array<double, 3> from_mm,
                               std::array<double, 3> to_mm);
 WORLD_API void validate_view(const nlohmann::json& input, const nlohmann::json& data);
 
+// M2.2-AI Stage 1: read-only comparison base check & side-effect-free candidate pivot derivation.
+struct ComparisonEligibility {
+    bool eligible = false;
+    std::string reason;
+};
+WORLD_API ComparisonEligibility check_comparison_base(const View& base);
+WORLD_API View prepare_pivot_candidate(const View& base, std::array<double, 3> pivot_mm);
+
 struct PreparedPartCommit {
     struct Impl;
     std::shared_ptr<const Impl> impl;
