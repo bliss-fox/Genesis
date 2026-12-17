@@ -305,7 +305,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                 }
             };
 
-            if (selected && !active && !draft && !creation && visible(pin)) {
+            if (selected && !active && !draft && !creation && !comparison_active() && visible(pin)) {
                 float u = x + 17, v = y - 43;
                 int best = INT_MAX;
                 for (float top : {y - 43, y + 16}) for (float left : {x + 17, x - 79}) {
@@ -741,8 +741,8 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             L"起转方向", L"相对反向", L"计算状态", L"工程校核"
         };
         for (int r = 0; r < 8; ++r) {
-            const float ry = ty + 22.f + r * 20.5f;
-            if (r % 2 == 1) box(px0 + 10, ry - 9, pw - 20, 20, Color(18, 32, 44, 180), 0);
+            const float ry = ty + 29.f + r * 19.5f;
+            if (r % 2 == 1) box(px0 + 10, ry - 9, pw - 20, 19, Color(18, 32, 44, 180), 0);
             text(col_x[0], ry, row_lbls[r], 12, muted);
             for (int c = 0; c < 3; ++c) {
                 const auto slot = static_cast<cmp::Slot>(c);
@@ -788,15 +788,27 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         }
 
         // Conclusion + deterministic physical explanation + traceability footer
-        const float cy_box = ty + 190.f;
-        box(px0 + 10, cy_box, pw - 20, 102, Color(19, 35, 48), 5);
+        const float cy_box = ty + 186.f;
+        box(px0 + 10, cy_box, pw - 20, 108, Color(19, 35, 48), 5);
         const Color conc_col = ev.comparison_evidence_complete ? mint
                              : (ev.conclusion == "out_of_tolerance" || ev.conclusion == "partial_failure" || ev.conclusion == "timeout") ? danger
                              : amber;
-        text(px0 + 18, cy_box + 14, L"比较结论：" + wide(ev.conclusion), 13, conc_col);
-        text(px0 + 18, cy_box + 46, wide(ev.summary_explanation), 12, white, chinese, wi::font::WIFALIGN_LEFT, pw - 36);
+        text(px0 + 18, cy_box + 13, L"比较结论：" + wide(ev.conclusion), 13, conc_col);
+        std::string reason_line = ev.summary_explanation;
+        if (ev.slots[1].trial_completed && ev.slots[0].trial_completed) {
+            reason_line += std::format(" (O τ={:+.4f}, A τ={:+.4f}, B τ={:+.4f} N·m)",
+                                       ev.slots[0].torque_z_nm, ev.slots[1].torque_z_nm, ev.slots[2].torque_z_nm);
+        }
+        text(px0 + 18, cy_box + 44, wide(reason_line), 12, white, chinese, wi::font::WIFALIGN_LEFT, pw - 36);
         const auto rev_now = world::view_data(design).at("revision").get<int>();
-        text(px0 + 18, cy_box + 88,
+        auto short_id = [](const std::string& s) {
+            return s.empty() ? std::string("-") : s.substr(0, std::min<size_t>(14, s.size()));
+        };
+        text(px0 + 18, cy_box + 76,
+             std::format(L"运行引用 O:{} A:{} B:{}",
+                         wide(short_id(ev.run_ids[0])), wide(short_id(ev.run_ids[1])), wide(short_id(ev.run_ids[2]))),
+             10, muted, mono);
+        text(px0 + 18, cy_box + 95,
              std::format(L"任务 {} · 正式 R{:02} 未改（历史与重做栈完整）",
                          wide(task.task_id.substr(0, std::min<size_t>(18, task.task_id.size()))), rev_now),
              11, muted, chinese);

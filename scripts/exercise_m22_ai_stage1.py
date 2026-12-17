@@ -263,12 +263,15 @@ def run_stage1_window_suite(out_root: Path, viewer_exe: Path, cli_exe: Path) -> 
         drv.present(comparison_active=True, comparison_picking=True)
 
         for rnd in range(1, 4):
-            targets = [(120 + (i % 80) * 4, 240 + (i // 80) * 40 + rnd * 20) for i in range(165)]
+            t_rnd = drv.rows()[-1]["wall_ms"]
+            y_base = 280 + (rnd - 1) * 140
+            targets = [(370 + (i % 55) * 6, y_base + (i // 55) * 40) for i in range(165)]
             for xy in targets:
                 drv.move(xy)
                 time.sleep(0.017)
             drv.present(comparison_active=True)
-            stats = _measure_comparison_preview_latency(drv.rows(), targets)
+            rnd_rows = [r for r in drv.rows() if r["wall_ms"] > t_rnd]
+            stats = _measure_comparison_preview_latency(rnd_rows, targets)
             for idx_s, val in enumerate(stats["samples_ms"]):
                 latency_rows_csv.append({"round": rnd, "sample_index": idx_s, "latency_ms": val})
             stats_out = {k: v for k, v in stats.items() if k != "samples_ms"}

@@ -907,12 +907,19 @@ void Viewport::camera_info(json& event) const {
         "new_part", "place_hinge", "fit_view", "close_contour", "back_point",
         "build_solid", "back_to_sketch", "confirm_hinge",
         "preset_alu", "preset_steel", "preset_sample",
-        "field_thickness", "field_density", "enter_coords"
+        "field_thickness", "field_density", "enter_coords",
+        "compare_open", "compare_close",
+        "compare_pick_a", "compare_pick_b", "compare_edit_a", "compare_edit_b",
+        "compare_run", "compare_retry", "compare_cancel_a", "compare_cancel_b", "compare_cancel_all",
+        "compare_field_x", "compare_field_y", "compare_apply_num", "compare_cancel_num"
     };
+    static_assert(std::size(names) == static_cast<size_t>(Overlay::compare_cancel_num) + 1,
+                  "Overlay enum and camera_info names[] must stay in sync");
     auto& layout = event["overlays"] = json::object();
     for (const auto& rect : overlays) {
-        const auto name = names[static_cast<size_t>(rect.area)];
-        if (*name) layout[name] = {rect.x, rect.y, rect.w, rect.h};
+        const auto idx = static_cast<size_t>(rect.area);
+        if (idx < std::size(names) && *names[idx])
+            layout[names[idx]] = {rect.x, rect.y, rect.w, rect.h};
     }
     event.update({{"eye", vector3(c.Eye)}, {"at", vector3(c.At)}, {"up", vector3(c.Up)},
                   {"fov", c.fov}, {"scene_origin_mm", scene_origin_mm}});

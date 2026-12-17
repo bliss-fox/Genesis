@@ -36,17 +36,20 @@ def test_exit5_viewer_comparison_module_and_driver_exist():
 def test_exit5_live_native_window_manual_comparison_e2e(tmp_path: Path):
     """Authorized live-window verification of blank-stage creation + manual comparison + isolation."""
     out = tmp_path / "window_stage1"
+    try:
+        import windows_capture  # noqa: F401
+        cmd = [sys.executable, "-B", str(WINDOW_DRIVER)]
+    except ImportError:
+        cmd = [
+            "uv", "run", "--no-project",
+            "--with", "windows-capture==2.0.1",
+            "--with", "pillow",
+            "--with", "numpy",
+            "--with", "scipy",
+            "python", "-B", str(WINDOW_DRIVER),
+        ]
     proc = subprocess.run(
-        [
-            sys.executable,
-            "-B",
-            str(WINDOW_DRIVER),
-            str(out),
-            "--viewer",
-            str(VIEWER_EXE),
-            "--cli",
-            str(WORLD_CLI),
-        ],
+        [*cmd, str(out), "--viewer", str(VIEWER_EXE), "--cli", str(WORLD_CLI)],
         capture_output=True,
         encoding="utf-8",
         timeout=300,
