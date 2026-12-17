@@ -253,7 +253,7 @@ def test_build_delivery_must_match_submission_even_without_a_run(tmp_path, field
         audit()
 
 
-def _prepare_legacy_case(src, dst, rows, monkeypatch, *, completed=False):
+def _prepare_legacy_case(src, dst, rows, monkeypatch, *, completed=False, fill_window_fields=True, version_product=None):
     """Prepare an offline copy of a synthetic sample for check_viewer.audit and recheck_m21c.audit."""
     from copy import deepcopy
     import numpy as np
@@ -262,6 +262,8 @@ def _prepare_legacy_case(src, dst, rows, monkeypatch, *, completed=False):
 
     dst.mkdir(parents=True, exist_ok=True)
     for name in ("input.json", "design-r1.json", "view.json", "run-1.json"):
+        if not (src / name).exists():
+            continue
         data = json.loads((src / name).read_bytes())
         if name == "view.json":
             data["mesh"]["part_id"] = "p"
@@ -288,22 +290,37 @@ def _prepare_legacy_case(src, dst, rows, monkeypatch, *, completed=False):
         expected["trajectory"]["status"] = "passed"
         expected["diagnostic"] = ""
 
+    ready_sm = next((r["sample_mode"] for r in rows if r.get("event") == "ready" and "sample_mode" in r), None)
     legacy_rows = []
     for row in rows:
         item = dict(row)
-        if item["event"] == "ready":
-            item.update(api="DX12", wicked="0.72.156", gpu="synthetic", slow_ms=0)
-        elif item["event"] == "present":
-            item.update(hover="", selected="", width=1440, height=900, dpi=96, target_hz=60)
+        if item.get("event") == "ready":
+            item.setdefault("api", "DX12")
+            item.setdefault("wicked", "0.72.156")
+            item.setdefault("gpu", "synthetic")
+            item.setdefault("slow_ms", 0)
+            if fill_window_fields:
+                item.setdefault("delay_result_ms", 0)
+        elif item.get("event") == "present":
+            item.setdefault("hover", "")
+            item.setdefault("selected", "")
+            item.setdefault("width", 1440)
+            item.setdefault("height", 900)
+            item.setdefault("dpi", 96)
+            item.setdefault("target_hz", 60)
+            if fill_window_fields and ready_sm is not None:
+                item.setdefault("sample_mode", ready_sm)
         legacy_rows.append(item)
     (dst / "events.jsonl").write_text("".join(wire(r) + "\n" for r in legacy_rows), encoding="utf-8")
 
-    bin_dir = dst.parent / "_bin"
+    bin_dir = dst / "_bin"
     bin_dir.mkdir(exist_ok=True)
     exe = bin_dir / "world_release.exe"
     dll = bin_dir / "world.dll"
     exe.write_bytes(b"stub-cli")
     dll.write_bytes(b"stub-dll")
+    if version_product is not None:
+        (bin_dir / "version.json").write_text(wire({"product": version_product}), encoding="utf-8")
 
     monkeypatch.setattr(check_viewer, "reference", lambda _exe, _path: deepcopy(expected))
     monkeypatch.setattr(check_viewer, "check_framing", lambda _row, _view: None)
@@ -561,11 +578,359 @@ def test_cancelled_full_primary_publication_lower_bound(tmp_path, dt, steps, ent
         invoke(bad)
 
 
-def test_unnumbered_m21_protocol_preserved(tmp_path):
-    from check_viewer import check_shutdown, match_report
+def _m21_fixture(folder, *, dt=375, steps=5):
+    """Build a genuine unnumbered M2.1c session strictly matching frozen 1560d69 schema."""
+    pose = dict(com_m=[0., 0., 0.], rotation_wxyz=[1., 0., 0., 0.])
+    geometry = dict(revision=1, com_m=pose["com_m"], local_com_m=[0., 0., 0.], origin_mm=[0., 0., 0.],
+                    mass_kg=0.1, inertia_kg_m2=[[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], backend="OCCT")
+    part = dict(id="p")
+    hinge = dict(id="h", pivot_mm=[0, 1, 0])
+    design = dict(part=part, hinge=hinge)
+    simulation = dict(step_us=dt, steps=steps)
+    inp = dict(design=design, simulation=simulation)
+    fingerprints = dict(design_fingerprint=hash_text(wire(design)), simulation_fingerprint=hash_text(wire(simulation)),
+                        experiment_fingerprint=hash_text(wire(inp)))
+    key = hash_text(wire([part, geometry, [], []]))
+    mesh = dict(part_id="p", vertices_mm=[], indices=[], geometry_key=key)
+    view = dict(**inp, **fingerprints, revision=1, geometry=geometry, frame="world_xy_midplane_z0", mesh=mesh)
+    snaps = [dict(pose, time_us=i * dt, omega_rad_s=0., velocity_m_s=[0.] * 3, omega_body_rad_s=[0.] * 3)
+             for i in range(steps + 1)]
+    clock = dict(actual_step_us=dt, requested_step_us=dt, end_us=steps * dt)
+    rec = dict(**inp, **fingerprints, revision=1, geometry=geometry, frame="world_xy_midplane_z0",
+               clock=clock, status="completed", snapshots=snaps, backend="Chrono", initial_alpha_rad_s2=0.0)
+    report = dict(records=[rec], diagnostic="",
+                  evaluation=dict(status="not_checked", revision=1),
+                  trajectory=dict(status="passed", revision=1))
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, data in (("input", inp), ("view", view), ("run-1", report)):
+        (folder / (name + ".json")).write_text(wire(data), encoding="utf-8")
 
-    rows = sample(tmp_path, completed=True)
-    report = json.loads((tmp_path / "run-1.json").read_bytes())
-    unnumbered = [{k: v for k, v in r.items() if k not in ("event_number", "sample_mode")} for r in rows]
-    check_shutdown(unnumbered)
-    assert match_report(report, report, [unnumbered[2]], release=unnumbered[3])[0] == "completed"
+    # Frozen 1560d69 M2.1c events: no event_number, sample_mode, design_state, closing_begin,
+    # geometry_revision, result_part_id, result_geometry_*, result_experiment_fingerprint, etc.
+    base_present = dict(
+        pose, event="present", revision=1, hover="", selected="",
+        target_hz=60, width=1440, height=900, dpi=96,
+        mouse_px=[0, 0], assist_mode="off", suggestion_id="", edit_mode="idle", edit_error="",
+        pivot_mm=[0., 1., 0.], draft_id=0, seq=0, overlays=[],
+    )
+    rows = [
+        dict(event="ready", run=0, generation=0, revision=1, wall_ms=1,
+             session="55-1", work_id="work-55-1", hwnd=1001, wicked="0.72.156",
+             assist_mode="off", provider="off", test_drag=False, gpu="synthetic",
+             api="DX12", vsync=False, slow_ms=0, delay_result_ms=0, input_error=""),
+        dict(event="start", run=1, generation=1, revision=1, wall_ms=2,
+             source="Chrono", run_id="55-1-1", work_id="work-55-1", part_id="p", hinge_id="h",
+             geometry_key=key, pivot_mm=[0., 1., 0.], **fingerprints),
+        dict(base_present, run=1, generation=1, wall_ms=3, state="running",
+             evaluation="incomplete", trajectory="incomplete",
+             time_us=dt * steps, published=steps + 1, skipped=steps - 1,
+             done=True, primary_finished=True),
+        dict(event="release", run=1, generation=1, revision=1, wall_ms=4,
+             reason="space", done=True, time_us=dt * steps, skipped=steps - 1),
+        dict(event="result", run=0, generation=2, revision=1, wall_ms=5,
+             result_run=1, status="completed", diagnostic="",
+             result_revision=1, result_generation=1, applied=True,
+             evaluation="not_checked", trajectory="passed"),
+        dict(base_present, run=0, generation=2, wall_ms=6, state="completed",
+             evaluation="not_checked", trajectory="passed",
+             time_us=0, published=0, skipped=0, done=False, primary_finished=False),
+        dict(event="close", run=0, generation=2, revision=1, wall_ms=7),
+    ]
+    return rows, report
+
+
+def test_unnumbered_m21_protocol_preserved(tmp_path, monkeypatch):
+    """Genuine frozen M2.1c unnumbered records continue to pass compatibility checks."""
+    from check_viewer import check_shutdown, is_numbered_session, match_report
+
+    src = tmp_path / "m21_src"
+    rows, report = _m21_fixture(src)
+    assert is_numbered_session(rows) is False
+    check_shutdown(rows, "m21")
+    assert match_report(report, report, [rows[2]], release=rows[3])[0] == "completed"
+
+    cv_fn, rc_fn = _prepare_legacy_case(src, tmp_path / "m21_leg", rows, monkeypatch,
+                                        completed=True, fill_window_fields=False,
+                                        version_product="Genesis M2.1c-fix")
+    cv_fn()
+    summary = rc_fn()
+    assert summary["counts"] == {"completed": 1}
+
+
+@pytest.mark.parametrize("regress_done", [False, True])
+@pytest.mark.parametrize("entry", ["is_numbered_session", "check_shutdown", "match_report", "check_viewer", "recheck_m21c"])
+def test_broken_m22_stripped_cannot_downgrade_to_m21(tmp_path, monkeypatch, entry, regress_done):
+    """R7-1: Stripping event_number & sample_mode from an M2.2 log must be rejected, not downgraded."""
+    from check_viewer import check_shutdown, is_numbered_session, match_report
+
+    src = tmp_path / "src"
+    src.mkdir()
+    ready, start, frame, release, result, idle, closing, close = sample(src, dt=375, steps=5, completed=True)
+    pre_frame = dict(frame, time_us=1875, published=6, skipped=4, primary_finished=True, done=False)
+    active_result = dict(result, run=1, generation=1, applied=True)
+    post_frame = dict(pre_frame, state="completed", evaluation="not_checked", trajectory="passed",
+                      primary_finished=True, done=not regress_done)
+    post_release = dict(release, time_us=1875, skipped=4, done=True)
+    numbered = sequence([ready, start, pre_frame, active_result, post_frame, post_release, idle, closing, close])
+    stripped = [{k: v for k, v in r.items() if k not in ("event_number", "sample_mode")} for r in numbered]
+    report = json.loads((src / "run-1.json").read_bytes())
+
+    if entry == "is_numbered_session":
+        with pytest.raises(ValueError, match=r"M2\.2|event_number|protocol"):
+            is_numbered_session(stripped)
+    elif entry == "check_shutdown":
+        with pytest.raises(ValueError, match=r"M2\.2|event_number|protocol"):
+            check_shutdown(stripped, "stripped")
+    elif entry == "match_report":
+        with pytest.raises(ValueError, match=r"M2\.2|event_number|protocol"):
+            match_report(report, report, [stripped[2], stripped[4]], release=stripped[5])
+    else:
+        cv_fn, rc_fn = _prepare_legacy_case(src, tmp_path / "leg", stripped, monkeypatch,
+                                            completed=True, fill_window_fields=False,
+                                            version_product="Genesis M2.2")
+        with pytest.raises(ValueError, match=r"M2\.2|event_number|protocol"):
+            cv_fn() if entry == "check_viewer" else rc_fn()
+
+
+@pytest.mark.parametrize("entry", ["check_viewer", "recheck_m21c"])
+def test_m22_protocol_contradictions_and_window_fields(tmp_path, monkeypatch, entry):
+    """R7-1: Client/folder/event protocol contradictions and missing window sample_mode are rejected."""
+    from check_viewer import check_shutdown
+
+    # 1. Genuine M2.1 log paired with M2.2 client version.json -> contradiction.
+    m21_src = tmp_path / "m21_src"
+    m21_rows, _ = _m21_fixture(m21_src)
+    cv_fn, rc_fn = _prepare_legacy_case(m21_src, tmp_path / "m21_vs_m22_cli", m21_rows, monkeypatch,
+                                        completed=True, fill_window_fields=False,
+                                        version_product="Genesis M2.2")
+    with pytest.raises(ValueError, match=r"M2\.2|event_number|protocol"):
+        cv_fn() if entry == "check_viewer" else rc_fn()
+
+    # 2. Genuine M2.1 log inside a folder carrying M2.2 design-r1.json artifact -> contradiction.
+    m21_with_design = tmp_path / "m21_dir_contradiction"
+    cv_fn, rc_fn = _prepare_legacy_case(m21_src, m21_with_design, m21_rows, monkeypatch,
+                                        completed=True, fill_window_fields=False,
+                                        version_product=None)
+    (m21_with_design / "design-r1.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"M2\.2|event_number|protocol"):
+        cv_fn() if entry == "check_viewer" else rc_fn()
+
+    # 3. M2.2 numbered log paired with M2.1 client version.json -> contradiction.
+    m22_src = tmp_path / "m22_src"
+    m22_src.mkdir()
+    m22_rows = sample(m22_src, dt=375, steps=5, completed=True)
+    m22_rows[2].update(time_us=1875, published=6, skipped=4, primary_finished=True, done=False)
+    m22_rows[3].update(time_us=1875, skipped=4)
+    cv_fn, rc_fn = _prepare_legacy_case(m22_src, tmp_path / "m22_vs_m21_cli", m22_rows, monkeypatch,
+                                        completed=True, version_product="Genesis M2.1c-fix")
+    with pytest.raises(ValueError, match=r"contradiction|M2\.1|M2\.2|protocol"):
+        cv_fn() if entry == "check_viewer" else rc_fn()
+
+    # 4. Numbered M2.2 window log missing sample_mode on present -> rejected.
+    cv_fn, rc_fn = _prepare_legacy_case(m22_src, tmp_path / "m22_missing_sm", m22_rows, monkeypatch,
+                                        completed=True, fill_window_fields=False,
+                                        version_product="Genesis M2.2")
+    with pytest.raises(ValueError, match=r"sample_mode|delay_result_ms"):
+        cv_fn() if entry == "check_viewer" else rc_fn()
+
+    # 5. sample_mode on an event other than ready/present -> rejected by check_shutdown.
+    bad_sm = [dict(r) for r in m22_rows]
+    bad_sm[1]["sample_mode"] = True
+    with pytest.raises(ValueError, match=r"sample_mode"):
+        check_shutdown(bad_sm, "bad_sm")
+
+    # 6. Unnumbered log with unknown event kind -> never silently downgraded to M2.1.
+    bad_kind = [dict(r) for r in m21_rows]
+    bad_kind.insert(-1, dict(event="mystery_event", run=0, generation=2, revision=1, wall_ms=6.5))
+    with pytest.raises(ValueError, match=r"mystery_event|unknown|protocol"):
+        check_shutdown(bad_kind, "bad_kind")
+
+
+@pytest.mark.parametrize("delay_ms", [1, 900])
+@pytest.mark.parametrize("entry", ["explicit_history", "check_viewer", "recheck_m21c"])
+def test_positive_delay_forbids_active_settlement_across_all_entries(tmp_path, monkeypatch, delay_ms, entry):
+    """R7-2: Positive ready.delay_result_ms cannot settle an active run before release."""
+    src = tmp_path / "src"
+    src.mkdir()
+    ready, start, frame, release, result, idle, closing, close = sample(src, dt=375, steps=5, completed=True)
+    pre_frame = dict(frame, time_us=1875, published=6, skipped=4, primary_finished=True, done=False)
+    active_result = dict(result, run=1, generation=1, applied=True)
+    post_frame = dict(pre_frame, state="completed", evaluation="not_checked", trajectory="passed",
+                      primary_finished=True, done=True)
+    post_release = dict(release, time_us=1875, skipped=4, done=True)
+
+    def invoke(case_rows, tag):
+        if entry == "explicit_history":
+            return explicit_history(src, case_rows, case_rows[0])
+        cv_fn, rc_fn = _prepare_legacy_case(src, tmp_path / f"leg-{tag}", case_rows, monkeypatch, completed=True)
+        return cv_fn() if entry == "check_viewer" else rc_fn()
+
+    # Zero delay active settlement remains legal.
+    ok_rows = sequence([dict(ready, delay_result_ms=0), start, pre_frame, active_result,
+                        post_frame, post_release, idle, closing, close])
+    invoke(ok_rows, "ok")
+
+    # Positive delay active settlement must fail at the result event citing ready's delay_result_ms.
+    bad_rows = sequence([dict(ready, delay_result_ms=delay_ms), start, pre_frame, active_result,
+                         post_frame, post_release, idle, closing, close])
+    with pytest.raises(ValueError, match=rf"55-1-1.*event 4.*delay_result_ms={delay_ms}|55-1-1.*event 4.*event 1.*delay_result_ms"):
+        invoke(bad_rows, "bad")
+
+
+def test_delay_result_ms_contract_and_legal_delayed_paths(tmp_path, monkeypatch):
+    """R7-2: Strict integer/range check on ready.delay_result_ms, while preserving legal delayed paths."""
+    src = tmp_path / "src"
+    src.mkdir()
+    ready, start, frame, release, result, idle, closing, close = sample(src, dt=375, steps=5, completed=True)
+
+    # 1. Invalid types/values for ready.delay_result_ms must be rejected strictly (bool is not int).
+    for bad_val in (True, False, -1, 60001, 1.0, "1", None):
+        bad_rows = sequence([dict(ready, delay_result_ms=bad_val), start, frame, release, result, idle, closing, close])
+        with pytest.raises(ValueError, match=r"event 1.*delay_result_ms"):
+            explicit_history(src, bad_rows, bad_rows[0])
+
+    # 2. Missing ready.delay_result_ms in a full-window audit must be rejected.
+    win_rows = sequence([ready, start, dict(frame, time_us=1875, published=6, skipped=4, primary_finished=True),
+                         dict(release, time_us=1875, skipped=4), result, idle, closing, close])
+    for r in win_rows:
+        if r["event"] == "present":
+            r["sample_mode"] = True
+    cv_fn, rc_fn = _prepare_legacy_case(src, tmp_path / "no_delay_field", win_rows, monkeypatch,
+                                        completed=True, fill_window_fields=False)
+    with pytest.raises(ValueError, match=r"delay_result_ms"):
+        cv_fn()
+    with pytest.raises(ValueError, match=r"delay_result_ms"):
+        rc_fn()
+
+    # 3. Legal positive delay (900 ms) settled AFTER release (retired, applied=True).
+    retired_ok = sequence([dict(ready, delay_result_ms=900), start, frame, release, result, idle, closing, close])
+    assert len(explicit_history(src, retired_ok, retired_ok[0])) == 1
+
+    # 4. Legal positive delay (900 ms) revoked on focus + release -> cancelled retired result (applied=False).
+    rev_dir = tmp_path / "rev"
+    rev_dir.mkdir()
+    r0, st0, fr0, rel0, rev0, res0, id0, cl0, cls0 = sample(rev_dir, count=4, revoked=True)
+    fr0 = dict(fr0, time_us=2 * 375, published=3, skipped=1)
+    rel0 = dict(rel0, reason="focus", time_us=2 * 375, skipped=1)
+    rev_active = dict(rev0, run=1, generation=1)
+    rev_rows = sequence([dict(r0, delay_result_ms=900), st0, fr0, rev_active, rel0, res0, id0, cl0, cls0])
+    assert len(explicit_history(rev_dir, rev_rows, rev_rows[0])) == 1
+
+    # 5. Legal positive delay (900 ms) late retired run 1 arriving during active run 2.
+    late_dir = tmp_path / "late"
+    late_dir.mkdir()
+    r0, st0, fr0, rel0, res0, id0, cl0, cls0 = sample(late_dir, count=4)
+    (late_dir / "run-2.json").write_bytes((late_dir / "run-1.json").read_bytes())
+    fr0 = dict(fr0, time_us=2 * 375, published=3, skipped=1)
+    rel0 = dict(rel0, time_us=2 * 375, skipped=1)
+    st2 = dict(st0, run=2, generation=3, run_id="55-1-2")
+    fr2 = dict(fr0, run=2, generation=3, time_us=0, published=1, skipped=0)
+    late1 = dict(res0, run=2, generation=3, applied=False, reason="stale")
+    rel2 = dict(rel0, run=2, generation=3, time_us=0, skipped=0)
+    res2 = dict(res0, result_run=2, run_id="55-1-2", result_generation=3, generation=4, applied=True)
+    late_rows = sequence([dict(r0, delay_result_ms=900), st0, fr0, rel0, st2, fr2, late1, rel2, res2,
+                          dict(id0, generation=4), dict(cl0, generation=5), dict(cls0, generation=5)])
+    assert len(explicit_history(late_dir, late_rows, late_rows[0])) == 2
+
+    # 6. Legal positive delay (900 ms) cleaned up on window close (closing_begin -> revoke -> release -> result -> close).
+    close_dir = tmp_path / "close_clean"
+    close_dir.mkdir()
+    r0, st0, fr0, rel0, rev0, res0, _id0, cl0, cls0 = sample(close_dir, count=4, revoked=True)
+    fr0 = dict(fr0, time_us=2 * 375, published=3, skipped=1)
+    close_rows = sequence([
+        dict(r0, delay_result_ms=900), st0, fr0,
+        dict(cl0, run=1, generation=2, reason="close"),
+        dict(rev0, run=1, generation=2, reason="close"),
+        dict(rel0, run=1, generation=2, reason="close", time_us=2 * 375, skipped=1),
+        dict(res0, run=0, generation=3, applied=False, reason="close"),
+        dict(cls0, run=0, generation=3),
+    ])
+    assert len(explicit_history(close_dir, close_rows, close_rows[0])) == 1
+
+
+@pytest.mark.parametrize("dt,steps", [(375, 5), (500, 4)])
+@pytest.mark.parametrize("entry", ["explicit_history", "check_viewer", "recheck_m21c"])
+def test_active_completed_settlement_requires_final_slot_across_all_entries(tmp_path, monkeypatch, dt, steps, entry):
+    """R7-3: After active completed settlement is applied, subsequent active presents must show final slot."""
+    total = steps + 1
+    penult_us = (steps - 1) * dt
+    final_us = steps * dt
+    src = tmp_path / "src"
+    src.mkdir()
+    ready, start, frame, release, result, idle, closing, close = sample(src, dt=dt, steps=steps, completed=True)
+    ready = dict(ready, delay_result_ms=0)
+    pre = dict(frame, time_us=penult_us, published=steps, skipped=max(0, steps - 2),
+               primary_finished=True, done=False)
+    settled = dict(result, run=1, generation=1, applied=True)
+    post_ok = dict(pre, state="completed", evaluation="not_checked", trajectory="passed",
+                   time_us=final_us, published=total, done=True, primary_finished=True)
+    rel = dict(release, time_us=final_us, skipped=pre["skipped"], done=True)
+
+    def invoke(case_rows, tag):
+        if entry == "explicit_history":
+            return explicit_history(src, case_rows, case_rows[0])
+        cv_fn, rc_fn = _prepare_legacy_case(src, tmp_path / f"leg-{tag}", case_rows, monkeypatch, completed=True)
+        return cv_fn() if entry == "check_viewer" else rc_fn()
+
+    good = sequence([ready, start, pre, settled, post_ok, post_ok, rel, idle, closing, close])
+    invoke(good, "ok")
+
+    lag = sequence([ready, start, pre, settled, dict(post_ok, time_us=penult_us), post_ok, rel, idle, closing, close])
+    with pytest.raises(ValueError, match=rf"55-1-1.*event 5.*time_us.*{final_us}.*result event 4.*{penult_us}"):
+        invoke(lag, "lag")
+
+
+def test_active_settlement_final_slot_boundaries_and_preservations(tmp_path):
+    """R7-3: First present after settlement must also show final slot; preserve non-settled/failure/cross-run paths."""
+    # 1. Active completed settlement with no prior active present: first present showing 0 must be rejected.
+    no_prior_dir = tmp_path / "no_prior"
+    no_prior_dir.mkdir()
+    ready, start, frame, release, result, idle, closing, close = sample(no_prior_dir, dt=375, steps=5, completed=True)
+    ready = dict(ready, delay_result_ms=0)
+    settled = dict(result, run=1, generation=1, applied=True)
+    post_zero = dict(frame, state="completed", evaluation="not_checked", trajectory="passed",
+                     time_us=0, published=6, skipped=0, done=True, primary_finished=True)
+    rel_zero = dict(release, time_us=0, skipped=0, done=True)
+    bad_first = sequence([ready, start, settled, post_zero, rel_zero, idle, closing, close])
+    with pytest.raises(ValueError, match=r"55-1-1.*event 4.*time_us.*1875.*result event 3.*0"):
+        explicit_history(no_prior_dir, bad_first, bad_first[0])
+
+    # 2. Non-terminal present observing done=True and published=N BEFORE any result event (read-then-sample race).
+    race_dir = tmp_path / "race"
+    race_dir.mkdir()
+    ready, start, frame, release, result, idle, closing, close = sample(race_dir, dt=375, steps=5, completed=True)
+    ready = dict(ready, delay_result_ms=0)
+    race_frame = dict(frame, time_us=1500, published=6, skipped=3, primary_finished=True, done=True)
+    race_rel = dict(release, time_us=1500, skipped=3, done=True)
+    race_rows = sequence([ready, start, race_frame, race_rel, result, idle, closing, close])
+    assert len(explicit_history(race_dir, race_rows, race_rows[0])) == 1
+
+    # 3. Zero-step (steps=0) active completed settlement: final_us=0 passes.
+    zero_dir = tmp_path / "zero"
+    zero_dir.mkdir()
+    r0, st0, fr0, rel0, res0, id0, cl0, cls0 = sample(zero_dir, count=1, dt=250, steps=0, completed=True)
+    r0 = dict(r0, delay_result_ms=0)
+    z_rows = sequence([r0, st0, dict(res0, run=1, generation=1, applied=True),
+                       dict(fr0, state="completed", evaluation="not_checked", trajectory="passed",
+                            time_us=0, published=1, skipped=0, done=True, primary_finished=True),
+                       dict(rel0, time_us=0, skipped=0, done=True), id0, cl0, cls0])
+    assert len(explicit_history(zero_dir, z_rows, z_rows[0])) == 1
+
+    # 4. Run 2 after run 1 had active completed settlement must NOT inherit run 1's final-slot requirement.
+    two_dir = tmp_path / "two_runs"
+    two_dir.mkdir()
+    r0, st0, fr0, rel0, res0, id0, cl0, cls0 = sample(two_dir, dt=375, steps=5, completed=True)
+    (two_dir / "run-2.json").write_bytes((two_dir / "run-1.json").read_bytes())
+    r0 = dict(r0, delay_result_ms=0)
+    pre1 = dict(fr0, time_us=1500, published=5, skipped=3, primary_finished=True, done=False)
+    res1 = dict(res0, run=1, generation=1, applied=True)
+    post1 = dict(pre1, state="completed", evaluation="not_checked", trajectory="passed",
+                 time_us=1875, published=6, done=True, primary_finished=True)
+    rel1 = dict(rel0, time_us=1875, skipped=3, done=True)
+    st2 = dict(st0, run=2, generation=3, run_id="55-1-2")
+    fr2 = dict(fr0, run=2, generation=3, time_us=0, published=0, skipped=0, primary_finished=False, done=False)
+    rel2 = dict(rel0, run=2, generation=3, time_us=0, skipped=0, done=False)
+    res2 = dict(res0, result_run=2, run_id="55-1-2", result_generation=3, generation=4, applied=True)
+    two_rows = sequence([r0, st0, pre1, res1, post1, rel1, id0, st2, fr2, rel2, res2,
+                         dict(id0, generation=4), dict(cl0, generation=5), dict(cls0, generation=5)])
+    assert len(explicit_history(two_dir, two_rows, two_rows[0])) == 2

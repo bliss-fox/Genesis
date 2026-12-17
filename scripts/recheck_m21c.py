@@ -17,7 +17,7 @@ import sys
 import zipfile
 
 from check_viewer import (ROOT, check_shutdown, check_trial_chronology, decode, digest,
-                          is_numbered_session, match_report, read, reference, require)
+                          match_report, read, reference, require)
 
 APP = ROOT / "build/world_viewer/Genesis.exe"
 CLI = ROOT / "build/world/world_release.exe"
@@ -147,8 +147,8 @@ def audit(roots, exe):
             seen.add(folder.resolve())
             events = rows(log)
             require(events and events[-1]["event"] == "close", f"incomplete session {folder}")
-            numbered = is_numbered_session(events)
-            check_shutdown(events, folder.name)
+            protocol = check_shutdown(events, folder.name, folder=folder, exe=exe, strict_window=True)
+            numbered = protocol == "m22"
             releases = {e["run"]: e for e in events if e["event"] == "release"}
             starts = [e for e in events if e["event"] == "start"]
             finished = [e for e in events if e["event"] == "result"]

@@ -90,8 +90,221 @@ def _expect(row, where, name, expected):
             f"{where} {row['event']}.{name} expected {expected!r}, actual {actual!r}")
 
 
-def is_numbered_session(events):
-    return any("event_number" in row or "sample_mode" in row for row in events)
+M21_COMMON_KEYS = frozenset({"event", "run", "generation", "revision", "wall_ms"})
+M21_EVENT_KEYS = {
+    "ready": M21_COMMON_KEYS | {
+        "session", "work_id", "hwnd", "wicked", "assist_mode", "provider",
+        "test_drag", "gpu", "api", "vsync", "slow_ms", "delay_result_ms", "input_error",
+    },
+    "start": M21_COMMON_KEYS | {
+        "source", "run_id", "work_id", "part_id", "hinge_id", "geometry_key",
+        "design_fingerprint", "simulation_fingerprint", "experiment_fingerprint", "pivot_mm",
+    },
+    "release": M21_COMMON_KEYS | {"reason", "done", "time_us", "skipped"},
+    "result": M21_COMMON_KEYS | {
+        "result_run", "status", "diagnostic", "result_revision", "result_generation",
+        "applied", "evaluation", "trajectory",
+    },
+    "present": M21_COMMON_KEYS | {
+        "time_us", "done", "primary_finished", "published", "skipped", "target_hz",
+        "width", "height", "dpi", "state", "mouse_px", "hover", "selected",
+        "evaluation", "trajectory", "assist_mode", "suggestion_id", "suggestion_mm",
+        "suggestion_px", "edit_mode", "edit_error", "pivot_mm", "draft_id", "seq",
+        "draft_mm", "draft_px", "request_id", "received_moves", "free_marker_bounds",
+        "free_readout_rect", "suggestion_rect", "candidate_marker_bounds",
+        "origin_label_rect", "fixed_hud_rects", "layout_ms", "layout_avoided",
+        "candidate_visible", "candidate_occluded", "candidate_acceptable",
+        "suppression_reason", "field", "buffer", "composing", "com_m", "rotation_wxyz",
+        "at", "axis_px", "com_px", "eye", "fov", "gravity_px", "overlays", "pin_px",
+        "up", "vertex_index", "vertex_px",
+    },
+    "close": M21_COMMON_KEYS,
+    "pick": M21_COMMON_KEYS | {"x", "y", "id"},
+    "pointer_up": M21_COMMON_KEYS | {"x", "y", "grabbed"},
+    "edit_begin": M21_COMMON_KEYS | {
+        "work_id", "part_id", "hinge_id", "geometry_key", "design_fingerprint",
+        "simulation_fingerprint", "experiment_fingerprint", "pivot_mm",
+        "draft_id", "mode", "grab_mm", "x", "y", "normal",
+    },
+    "preview": M21_COMMON_KEYS | {"draft_id", "seq", "input_ms", "x", "y", "draft_mm", "injected"},
+    "edit_cancel": M21_COMMON_KEYS | {"draft_id", "reason"},
+    "edit_reject": M21_COMMON_KEYS | {"draft_id", "reason"},
+    "commit": M21_COMMON_KEYS | {
+        "work_id", "part_id", "hinge_id", "geometry_key", "design_fingerprint",
+        "simulation_fingerprint", "experiment_fingerprint", "pivot_mm",
+        "action", "source", "request_id", "base_revision", "draft_id",
+    },
+    "key_message": M21_COMMON_KEYS | {"message", "vk", "scan", "count", "repeat", "ime_vk", "layout"},
+    "text_message": M21_COMMON_KEYS | {"message", "value", "flags"},
+    "assist_mode": M21_COMMON_KEYS | {"assist_mode"},
+    "assist_preference": M21_COMMON_KEYS | {"draft_id", "preference"},
+    "assist_request": M21_COMMON_KEYS | {
+        "work_id", "part_id", "hinge_id", "geometry_key", "design_fingerprint",
+        "simulation_fingerprint", "experiment_fingerprint", "assist_mode", "base_revision",
+        "candidate_version", "candidates", "context", "context_fingerprint", "draft_id",
+        "interaction_generation", "provider", "request_id", "seq", "stable_ms", "timeout_ms",
+    },
+    "assist_reply": M21_COMMON_KEYS | {
+        "request_id", "status", "provider", "raw", "model_intent", "inference_ms", "elapsed_ms",
+    },
+    "assist_visible": M21_COMMON_KEYS | {
+        "request_id", "candidate_id", "latency_ms", "request_to_present_ms",
+    },
+    "assist_invalidate": M21_COMMON_KEYS | {"request_id", "reason", "visible", "pending"},
+}
+M22_ONLY_EVENT_KINDS = frozenset({
+    "closing_begin", "result_revoke", "result_held", "assist_held",
+    "build_begin", "build_delivery", "build_result", "build_cancel", "build_held", "build_pickable",
+    "gpu_stage", "gpu_retire",
+    "creation_begin", "creation_cancel", "creation_reject",
+    "sketch_hover", "sketch_point", "sketch_preview", "sketch_pop", "sketch_closed", "sketch_reopen",
+    "extrude_preview", "extrude_fields", "material_select",
+    "thickness_drag_begin", "thickness_motion", "thickness_drag_end", "thickness_drag_revert",
+    "hinge_place_begin", "hinge_preview",
+})
+M22_SHARED_EXTRA_KEYS = {
+    "ready": frozenset({"design_state", "event_number", "sample_mode", "startup_ms"}),
+    "start": frozenset({"design_state", "event_number", "geometry_revision"}),
+    "commit": frozenset({
+        "design_state", "event_number", "formal_part_count", "geometry_revision",
+        "hinge_outside_part", "scene_object_count",
+    }),
+    "edit_begin": frozenset({"design_state", "event_number", "geometry_revision"}),
+    "result": frozenset({
+        "event_number", "reason", "result_experiment_fingerprint", "result_geometry_key",
+        "result_geometry_revision", "result_part_id", "run_id", "work_id",
+    }),
+    "present": frozenset({
+        "body_buffer_bytes", "body_entity", "body_layer", "body_renderable",
+        "can_redo", "can_undo", "creation_density_confirmed", "creation_density_kg_m3",
+        "creation_density_source", "creation_draft_id", "creation_numeric",
+        "creation_points", "creation_received_moves", "creation_seq", "creation_stage",
+        "creation_thickness_mm", "design_state", "event_number", "formal_part_count",
+        "frame_timing", "geometry_key", "geometry_revision", "hinge_face_side",
+        "hinge_id", "hinge_outside_part", "hinge_pinned", "hinge_preview_mm",
+        "hinge_readout_rect", "part_id", "sample_mode", "scene_material_count",
+        "scene_mesh_count", "scene_object_count", "scene_origin_mm", "status_notice",
+        "transient_hud_rects",
+    }),
+}
+M22_BREP_GEOMETRY_KEYS = frozenset({"brep_valid", "solid_count", "volume_mm3"})
+
+
+def _client_protocol(exe, label):
+    if exe is None:
+        return None, None
+    version_path = Path(exe).with_name("version.json")
+    if not version_path.is_file():
+        return None, None
+    version = read(version_path)
+    product = version.get("product")
+    if product == "Genesis M2.2":
+        return "m22", f"client version.json product={product!r}"
+    if isinstance(product, str) and product.startswith("Genesis M2.1"):
+        return "m21", f"client version.json product={product!r}"
+    raise ValueError(f"{label}: unsupported client product {product!r} in {version_path}")
+
+
+def _folder_m22_markers(folder):
+    if folder is None:
+        return []
+    folder = Path(folder)
+    markers = []
+    if any(folder.glob("design-r*.json")):
+        markers.append("design-r*.json")
+    for name in ("runtime.json", "source.json"):
+        if (folder / name).is_file():
+            markers.append(name)
+    for vp in sorted(folder.glob("view*.json")):
+        if vp.name == "view.json" or (vp.name.startswith("view-") and vp.name.endswith(".json")):
+            view = read(vp)
+            if "state" in view or (M22_BREP_GEOMETRY_KEYS & set(view.get("geometry", {}))):
+                markers.append(f"{vp.name}(M2.2 metadata)")
+                break
+    return markers
+
+
+def session_protocol(events, *, folder=None, exe=None, label="session"):
+    """Make one consistent protocol classification ('m22' or 'm21') per session.
+
+    Uses trusted client version metadata, session folder artifacts, and exact frozen
+    M2.1 vs M2.2 event schemas. Damaged or contradictory M2.2 sessions are rejected
+    explicitly rather than downgraded to the unnumbered M2.1 compatibility path.
+    """
+    require(isinstance(events, (list, tuple)) and events, f"{label}: empty or invalid event stream")
+    client_proto, client_note = _client_protocol(exe, label)
+    folder_markers = _folder_m22_markers(folder)
+
+    event_markers = []
+    seen_markers = set()
+    missing_event_number = None
+
+    def mark(tag):
+        if tag not in seen_markers:
+            seen_markers.add(tag)
+            event_markers.append(tag)
+
+    for idx, row in enumerate(events, 1):
+        require(isinstance(row, dict) and type(row.get("event")) is str and row["event"],
+                f"{label}: invalid event row {idx}")
+        kind = row["event"]
+        if kind in M22_ONLY_EVENT_KINDS:
+            mark(f"event:{kind}")
+        elif kind not in M21_EVENT_KEYS:
+            raise ValueError(f"{label}: unknown event kind {kind!r} at row {idx}; cannot classify protocol")
+        else:
+            extra = set(row.keys()) - M21_EVENT_KEYS[kind]
+            if extra:
+                allowed_m22 = M22_SHARED_EXTRA_KEYS.get(kind, frozenset()) | {"event_number"}
+                unknown = extra - allowed_m22
+                require(not unknown,
+                        f"{label}: unexpected field(s) {sorted(unknown)} on {kind} event at row {idx}; "
+                        "cannot downgrade to M2.1")
+                for key in sorted(extra):
+                    mark(f"{kind}.{key}")
+        if "event_number" not in row and missing_event_number is None:
+            missing_event_number = (idx, kind)
+
+    m22_markers = []
+    if client_proto == "m22":
+        m22_markers.append(client_note)
+    m22_markers.extend(f"folder:{m}" for m in folder_markers)
+    m22_markers.extend(event_markers)
+
+    if client_proto == "m21" and m22_markers:
+        raise ValueError(
+            f"{label}: protocol contradiction between {client_note} and M2.2 markers "
+            f"({', '.join(m22_markers[:6])})"
+        )
+    if m22_markers:
+        if missing_event_number is not None:
+            row_idx, row_kind = missing_event_number
+            raise ValueError(
+                f"{label}: broken M2.2 protocol ({', '.join(m22_markers[:6])}): "
+                f"missing event_number at row {row_idx} ({row_kind}); cannot downgrade to M2.1"
+            )
+        return "m22"
+
+    # Genuine unnumbered M2.1 session: verify core frozen M2.1 structure before accepting compatibility.
+    readies = [row for row in events if row["event"] == "ready"]
+    require(len(readies) == 1 and type(readies[0].get("session")) is str and readies[0]["session"]
+            and type(readies[0].get("work_id")) is str and readies[0]["work_id"],
+            f"{label}: invalid M2.1 ready event")
+    require(events[-1]["event"] == "close", f"{label}: incomplete M2.1 session without terminal close")
+    for idx, row in enumerate(events, 1):
+        require(M21_COMMON_KEYS <= row.keys(),
+                f"{label}: incomplete M2.1 event at row {idx} ({row['event']})")
+        for key in ("run", "generation", "revision"):
+            require(type(row[key]) is int,
+                    f"{label}: invalid M2.1 {key} at row {idx}, actual {row[key]!r}")
+        stamp = row["wall_ms"]
+        require(type(stamp) in (int, float) and math.isfinite(stamp) and stamp >= 0,
+                f"{label}: invalid M2.1 wall_ms at row {idx}, actual {stamp!r}")
+    return "m21"
+
+
+def is_numbered_session(events, *, folder=None, exe=None, label="session"):
+    return session_protocol(events, folder=folder, exe=exe, label=label) == "m22"
 
 
 def check_release(row, record, done, where):
@@ -102,7 +315,7 @@ def check_release(row, record, done, where):
         require(not row["done"], f"{where}: release.done expected False for cancelled, actual True")
 
 
-def check_present_tick(row, record, prior, where):
+def check_present_tick(row, record, prior, where, *, settled_result_event=None):
     """The UI reads the slot, primary_finished, done and published in that order."""
     frames = record["snapshots"]
     sim = record["simulation"]
@@ -141,6 +354,14 @@ def check_present_tick(row, record, prior, where):
         earliest = frames[0]["time_us"] + max(0, published - 1) * step
         require(t >= earliest, f"{where}: present.time_us expected >= {earliest}, actual {t}, "
                 f"previous event {prior['event_number']} published={published}")
+
+    if settled_result_event is not None:
+        # main.cpp calls harvest(false) before active->read_latest(frame), and trial.hpp publishes
+        # all steps+1 slots with release semantics before setting done=true.
+        final_us = steps * step
+        require(t == final_us,
+                f"{where}: present.time_us expected final slot {final_us} "
+                f"after active completed result event {settled_result_event}, actual {t!r}")
 
     # trial.hpp sets primary_finished=true before publishing slot N-1, and main.cpp calls
     # read_latest() before sampling primary_finished. Exclude truncated reports and steps==0.
@@ -236,6 +457,7 @@ def check_trial_chronology(rows, records, *, on_present=None):
                 "done": False,
                 "primary_finished_src": None,
                 "done_src": None,
+                "active_completed_result_event": None,
             }
             state = "running"
             evaluation = trajectory = "incomplete"
@@ -256,6 +478,8 @@ def check_trial_chronology(rows, records, *, on_present=None):
             if not tstate["primary_finished"]:
                 tstate["primary_finished"] = True
                 tstate["primary_finished_src"] = ("result", row["event_number"])
+            if rid == target and row["applied"] is True and row["status"] == "completed":
+                tstate["active_completed_result_event"] = row["event_number"]
             if row["applied"]:
                 state, evaluation, trajectory = row["status"], row["evaluation"], row["trajectory"]
                 stop_context = None
@@ -316,7 +540,10 @@ def check_trial_chronology(rows, records, *, on_present=None):
             record = records[rid]
             step = record["simulation"]["step_us"]
             prior = rstate["prior"]
-            check_present_tick(row, record, prior, where)
+            check_present_tick(
+                row, record, prior, where,
+                settled_result_event=rstate["active_completed_result_event"],
+            )
             previous = prior["time_us"] if prior else 0
             rstate["skipped"] += max(0, (row["time_us"] - previous) // step - 1)
             _expect(row, where, "skipped", rstate["skipped"])
@@ -362,13 +589,32 @@ def match_report(raw, expected, displayed, *, release=None, session=None):
         scope = f"session {session} run_id {session}-{run}" if session else f"run {run}"
         return f"{scope} event {row['event_number']}"
 
-    prior = None
-    for row in displayed:
-        if "event_number" in row:  # M2.2 numbered trace
-            check_present_tick(row, record, prior, location(row))
-            prior = row
-    if release is not None and "event_number" in release:
-        check_release(release, record, prior is not None and prior["done"], location(release))
+    trace_rows = [*displayed, *([release] if release is not None else [])]
+    if trace_rows:
+        m22_trace = bool(M22_BREP_GEOMETRY_KEYS & set(record.get("geometry", {})))
+        for row in trace_rows:
+            require(isinstance(row, dict) and type(row.get("event")) is str, "invalid trace row in match_report")
+            kind = row["event"]
+            if kind in M21_EVENT_KEYS:
+                extra = set(row.keys()) - M21_EVENT_KEYS[kind]
+                if extra:
+                    allowed = M22_SHARED_EXTRA_KEYS.get(kind, frozenset()) | {"event_number"}
+                    unknown = extra - allowed
+                    require(not unknown, f"unexpected field(s) {sorted(unknown)} on {kind} event in match_report")
+                    m22_trace = True
+            else:
+                require(kind in M22_ONLY_EVENT_KINDS, f"unknown event kind {kind!r} in match_report")
+                m22_trace = True
+        if m22_trace:
+            for row in trace_rows:
+                require("event_number" in row and type(row["event_number"]) is int,
+                        f"broken M2.2 protocol in match_report: missing or invalid event_number on {row['event']}")
+            prior = None
+            for row in displayed:
+                check_present_tick(row, record, prior, location(row))
+                prior = row
+            if release is not None:
+                check_release(release, record, prior is not None and prior["done"], location(release))
     if record["status"] == "cancelled":
         require(not displayed or displayed[-1]["time_us"] <= sample[-1]["time_us"],
                 "displayed beyond cancellation")
@@ -403,12 +649,14 @@ def check_event_types(row, where):
                 f"{where}: present.primary_finished must be boolean, actual {row.get('primary_finished')!r}")
 
 
-def check_authority(events, label):
+def check_authority(events, label, *, strict_window=False):
     """Replay generation changes. Normal Space release grants just one final settlement."""
     starts, revoked, results = {}, {}, set()
     active = generation = 0
     closing = False
-    ready, = (r for r in events if r["event"] == "ready")
+    readies = [r for r in events if r["event"] == "ready"]
+    require(len(readies) == 1, f"{label}: expected exactly one ready event, actual {len(readies)}")
+    ready = readies[0]
     session = ready["session"]
     revision = ready["revision"]
     require(not any(r["event"] in {"commit", "start", "closing_begin"} for r in events[:events.index(ready)]),
@@ -416,6 +664,15 @@ def check_authority(events, label):
     parts = session.split("-")
     require(len(parts) == 2 and all(p.isascii() and p.isdecimal() for p in parts), f"{label}: invalid session")
     require(ready["work_id"] == "work-" + session, f"{label}: work_id")
+    ready_event_number = events.index(ready) + 1
+    if "sample_mode" in ready or strict_window:
+        require(type(ready.get("sample_mode")) is bool,
+                f"session {session} {label} event {ready_event_number}: ready.sample_mode expected bool, "
+                f"actual {ready.get('sample_mode')!r}")
+        session_sample_mode = ready["sample_mode"]
+    else:
+        session_sample_mode = None
+    delay_result_ms = 0
     for i, row in enumerate(events, 1):
         kind = row["event"]
         owner = row.get("result_run", row.get("run"))
@@ -427,6 +684,28 @@ def check_authority(events, label):
             if key in row:
                 require(type(row[key]) is int, f"{where}: {key} must be an integer, actual {row[key]!r}")
         require(row.get("event_number") == i, f"{where}: event order/gap, actual {row.get('event_number')!r}")
+        if kind == "ready":
+            if "delay_result_ms" in row or strict_window:
+                val = row.get("delay_result_ms")
+                require(type(val) is int and 0 <= val <= 60000,
+                        f"{where}: ready.delay_result_ms expected integer 0..60000, actual {val!r}")
+                delay_result_ms = val
+            if strict_window:
+                require(type(row.get("design_state")) is str and row["design_state"],
+                        f"{where}: ready.design_state expected non-empty string, actual {row.get('design_state')!r}")
+        elif kind == "present":
+            if strict_window:
+                require("sample_mode" in row and row["sample_mode"] is session_sample_mode,
+                        f"{where}: present.sample_mode expected {session_sample_mode!r}, actual {row.get('sample_mode')!r}")
+                require(type(row.get("design_state")) is str and row["design_state"],
+                        f"{where}: present.design_state expected non-empty string, actual {row.get('design_state')!r}")
+            elif "sample_mode" in row:
+                require(type(row["sample_mode"]) is bool
+                        and (session_sample_mode is None or row["sample_mode"] is session_sample_mode),
+                        f"{where}: present.sample_mode mismatch, actual {row['sample_mode']!r}")
+        else:
+            require("sample_mode" not in row,
+                    f"{where}: unexpected sample_mode field on {kind} event")
         stamp = row["wall_ms"]
         require(type(stamp) in (int, float) and math.isfinite(stamp) and stamp >= 0, f"{where}: wall_ms")
         if i > 1 and stamp < events[i - 2]["wall_ms"]:
@@ -465,6 +744,11 @@ def check_authority(events, label):
             require(target in starts and target not in results, f"{where}: orphan result")
             if row.get("status") == "cancelled":
                 require(target != active, f"{where}: cancelled result expected after release, actual still active")
+            if delay_result_ms > 0 and target == active:
+                raise ValueError(
+                    f"{where}: active run {target} cannot settle before release while "
+                    f"ready event {ready_event_number} configured delay_result_ms={delay_result_ms}"
+                )
             source = starts[target]
             for key in ("work_id", "run_id"):
                 require(row[key] == source[key], f"{where}: {key} mismatch")
@@ -505,12 +789,20 @@ def check_authority(events, label):
     require(not active and results == starts.keys(), f"{label}: missing release or result")
 
 
-def check_shutdown(events, label="session"):
+def check_shutdown(events, label="session", *, folder=None, exe=None, protocol=None,
+                   require_m22=False, strict_window=False):
     """New logs give the exact close boundary, including synchronous WM_CLOSE."""
-    if not is_numbered_session(events):
-        return  # older unnumbered M2.1 sessions
-    check_authority(events, label)
-    first, = [i for i, r in enumerate(events) if r["event"] == "closing_begin"]
+    if protocol is None:
+        protocol = session_protocol(events, folder=folder, exe=exe, label=label)
+    if require_m22:
+        require(protocol == "m22", f"{label}: expected M2.2 numbered protocol, got {protocol}")
+    if protocol == "m21":
+        return protocol  # verified genuine unnumbered M2.1 session
+    check_authority(events, label, strict_window=strict_window)
+    closing_indices = [i for i, r in enumerate(events) if r["event"] == "closing_begin"]
+    require(len(closing_indices) == 1,
+            f"{label}: expected exactly one closing_begin event, actual {len(closing_indices)}")
+    first = closing_indices[0]
     require(first and events[first]["generation"] == events[first-1]["generation"] + 1 +
             int(events[first-1]["event"] == "release"),
             "close did not revoke the current generation")
@@ -524,6 +816,7 @@ def check_shutdown(events, label="session"):
             require(row["applied"] is False and row["reason"] == "close", "application after close")
         if row["event"] == "assist_reply":
             require(row["status"] == "stale", "late reply not archived")
+    return protocol
 
 
 def check_framing(row, view):
@@ -572,8 +865,8 @@ def audit(folder, exe):
     fixture = next((p.stem for p in CASES.glob("*.json") if read(p) == data), "custom")
     expected = reference(exe, folder / "input.json")
     events = [decode(line) for line in (folder / "events.jsonl").read_bytes().splitlines() if line.strip()]
-    numbered = is_numbered_session(events)
-    check_shutdown(events, folder.name)
+    protocol = check_shutdown(events, folder.name, folder=folder, exe=exe, strict_window=True)
+    numbered = protocol == "m22"
     require(any(row["event"] == "present" for row in events), "no recorded Present")
     require(events[-1]["event"] == "close", "incomplete session")
     require(np.all(np.diff([row["wall_ms"] for row in events]) >= 0), "event time regressed")
@@ -678,8 +971,6 @@ def audit(folder, exe):
 
     for row in events:
         kind, run = row["event"], row["run"]
-        if kind == "closing_begin":
-            generation += 1
         if kind == "start":
             require(not active and run > latest, "overlapping or reused run")
             require(row["run_id"] == f"{ready['session']}-{run}" and row["source"] == "Chrono",

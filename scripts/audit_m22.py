@@ -433,7 +433,7 @@ def read_events(folder):
     return [decode(line) for line in (folder / "events.jsonl").read_bytes().splitlines() if line.strip()]
 
 
-def audit_history(folder, *, allow_edits=False):
+def audit_history(folder, *, allow_edits=False, strict_window=False):
     rows = read_events(folder)
     # Never collapse duplicate keys by indexing raw events directly.
     for kind, key in (("start", "run"), ("start", "run_id"), ("commit", "revision"),
@@ -441,7 +441,7 @@ def audit_history(folder, *, allow_edits=False):
         counts = Counter(e[key] for e in rows if e["event"] == kind)
         for value, count in counts.items():
             require(count == 1, f"{folder.name}: duplicate {kind} {key}={value}")
-    check_shutdown(rows, folder.name)
+    check_shutdown(rows, folder.name, folder=folder, require_m22=True, strict_window=strict_window)
     ready, = [e for e in rows if e["event"] == "ready"]
     rev, work = ready["revision"], ready["work_id"]
     require(work == "work-" + ready["session"] and ready["design_state"] == "empty" and
@@ -604,7 +604,7 @@ def audit_suite(suite, kit, version):
     for name in (PUBLIC, HEPTAGON):
         folder = suite / name
         events = read_events(folder)
-        pairs = audit_history(folder)
+        pairs = audit_history(folder, strict_window=True)
         check_driver(folder, events, version)
         starts = [st for st, result in pairs if result["status"] == "completed" and result["applied"]]
         actual = {st["revision"]: case_signature(read(folder / f"input-{st['revision']}.json")["design"])

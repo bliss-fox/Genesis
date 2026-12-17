@@ -89,9 +89,9 @@ def check_runtime(folder, ready, version, version_hash):
                 f"{folder}: posted input identity")
 
 
-def explicit_history(folder, rows, ready):
+def explicit_history(folder, rows, ready, *, strict_window=False):
     """Explicit fixtures may have cuts and non-Z axes. Bind their own inputs and replay via CLI."""
-    check_shutdown(rows, folder.name)
+    check_shutdown(rows, folder.name, folder=folder, require_m22=True, strict_window=strict_window)
     actual = {p.name for p in folder.iterdir() if ARTIFACT.fullmatch(p.name)}
     if ready["design_state"] == "invalid":
         error = read(folder / "error.json")
@@ -216,16 +216,16 @@ def main():
             require(ready["session"] not in seen, f"duplicate session {ready['session']}")
             seen.add(ready["session"])
             check_runtime(folder, ready, version, digest(version_path))
-            sample = ready["sample_mode"]
-            require(type(sample) is bool and all(e.get("sample_mode", sample) is sample for e in rows)
-                    and any(e["event"] == "present" for e in rows), f"{folder}: sample_mode mismatch")
+            sample = ready.get("sample_mode")
+            require(type(sample) is bool and any(e["event"] == "present" for e in rows),
+                    f"{folder}: sample_mode mismatch")
             if sample:
-                pairs = explicit_history(folder, rows, ready)
+                pairs = explicit_history(folder, rows, ready, strict_window=True)
                 samples.append(str(folder))
             else:
                 require(not any((folder / n).exists() for n in ("input.json", "view.json", "error.json")),
                         f"{folder}: unexpected explicit input")
-                pairs = audit_history(folder, allow_edits=True)
+                pairs = audit_history(folder, allow_edits=True, strict_window=True)
             for st, result in pairs:
                 context.update(run_id=st["run_id"], result_event=result["event_number"])
                 runs.append(replay(folder, sample, st, result, out / f"{len(runs)+1:03d}", cli, kit))
