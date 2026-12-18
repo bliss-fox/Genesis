@@ -1,6 +1,6 @@
-# Genesis M2.5 候选试用版 · 自由连接与重力多体试动
+# Genesis M2.5 · 自由连接与重力多体试动
 
-这是支持在空白三维物理世界中关闭 AI（`--assist off`）亲手创建多个不同零件、自由选择两件与局部连接点建立固定连接或理想旋转副、搭建开链与可动闭环机构并在重力下经 OCCT + Chrono 真实试动、保存为 `genesis.work` v3（兼容 v1/v2）离线重开并继续修改的 Windows x64 原生 DX12 客户端（当前登记为「待独立验收」）。
+Windows x64 原生 DX12 客户端已通过 [M2.5 独立验收](../../docs/reviews/M2.5.md)。关闭 AI（`--assist off`）后可从空台造件，选择局部锚点建立固定连接或理想旋转副，搭建开链和可动闭环，用 OCCT 物性与 Chrono 求解重力运动。可保存 `genesis.work` v3，离线重开继续修改，也可读取 v1/v2 旧档。
 
 <a id="m25"></a>
 
@@ -30,7 +30,7 @@ Set-Location -LiteralPath 'E:\Genesis'
    - 仅限平面 XY 刚体（`g_z = 0`）与理想 `±Z` 旋转副/固定连接；**不含**电机有限转矩驱动、阻尼负载与功率核算（M2.6）及接触碰撞/摩擦（M3.1）。
    - 无窗口独立数值与反例复核：`.venv\Scripts\python.exe -B scripts\recheck_m25.py` 及 `.venv\Scripts\python.exe -B -m pytest tests/test_m25_headless.py -p no:cacheprovider -q`
    - 核验单个 v1/v2/v3 存档：`.venv\Scripts\python.exe -B scripts\recheck_m25.py --inspect-archive "<路径>.genesis.json"`
-   - 实窗自动化复核（尚未执行，须另获当次桌面授权后设 `GENESIS_WINDOW=1`）：`$env:GENESIS_WINDOW='1'; .venv\Scripts\python.exe -B -m pytest tests/test_m25_window.py -p no:cacheprovider -q`
+   - 实窗复核需当次桌面授权。[独立签署](../../docs/reviews/M2.5.md)列出本轮定向命令和范围。相关用例见 [test_m25_window.py](../../tests/test_m25_window.py)。
 
 ---
 

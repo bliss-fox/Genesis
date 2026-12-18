@@ -71,8 +71,8 @@ Repeat from the same initial state with power removed, a different load, and a h
 | 阶段 / Milestone | 当前边界 | Scope |
 | --- | --- | --- |
 | [M2.3](docs/reviews/M2.3.md) · [M2.4](docs/reviews/M2.4.md) | 单件造形、可编辑存档、多零件世界已独立验收。 | Independent review complete for part editing, editable archives, and multi-part designs. |
-| [M2.5](docs/M2_5.md) | 自由连接与重力试动候选版。无窗口复核已有记录，实窗修复待独立验收。 | Candidate build for planar fixed and revolute joints under gravity. Headless checks are recorded. The windowed fixes await independent review. |
-| [M2.6 → M3](docs/GENESIS_ROADMAP.md#machine) | 有限转矩、阻尼负载、功率核算和首台自创机械为后续目标。完整 AI 验证在 M3 通过后恢复。 | Drive torque, load damping, power accounting, and the first original machine are planned. Full AI evaluation resumes after M3. |
+| [M2.5](docs/reviews/M2.5.md) | 自由连接与重力试动的创作、保护两个出口均已独立通过。 | Independent review passed for creating planar mechanisms and protecting designs during editing and gravity trials. |
+| [M2.6 → M3](docs/GENESIS_ROADMAP.md#m26) | 当前进入动力与负载阶段。有限转矩、阻尼负载和功率核算待实现。M3 通过后恢复完整 AI 验收。 | M2.6 is the current stage. Limited torque, damping loads and power accounting are planned. Full AI evaluation resumes after M3. |
 
 **内核实现 / Inside the kernel**　[连接拓扑 / Topology](native/world/src/connections.cpp) · [质量特性 / Mass properties](native/world/src/geometry.cpp) · [多体求解 / Dynamics](native/world/src/dynamics.cpp) · [无窗口复核 / Headless tests](tests/test_m25_headless.py)
 
