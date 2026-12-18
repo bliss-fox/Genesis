@@ -224,3 +224,20 @@ M2.1c 将原有的同轴判定提取为只读接口 `different_axis(base, from_m
 .\.venv\Scripts\python.exe -B -m pytest tests/test_m22_ai_candidates.py tests/test_m22_ai_isolation.py tests/test_m22_ai_physics.py tests/test_m22_ai_lifecycle.py tests/test_m22_ai_evidence.py -q -ra
 .\.venv\Scripts\python.exe -B scripts\recheck_m22_ai_stage1.py "<证据目录>" --cli .\build\world\world_release.exe --out "<新复算输出目录>" --check-hashes --verify-half-step-raw
 ```
+
+<a id="m23"></a>
+
+## M2.3：零件原位编辑、平面位姿局部参考与 `genesis.work` v1 存档
+
+对应 [ADR-018](../../docs/DECISIONS.md#adr-018) 与 [docs/M2_3.md](../../docs/M2_3.md)。
+
+- **局部坐标与平面位姿**（[experiment.hpp](include/experiment.hpp)、[geometry.cpp](src/geometry.cpp)）：`design.part` 新增可选 `pose: {position_mm, rotation_deg}`，未提供时保持恒等位姿并向后兼容全部历史输入。`outline_mm` 位于零件局部平面坐标系，`compile_geometry` 在局部系由 OCCT 建形后施加精确 `gp_Trsf` 绕 `+Z` 旋转，直接重算 `BRepGProp::VolumeProperties` 与 `TKMesh` 三角化，输出一致的世界质心、旋转后惯量张量与显示网格。`local_to_world_mm` / `world_to_local_mm` / `view_part_pose` 供世界库与客户端共用。
+- **原位编辑与试摆轴失效策略**（[experiment.cpp](src/experiment.cpp)）：`History::prepare_part_edit` / `edit_part` 强制保持稳定 `part.id`，递增 `revision` 与 `geometry.revision` 并更新 `geometry_key` 与指纹；当既有试摆轴随位姿移动时按 `local_pivot_mm` 更新世界坐标，改形使 `part_face` 轴落出轮廓时按 `HingeEditPolicy` 显式拒绝（`reject_if_invalid`）或剥离回退 `part_only` 并报告诊断（`invalidate_if_broken`）。
+- **`genesis.work` v1 可编辑存档**：`serialize_work_archive` / `save_work_archive` / `load_work_archive` 仅持久化继续编辑所需的设计真值数据、显式单位与 SHA-256 `integrity` 指纹，严格拒绝缓存网格、旧试算、旧授权、未知字段、损坏字节、指纹不符及不支持版本；保存走同目录临时文件 + `FlushFileBuffers` + Win32 `ReplaceFileW` / `MoveFileExW` 原子替换；打开强制经 OCCT 从零编译。
+
+```powershell
+.\scripts\build_world.ps1
+.\build\world\world_m23_contract.exe --self-test
+.\.venv\Scripts\python.exe -B -m pytest tests/test_m23_headless.py -p no:cacheprovider -q
+.\.venv\Scripts\python.exe -B scripts\recheck_m23.py
+```

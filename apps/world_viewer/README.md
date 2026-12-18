@@ -1,6 +1,35 @@
-# Genesis M2.2 候选版 · 空白试验台从无到有创作与物理试摆
+# Genesis M2.3 候选版 · 基础造形、原位编辑与可编辑存档
 
-这是支持在空白三维物理世界中亲手绘制零件、赋予厚度与有来源密度、放置临时试摆轴并实时观察 Project Chrono 正向动力学的 Windows x64 原生 DX12 客户端。
+这是支持在空白三维物理世界中亲手绘制零件、随时原位修改轮廓/尺寸/厚度/密度/位姿、保存并离线重开继续设计，以及放置试摆轴并实时观察 Project Chrono 正向动力学的 Windows x64 原生 DX12 客户端。
+
+<a id="m23"></a>
+
+## M2.3：原位编辑已有零件与离线可编辑存档
+
+对应 [ADR-018](../../docs/DECISIONS.md#adr-018) 与 [docs/M2_3.md](../../docs/M2_3.md)，关闭 AI（`--assist off`）即可全程手工完成。
+
+```powershell
+Set-Location -LiteralPath 'E:\Genesis'
+& '.\build\world_viewer\Genesis.exe' --assist off
+```
+
+1. **进入原位编辑**：创建或打开零件后，点击左侧 **「编辑零件 G」**、点击 3D 零件后点浮动标签 **「编辑零件 G」**，或直接按 **`G`** 进入实时预览编辑（保持 `part.id` 不变，无需删除重画）。
+2. **修改轮廓、尺寸、厚度、密度与位姿**：
+   - **顶点与尺寸**：在视口直接拖动顶点 `V1..Vn` 改形；使用右侧面板或快捷键：`E` 精确输入顶点局部坐标、`W` 整体尺寸 `W×H`、「改边长」、`+插入` / `-删除` 顶点；
+   - **厚度与密度**：按住 `D` 上下拖动鼠标调厚，或点击厚度/密度框精确输入，也可选标明「示例」的参考材料；
+   - **平移与旋转**：拖动零件内部平移、按住 `R` 左右拖动旋转，或点击「平移 X/Y」「转角 θ°」「±15° / 0°」精确调整；
+   - **临时扶住参考点（非物理关节）**：按 **`H`** 或点击「扶住选中点 / 点选扶住点」临时固定参考点；缩放与旋转锚定该点，绝不新增物理关节，按 `H` 松开；
+   - **预览、确认与取消**：连续拖动仅更新预览、不产生多笔正式历史；按 `Enter` 或点击「确认修改」执行 OCCT 重建、直接体积/质心/惯量积分与四阶段原子提交（一次确认 = 一笔历史）；按 `Esc` 取消不污染正式作品；改形后原板面试摆轴若落出轮廓，预览期实时警示，确认后显式剥离并要求按 `P` 重选，撤销（`Z`）可完整恢复。
+3. **保存与离线重开**：
+   - **保存**：点击左侧 **「保存」**（`Ctrl+S`）或 **「另存为」**（`Ctrl+Shift+S`），默认保存至 `build\world_viewer\works\*.genesis.json`（`genesis.work` v1 格式，采用临时文件 + `FlushFileBuffers` + `ReplaceFileW` 原子替换，失败不损坏原有效文件）；
+   - **离线重开**：完全退出后重新启动程序，点击 **「打开作品 / 打开」**（`Ctrl+O`）选择文件，或直接命令行传入路径 `& '.\build\world_viewer\Genesis.exe' '<存档路径>.genesis.json' --assist off`；重开从设计真值经 OCCT 重新编译实体与网格，保留 `work_id`、`part.id`、轮廓、物性、位姿与有效试摆轴，分配全新会话并将旧试算与旧授权清零；重开后的新编辑可正常撤销（`Z`）与重做（`Y`）；
+   - **未保存防丢**：存在未保存修改时，关闭窗口、打开其他作品或新建零件均会弹出确认框（保存并继续 `S` / 放弃修改 `D` / 取消 `Esc`）。
+4. **独立复核入口**：
+   - 无窗口数值与反例复核：`.venv\Scripts\python.exe -B scripts\recheck_m23.py` 及 `.venv\Scripts\python.exe -B -m pytest tests/test_m23_headless.py -p no:cacheprovider -q`
+   - 核验单个用户存档：`.venv\Scripts\python.exe -B scripts\recheck_m23.py --inspect-archive "<路径>.genesis.json"`
+   - 实窗复核（需另行取得桌面授权后启用 `GENESIS_WINDOW=1`）：`$env:GENESIS_WINDOW='1'; .venv\Scripts\python.exe -B -m pytest tests/test_m23_window.py -p no:cacheprovider -q`
+
+---
 
 <a id="m22"></a>
 
