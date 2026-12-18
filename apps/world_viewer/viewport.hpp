@@ -30,7 +30,7 @@ enum class Overlay {
     guard_save_proceed, guard_discard_proceed, guard_cancel,
     // M2.4 multi-part world controls & assembly/BOM panel
     add_part, duplicate_part, delete_part, toggle_frame, toggle_bom_panel,
-    part_row_select,
+    part_row_select, bom_scroll_up, bom_scroll_down,
     edit_cat_machined, edit_cat_standard, edit_cat_purchased, edit_cat_internal, edit_cat_pending
 };
 

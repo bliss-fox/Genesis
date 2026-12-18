@@ -104,6 +104,12 @@ void Client::save_design_artifact(size_t revision, const world::View& view, cons
 
 void Client::load_empty() {
     sample_mode = false;
+    work_origin = "user_created";
+    current_work_path.clear();
+    saved_design_fingerprint.reset();
+    part_raw_inputs.clear();
+    part_thickness_sources.clear();
+    bom_scroll_offset = 0.f;
     design = world::prepare_empty_view();
     const auto& data = world::view_data(design);
     world::validate_view(world::view_input(design), data);
@@ -407,6 +413,15 @@ void Client::render_frame() {
             data["bom_project_instances"] = bom.at("project").at("total_instance_count");
             data["bom_example_kinds"] = bom.at("example").at("total_kind_count");
             data["bom_example_instances"] = bom.at("example").at("total_instance_count");
+            const auto sel_meta = hud::resolve_part_bom_meta(bom, resolved_active_part_id());
+            if (sel_meta.found) data["selected_part_category"] = sel_meta.category;
+            if (bom_layout.panel.w > 0.f) {
+                const float px = canvas.GetDPIScaling() * ui_scale();
+                data["bom_panel_rect"] = bom_layout.panel.pixels(px);
+                data["bom_layout_overflow"] = bom_layout.overflow;
+                data["bom_visible_project_rows"] = bom_layout.visible_project_rows;
+                data["bom_visible_example_rows"] = bom_layout.visible_example_rows;
+            }
         } else if (world::view_has_part(design)) {
             const auto& v = world::view_data(design);
             data["geometry_revision"] = v.at("geometry").at("revision");
@@ -614,8 +629,19 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     case WM_MOUSEWHEEL:
         invalidate("zoom");
         if (ready && (!draft || !draft->numeric) && !creation_numeric_active() &&
-            !comparison_numeric_active() && !part_edit_numeric_active() && !unsaved_prompt_active())
-            viewport.dolly(float(GET_WHEEL_DELTA_WPARAM(w)));
+            !comparison_numeric_active() && !part_edit_numeric_active() && !unsaved_prompt_active()) {
+            const float wheel = float(GET_WHEEL_DELTA_WPARAM(w));
+            const float px = canvas.GetDPIScaling() * ui_scale();
+            const float mx = mouse.x / std::max(0.1f, px);
+            const float my = mouse.y / std::max(0.1f, px);
+            if (bom_panel_open && bom_layout.overflow && bom_layout.panel.w > 0.f &&
+                mx >= bom_layout.panel.x && mx <= bom_layout.panel.x + bom_layout.panel.w &&
+                my >= bom_layout.panel.y && my <= bom_layout.panel.y + bom_layout.panel.h) {
+                bom_scroll_offset = std::clamp(bom_scroll_offset - (wheel / 120.f) * 36.f, 0.f, bom_layout.max_scroll);
+            } else {
+                viewport.dolly(wheel);
+            }
+        }
         break;
     case WM_LBUTTONDOWN:
         if (ready) pointer_down(h, pos);

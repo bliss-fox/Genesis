@@ -1,7 +1,29 @@
 #pragma once
 #include <optional>
+#include <string>
+#include <string_view>
 
 namespace genesis {
+
+// Shared unsaved-state truth predicate used by Client::has_unsaved_changes()
+// and headless contract tests.
+// - Fresh empty stage (no saved baseline) is clean -> closes directly.
+// - Non-empty user work without a saved baseline or diverging from saved_fp is dirty.
+// - Saved/opened work deleted down to empty stage has a saved baseline != empty_fp -> DIRTY!
+inline bool compute_has_unsaved_changes(
+    bool sample_mode,
+    bool has_design,
+    bool has_part,
+    const std::optional<std::string>& saved_design_fingerprint,
+    std::string_view current_design_fingerprint) noexcept {
+    if (sample_mode || !has_design) return false;
+    if (has_part) {
+        return !saved_design_fingerprint.has_value() ||
+               *saved_design_fingerprint != current_design_fingerprint;
+    }
+    return saved_design_fingerprint.has_value() &&
+           *saved_design_fingerprint != current_design_fingerprint;
+}
 
 enum class GuardAction {
     close_window,

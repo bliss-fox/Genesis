@@ -142,10 +142,10 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             L"体积质量质心来源用户输入铝钢试件诊断记录悬停选中锁定提交构形积分"
             L"比较候选原版基准反向同向不可判定排队计算超时过期关闭始全重原因力矩惯量角加速度逆顺时针零近未修改历史保留调用模型次隔离只读选点收起展开面板"
             L"保存另存打开作品文件零件顶点边长整体尺寸宽高平移角度归扶住参考点关节非插入删除置放弃退出落出将续有当前形更新效绕内部"
-            L"多装配合计种数加工标准采购总成机架复制添加副本实例计划编号分类清单版本分组单列不计入切换固定";
-        for (int sz : {13, 14, 15, 16, 17, 18, 19, 21, 25, 30}) {
+            L"多装配合计种数加工标准采购总成机架复制添加副本实例计划编号分类清单版本分组单列不计入切换固定支持空删至按可撤销恢复▲▼—…[]";
+        for (int sz : {11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 25, 30}) {
             text(-1000, -1000, kWarmup, sz, Color(0, 0, 0, 0), chinese);
-            text(-1000, -1000, L"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-+/:()μ²³", sz, Color(0, 0, 0, 0), mono);
+            text(-1000, -1000, L"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-+/:()μ²³[]", sz, Color(0, 0, 0, 0), mono);
         }
     }
     const bool has_hinge = design && world::view_has_hinge(design);
@@ -677,7 +677,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     if (design) {
         auto revision = world::view_data(design).at("revision").get<int>();
         text(490, 30, std::format(L"R{:02}", revision), 17, mint, mono);
-        if (!sample_mode && has_part && W >= 1080.f) {
+        if (!sample_mode && (has_part || has_unsaved_changes()) && W >= 1080.f) {
             const bool dirty = has_unsaved_changes();
             box(534, 18, 66, 24, dirty ? Color(74, 54, 24) : Color(28, 66, 62), 4);
             text(567, 30, dirty ? L"* 未保存" : L"已保存", 13, dirty ? amber : mint,
@@ -745,8 +745,17 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         const double thick = pjson.at("thickness_mm").get<double>();
         const double rho = pjson.at("density_kg_m3").get<double>();
         const std::string src = pjson.at("density_source").get<std::string>();
-        const std::string cat = pjson.contains("category") && pjson.at("category").is_string()
-            ? pjson.at("category").get<std::string>() : "待确认";
+        const auto cur_bom = world::view_assembly_bom(design, sample_mode);
+        const auto resolved_meta = hud::resolve_part_bom_meta(cur_bom, shown_id);
+        const std::string cat = resolved_meta.found
+            ? resolved_meta.category
+            : (pjson.contains("category") && pjson.at("category").is_string()
+                   ? pjson.at("category").get<std::string>()
+                   : std::string("待确认"));
+        const bool shown_is_example = resolved_meta.found
+            ? resolved_meta.is_example
+            : (pjson.contains("is_example") && pjson.at("is_example").is_boolean() &&
+               pjson.at("is_example").get<bool>());
         const auto pose = world::view_part_pose(design, shown_id);
         const bool dirty = has_unsaved_changes();
         const bool shown_is_frame = (!cur_frame_id.empty() && shown_id == cur_frame_id);
@@ -756,8 +765,10 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         circle(42, 103, 4, accent);
         text(54, 103, mode, 17, accent);
         text(274, 103, std::format(L"G{:02}", geo.at("revision").get<int>()), 15, muted, mono, wi::font::WIFALIGN_RIGHT);
-        text(36, 128, L"当前  " + wide(shown_id) + (shown_is_frame ? L" [机架]" : L"") + L" · " + wide(cat),
-             14, shown_is_frame ? amber : white);
+        text(36, 128,
+             L"当前  " + wide(shown_id) + (shown_is_frame ? L" [机架]" : L"") +
+                 (shown_is_example ? L" [示例]" : L"") + L" · " + wide(cat),
+             14, shown_is_frame ? amber : (shown_is_example ? amber : white));
         text(36, 150, std::format(L"体积  {:.2f} mm³", vol_mm3), 14, white, mono);
         text(36, 171, std::format(L"质量  {:.6f} kg", mass_kg), 14, mint, mono);
         auto clean0 = [](double v) { return std::abs(v) < 1e-9 ? 0.0 : v; };
@@ -804,12 +815,23 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     }
 
     // 6. On-demand contextual action strip & creation panels (never shown on sample_mode idle!)
+    float left_action_bottom = left_card_bottom;
     if (!active && !draft && !creation && !part_edit_active() && !comparison_active() && !unsaved_prompt_active() && design && !sample_mode) {
         if (is_empty) {
             panel(Overlay::enter_coords, 22, 192, 128, 34, hot(22, 192, 128, 34) ? key : ink, 6);
             text(86, 209, L"精确落点  E", 15, mint, chinese, wi::font::WIFALIGN_CENTER);
             panel(Overlay::open_work, 158, 192, 130, 34, hot(158, 192, 130, 34) ? key : ink, 6);
             text(223, 209, L"打开作品  Ctrl+O", 14, white, chinese, wi::font::WIFALIGN_CENTER);
+            left_action_bottom = 226.f;
+            if (has_unsaved_changes()) {
+                panel(Overlay::new_part, 22, 234, 128, 30, hot(22, 234, 128, 30) ? key : ink, 5);
+                text(86, 249, L"新建重画  N", 13, amber, chinese, wi::font::WIFALIGN_CENTER);
+                panel(Overlay::save_work, 158, 234, 130, 30, hot(158, 234, 130, 30) ? key : ink, 5);
+                text(223, 249, L"保存  Ctrl+S", 13, amber, chinese, wi::font::WIFALIGN_CENTER);
+                panel(Overlay::block, 22, 270, 266, 28, Color(56, 42, 20, 230), 5);
+                text(32, 284, L"* 已删至空台（按 Z 可撤销恢复）", 12, amber);
+                left_action_bottom = 298.f;
+            }
         } else {
             const float by = left_card_bottom;
             panel(Overlay::edit_part, 22, by, 129, 34, hot(22, by, 129, 34) ? Color(65, 195, 168) : mint, 6);
@@ -853,15 +875,16 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             text(86.5f, ry + 14, L"清空重画  N", 13, muted, chinese, wi::font::WIFALIGN_CENTER);
             panel(Overlay::fit_view, 159, ry, 129, 28, hot(159, ry, 129, 28) ? key : ink, 5);
             text(223.5f, ry + 14, L"适配视野  F", 13, muted, chinese, wi::font::WIFALIGN_CENTER);
+            left_action_bottom = ry + 28.f;
         }
     }
 
-    // 6-M2.4 Right-Side Assembly & Same-Version BOM Panel (when idle & has_part)
+    // 6-M2.4 Right-Side Assembly & Same-Version BOM Panel (shared deterministic layout solver)
+    bom_layout = {};
+    bool bom_panel_drawn = false;
     if (has_part && !active && !draft && !creation && !part_edit_active() &&
         !comparison_active() && !unsaved_prompt_active() && (is_assembly || (!sample_mode && bom_panel_open) || (sample_mode && bom_panel_open && W >= 1120.f))) {
-        const float pw = 338.f;
-        const float px0 = W - pw - 18.f;
-        const float py0 = 76.f;
+        const float py0 = 68.f;
         if (!bom_panel_open) {
             panel(Overlay::toggle_bom_panel, W - 166.f, py0, 148.f, 30.f,
                   hot(W - 166.f, py0, 148.f, 30.f) ? key : ink, 6);
@@ -869,111 +892,115 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         } else {
             const auto& vdata = world::view_data(design);
             const auto bom = world::view_assembly_bom(design, sample_mode);
-            const auto& proj = bom.at("project");
-            const auto& ex = bom.at("example");
-            const float max_ph = std::max(260.f, H - py0 - 64.f);
-
-            // Compute needed height cleanly and clamp to viewport height
             const auto part_ids = world::view_part_ids(design);
-            const size_t shown_parts = std::min<size_t>(part_ids.size(), 6u);
-            float est_h = 84.f + float(shown_parts) * 26.f + 46.f;
-            for (const auto& g : proj.at("groups")) {
-                est_h += 24.f + float(std::min<size_t>(g.at("rows").size(), 4u)) * 20.f;
-            }
-            if (ex.at("total_kind_count").get<int>() > 0) {
-                est_h += 38.f;
-                for (const auto& g : ex.at("groups")) {
-                    est_h += 22.f + float(std::min<size_t>(g.at("rows").size(), 3u)) * 20.f;
-                }
-            }
-            const float ph = std::min(max_ph, est_h + 16.f);
-            panel(Overlay::block, px0, py0, pw, ph, ink, 8);
-            text(px0 + 12, py0 + 18, L"装配与同版 BOM", 16, mint);
-            const std::wstring bom_ver = wide(bom.at("bom_version").get<std::string>());
-            text(px0 + pw - 74, py0 + 18, L"版本:" + bom_ver.substr(0, 10), 12, muted, chinese, wi::font::WIFALIGN_RIGHT);
-            panel(Overlay::toggle_bom_panel, px0 + pw - 64, py0 + 6, 52, 22,
-                  hot(px0 + pw - 64, py0 + 6, 52, 22) ? key : Color(31, 49, 64), 4);
-            text(px0 + pw - 38, py0 + 17, L"收起 B", 11, white, chinese, wi::font::WIFALIGN_CENTER);
+            bom_layout = hud::solve_bom_panel_layout(W, H, part_ids, bom, bom_scroll_offset);
+            bom_scroll_offset = bom_layout.clamped_scroll;
+            bom_panel_drawn = true;
 
-            float y = py0 + 38.f;
-            text(px0 + 12, y, std::format(L"装配实例（{} 件，点击切换选中 / Tab）", part_ids.size()), 12, muted);
-            y += 14.f;
-            for (size_t i = 0; i < shown_parts && y + 24.f < py0 + ph - 12.f; ++i) {
-                const std::string& pid = part_ids[i];
+            const auto& pr = bom_layout.panel;
+            const float px0 = pr.x, pw = pr.w;
+            panel(Overlay::block, pr.x, pr.y, pr.w, pr.h, ink, 8);
+            text(px0 + 12.f, pr.y + 17.f, L"装配与同版 BOM", 15, mint);
+            text(bom_layout.collapse_btn.x - 8.f, pr.y + 17.f, wide(bom_layout.version_text),
+                 12, muted, chinese, wi::font::WIFALIGN_RIGHT);
+            const auto& cb = bom_layout.collapse_btn;
+            panel(Overlay::toggle_bom_panel, cb.x, cb.y, cb.w, cb.h,
+                  hot(cb.x, cb.y, cb.w, cb.h) ? key : Color(31, 49, 64), 4);
+            text(cb.x + cb.w * 0.5f, cb.y + cb.h * 0.5f, L"收起 B", 11, white, chinese, wi::font::WIFALIGN_CENTER);
+
+            text(px0 + 12.f, bom_layout.instances_header_y,
+                 std::format(L"装配实例（{} 件，点击切换选中 / Tab）", part_ids.size()), 12, muted);
+
+            for (size_t i = 0; i < bom_layout.part_chips.size(); ++i) {
+                const auto& chip = bom_layout.part_chips[i];
+                const std::string& pid = chip.part_id;
                 const bool is_sel = (pid == cur_part_id);
                 const bool is_frm = (!cur_frame_id.empty() && pid == cur_frame_id);
                 const auto pose = world::view_part_pose(design, pid);
                 const json& pg = is_assembly ? vdata.at("parts_geometry").at(i) : vdata.at("geometry");
                 const double mass = pg.at("mass_kg").get<double>();
-                const Color row_bg = is_sel ? Color(32, 74, 88) : (hot(px0 + 10, y, pw - 20, 23) ? Color(28, 46, 60) : Color(22, 35, 48));
-                panel(Overlay::part_row_select, px0 + 10, y, pw - 20, 23, row_bg, 4, pid);
-                std::wstring row_lbl = wide(pid) + (is_frm ? L" [机架]" : L"");
-                text(px0 + 18, y + 11.5f, row_lbl, 12, is_frm ? amber : (is_sel ? mint : white), mono);
-                text(px0 + pw - 16, y + 11.5f,
-                     std::format(L"({:.0f},{:.0f}) {:.0f}° · {:.3f}kg",
-                                 pose.position_mm[0], pose.position_mm[1], pose.rotation_deg, mass),
-                     11, muted, mono, wi::font::WIFALIGN_RIGHT);
-                y += 25.f;
+                const Color row_bg = is_sel ? Color(32, 74, 88)
+                    : (hot(chip.rect.x, chip.rect.y, chip.rect.w, chip.rect.h) ? Color(28, 46, 60) : Color(22, 35, 48));
+                panel(Overlay::part_row_select, chip.rect.x, chip.rect.y, chip.rect.w, chip.rect.h, row_bg, 4, pid);
+                const float cy = chip.rect.y + chip.rect.h * 0.5f;
+                const std::wstring row_lbl = wide(pid) + (is_frm ? L" [机架]" : L"");
+                text(chip.rect.x + 8.f, cy, row_lbl, 11, is_frm ? amber : (is_sel ? mint : white), mono);
+                const std::wstring right_meta = chip.compact
+                    ? std::format(L"{:.3f}kg", mass)
+                    : std::format(L"({:.0f},{:.0f}) {:.0f}° · {:.3f}kg",
+                                  pose.position_mm[0], pose.position_mm[1], pose.rotation_deg, mass);
+                text(chip.rect.x + chip.rect.w - 6.f, cy, right_meta, 11, muted, mono, wi::font::WIFALIGN_RIGHT);
             }
-            if (part_ids.size() > shown_parts && y + 16.f < py0 + ph - 8.f) {
-                text(px0 + 14, y + 6, std::format(L"… 其余 {} 件请用 Tab 切换", part_ids.size() - shown_parts), 11, muted);
-                y += 16.f;
+            if (bom_layout.hidden_part_count > 0) {
+                text(px0 + 14.f, bom_layout.instances_overflow_y,
+                     std::format(L"… 其余 {} 件请用 Tab 切换", bom_layout.hidden_part_count), 11, muted);
             }
 
-            // Project BOM Section
-            if (y + 34.f < py0 + ph - 8.f) {
-                y += 4.f;
-                box(px0 + 12, y, pw - 24, 1, Color(48, 70, 88));
-                y += 14.f;
-                const int pk = proj.at("total_kind_count").get<int>();
-                const int pi = proj.at("total_instance_count").get<int>();
-                const std::wstring pplan = wide(proj.at("total_planned_qty_display").get<std::string>());
-                text(px0 + 12, y, std::format(L"项目 BOM：{} 种 · {} 件（计划 {}）", pk, pi, pplan), 13, mint);
-                y += 16.f;
-                text(px0 + 14, y, L"名称 / 编号", 11, muted);
-                text(px0 + pw - 14, y, L"计划 / 实例", 11, muted, chinese, wi::font::WIFALIGN_RIGHT);
-                y += 14.f;
-                for (const auto& g : proj.at("groups")) {
-                    if (y + 20.f >= py0 + ph - 8.f) break;
-                    const std::wstring gcat = wide(g.at("category").get<std::string>());
-                    const int gk = g.at("kind_count").get<int>();
-                    const int gi = g.at("instance_count").get<int>();
-                    box(px0 + 10, y - 2, pw - 20, 19, Color(24, 42, 56), 3);
-                    text(px0 + 16, y + 7.5f, gcat, 12, gcat == L"待确认" ? amber : white);
-                    text(px0 + pw - 16, y + 7.5f, std::format(L"{} 种 · {} 件", gk, gi),
-                         11, muted, mono, wi::font::WIFALIGN_RIGHT);
-                    y += 21.f;
-                    for (const auto& r : g.at("rows")) {
-                        if (y + 18.f >= py0 + ph - 8.f) break;
-                        const std::wstring rn = wide(r.at("name").get<std::string>()).substr(0, 10);
-                        const std::wstring rno = wide(r.at("part_number").get<std::string>()).substr(0, 10);
-                        const std::wstring rpl = wide(r.at("planned_qty_display").get<std::string>());
-                        const int rins = r.at("instance_count").get<int>();
-                        text(px0 + 18, y + 7, rn + L" · " + rno, 11, white);
-                        text(px0 + pw - 16, y + 7, std::format(L"{} / {}件", rpl, rins),
-                             11, blue, mono, wi::font::WIFALIGN_RIGHT);
-                        y += 18.f;
+            // Divider between instances and BOM body
+            box(px0 + 12.f, bom_layout.body_rect.y - 3.f, pw - 24.f, 1.f, Color(48, 70, 88));
+
+            for (const auto& item : bom_layout.items) {
+                if (!item.visible) continue;
+                const auto& r = item.rect;
+                switch (item.kind) {
+                case hud::BomItemKind::project_header:
+                    text(px0 + 12.f, r.y + r.h * 0.5f, wide(item.left_text), 13, mint);
+                    break;
+                case hud::BomItemKind::project_columns:
+                    text(px0 + 14.f, r.y + r.h * 0.5f, wide(item.left_text), 11, muted);
+                    text(px0 + pw - 14.f, r.y + r.h * 0.5f, wide(item.right_text), 11, muted, chinese, wi::font::WIFALIGN_RIGHT);
+                    break;
+                case hud::BomItemKind::project_group:
+                    box(px0 + 10.f, r.y, pw - 20.f, r.h, Color(24, 42, 56), 3);
+                    text(px0 + 16.f, r.y + r.h * 0.5f, wide(item.left_text), 12, item.is_pending ? amber : white);
+                    text(px0 + pw - 16.f, r.y + r.h * 0.5f, wide(item.right_text), 11, muted, mono, wi::font::WIFALIGN_RIGHT);
+                    break;
+                case hud::BomItemKind::project_row:
+                    if (item.left_subtext.empty()) {
+                        text(px0 + 16.f, r.y + r.h * 0.5f, wide(item.left_text), 11, white);
+                        text(px0 + pw - 14.f, r.y + r.h * 0.5f, wide(item.right_text), 11,
+                             item.planned_qty_display == "待确认" ? amber : blue, mono, wi::font::WIFALIGN_RIGHT);
+                    } else {
+                        text(px0 + 16.f, r.y + 8.f, wide(item.left_text), 11, white);
+                        text(px0 + 16.f, r.y + 23.f, wide(item.left_subtext), 11, muted, mono);
+                        text(px0 + pw - 14.f, r.y + 8.f, wide(item.right_text), 11,
+                             item.planned_qty_display == "待确认" ? amber : blue, mono, wi::font::WIFALIGN_RIGHT);
                     }
+                    break;
+                case hud::BomItemKind::example_header:
+                    box(px0 + 12.f, r.y - 4.f, pw - 24.f, 1.f, Color(78, 62, 34));
+                    text(px0 + 12.f, r.y + r.h * 0.5f, wide(item.left_text), 12, amber);
+                    break;
+                case hud::BomItemKind::example_group:
+                    box(px0 + 10.f, r.y, pw - 20.f, r.h, Color(46, 38, 22), 3);
+                    text(px0 + 16.f, r.y + r.h * 0.5f, wide(item.left_text), 12, amber);
+                    text(px0 + pw - 16.f, r.y + r.h * 0.5f, wide(item.right_text), 11, amber, mono, wi::font::WIFALIGN_RIGHT);
+                    break;
+                case hud::BomItemKind::example_row:
+                    if (item.left_subtext.empty()) {
+                        text(px0 + 16.f, r.y + r.h * 0.5f, wide(item.left_text), 11, Color(246, 224, 178));
+                        text(px0 + pw - 14.f, r.y + r.h * 0.5f, wide(item.right_text), 11, amber, mono, wi::font::WIFALIGN_RIGHT);
+                    } else {
+                        text(px0 + 16.f, r.y + 8.f, wide(item.left_text), 11, Color(246, 224, 178));
+                        text(px0 + 16.f, r.y + 23.f, wide(item.left_subtext), 11, muted, mono);
+                        text(px0 + pw - 14.f, r.y + 8.f, wide(item.right_text), 11, amber, mono, wi::font::WIFALIGN_RIGHT);
+                    }
+                    break;
                 }
             }
 
-            // Separate Example/Demo Section (strictly isolated from Project BOM!)
-            if (ex.at("total_kind_count").get<int>() > 0 && y + 36.f < py0 + ph - 8.f) {
-                y += 4.f;
-                box(px0 + 12, y, pw - 24, 1, Color(78, 62, 34));
-                y += 14.f;
-                const int ek = ex.at("total_kind_count").get<int>();
-                const int ei = ex.at("total_instance_count").get<int>();
-                text(px0 + 12, y, std::format(L"示例（单列不计入项目）：{} 种 · {} 件", ek, ei), 12, amber);
-                y += 16.f;
-                for (const auto& g : ex.at("groups")) {
-                    if (g.at("kind_count").get<int>() == 0) continue;
-                    if (y + 20.f >= py0 + ph - 8.f) break;
-                    const std::wstring gcat = wide(g.at("category").get<std::string>());
-                    text(px0 + 16, y + 6, L"[示例] " + gcat + std::format(L"  {} 种 · {} 件",
-                         g.at("kind_count").get<int>(), g.at("instance_count").get<int>()), 11, amber);
-                    y += 18.f;
-                }
+            if (bom_layout.overflow) {
+                const auto& ub = bom_layout.scroll_up_btn;
+                const auto& db = bom_layout.scroll_down_btn;
+                text(px0 + 14.f, ub.y + ub.h * 0.5f, L"滚轮或按钮翻页查看全部 BOM 明细", 11, muted);
+                panel(Overlay::bom_scroll_up, ub.x, ub.y, ub.w, ub.h,
+                      hot(ub.x, ub.y, ub.w, ub.h) ? key : Color(31, 49, 64), 4);
+                text(ub.x + ub.w * 0.5f, ub.y + ub.h * 0.5f, L"▲", 11,
+                     bom_scroll_offset > 0.5f ? white : dim, chinese, wi::font::WIFALIGN_CENTER);
+                panel(Overlay::bom_scroll_down, db.x, db.y, db.w, db.h,
+                      hot(db.x, db.y, db.w, db.h) ? key : Color(31, 49, 64), 4);
+                text(db.x + db.w * 0.5f, db.y + db.h * 0.5f, L"▼", 11,
+                     bom_scroll_offset + 0.5f < bom_layout.max_scroll ? white : dim, chinese, wi::font::WIFALIGN_CENTER);
             }
         }
     }
@@ -1037,7 +1064,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         y += 32.f;
         text(px0 + 14, y + 6, L"来源：" + wide(ed.density_source), 12, muted);
         y += 22.f;
-        const std::string cur_cat = ed.category.value_or("待确认");
+        const std::string cur_cat = ed.bom_resolved_category.value_or(ed.category.value_or("待确认"));
         auto cat_btn = [&](Overlay ov, float bx, float bw, const wchar_t* lbl, const char* match) {
             const bool active_c = (cur_cat == match);
             btn(ov, bx, y, bw, 23, lbl, active_c ? Color(34, 78, 84) : btn_bg, active_c ? mint : muted, 11);
@@ -1442,10 +1469,11 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         text(W * .5f - 290, H - 118, wide(diagnostic), 16, white, mono, wi::font::WIFALIGN_LEFT, 570);
     }
 
-    // 7. Bottom-left AI toggle + legend + Bottom-right Scale Bar (fixed[3..5] or comparison-adapted rects)
+    // 7. Bottom-left AI toggle + legend + Bottom-right Scale Bar (fixed[3..5] or adapted rects)
     if (design) {
         const hud::Rect leg_r = comparison_active() ? comparison->layout.legend_card : fixed[4];
-        const hud::Rect scl_r = comparison_active() ? comparison->layout.scale_card : fixed[5];
+        const hud::Rect scl_r = comparison_active() ? comparison->layout.scale_card
+                              : (bom_panel_drawn ? bom_layout.scale_card : fixed[5]);
         if (has_hinge) {
             if (!comparison_active()) {
                 const bool enabled = assist_mode != "off";
@@ -1465,7 +1493,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             box(leg_r.x + 85, ly - 5, 2, 10, ink);
             box(leg_r.x + 81, ly - 1, 10, 2, ink);
             text(leg_r.x + 100, ly, gravity ? L"质心与重力" : L"质心 · 零重力", 16, white);
-        } else {
+        } else if (show_workplane || sample_mode || left_action_bottom + 6.f <= leg_r.y) {
             fixed_panel(4);
             circle(42, H - 91, 5, mint);
             text(57, H - 91, L"XY 创作面 (Z=0)", 15, white);
@@ -1680,7 +1708,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     // 9b. Unsaved Changes Protection Modal (blocks background clicks until user decides)
     if (unsaved_prompt_active()) {
         panel(Overlay::block, 0, 0, W, H, Color(8, 14, 20, 175), 0);
-        const float mw = 440.f, mh = 176.f;
+        const float mw = 460.f, mh = has_part ? 176.f : 198.f;
         const float mx = (W - mw) * 0.5f, my = (H - mh) * 0.5f;
         panel(Overlay::block, mx, my, mw, mh, ink, 10);
         const wchar_t* verb = *unsaved_guard.pending == GuardAction::close_window ? L"退出程序"
@@ -1688,24 +1716,38 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                             : L"重画新零件";
         text(mx + 22, my + 28, L"当前作品有未保存的修改", 19, amber);
         text(mx + 22, my + 66, std::wstring(L"直接") + verb + L"将丢失未保存的更改，请选择处理方式：", 15, white);
-        const float by = my + 118.f;
-        panel(Overlay::guard_save_proceed, mx + 22, by, 144, 36,
-              hot(mx + 22, by, 144, 36) ? Color(65, 195, 168) : mint, 6);
-        text(mx + 94, by + 18, L"保存并继续  S", 15, ink, chinese, wi::font::WIFALIGN_CENTER);
-        panel(Overlay::guard_discard_proceed, mx + 176, by, 132, 36,
-              hot(mx + 176, by, 132, 36) ? danger : Color(108, 46, 46), 6);
-        text(mx + 242, by + 18, L"放弃修改  D", 14, white, chinese, wi::font::WIFALIGN_CENTER);
-        panel(Overlay::guard_cancel, mx + 318, by, 100, 36,
-              hot(mx + 318, by, 100, 36) ? key : Color(31, 49, 64), 6);
-        text(mx + 368, by + 18, L"取消  Esc", 14, white, chinese, wi::font::WIFALIGN_CENTER);
+        if (!has_part) {
+            text(mx + 22, my + 94, L"当前已删至空台（不支持保存空作品；可取消后按 Z 撤销恢复）", 13, amber);
+        }
+        const float by = my + (has_part ? 118.f : 138.f);
+        panel(Overlay::guard_save_proceed, mx + 22, by, 150, 36,
+              hot(mx + 22, by, 150, 36) ? Color(65, 195, 168) : mint, 6);
+        text(mx + 97, by + 18, L"保存并继续  S", 15, ink, chinese, wi::font::WIFALIGN_CENTER);
+        panel(Overlay::guard_discard_proceed, mx + 182, by, 138, 36,
+              hot(mx + 182, by, 138, 36) ? danger : Color(108, 46, 46), 6);
+        text(mx + 251, by + 18, L"放弃修改  D", 14, white, chinese, wi::font::WIFALIGN_CENTER);
+        panel(Overlay::guard_cancel, mx + 330, by, 108, 36,
+              hot(mx + 330, by, 108, 36) ? key : Color(31, 49, 64), 6);
+        text(mx + 384, by + 18, L"取消  Esc", 14, white, chinese, wi::font::WIFALIGN_CENTER);
     }
 
-    if (show_edit_error) {
-        panel(Overlay::block, W * .5f - 250, 76, 500, 42, ink);
-        text(W * .5f, 97, wide(active_error_text), 15, danger, chinese, wi::font::WIFALIGN_CENTER);
-    } else if (show_notice) {
-        panel(Overlay::block, W * .5f - 230, 76, 460, 38, ink);
-        text(W * .5f, 95, wide(status_notice), 15, amber, chinese, wi::font::WIFALIGN_CENTER);
+    if (show_edit_error || show_notice) {
+        const float pref_w = show_edit_error ? 500.f : 460.f;
+        const float bh = show_edit_error ? 42.f : 38.f;
+        float bx = W * .5f - pref_w * .5f;
+        float bw = pref_w;
+        if (bom_panel_drawn && bx + bw > bom_layout.panel.x - 10.f) {
+            const float corridor_l = 296.f;
+            const float corridor_r = bom_layout.panel.x - 10.f;
+            if (corridor_r - corridor_l >= 220.f) {
+                bw = std::min(pref_w, corridor_r - corridor_l);
+                bx = corridor_l + (corridor_r - corridor_l - bw) * 0.5f;
+            }
+        }
+        panel(Overlay::block, bx, 72.f, bw, bh, ink);
+        text(bx + bw * 0.5f, 72.f + bh * 0.5f,
+             wide(show_edit_error ? active_error_text : status_notice),
+             14, show_edit_error ? danger : amber, chinese, wi::font::WIFALIGN_CENTER, bw - 20.f);
     }
     if (live_grip) grip(*live_grip, mint, true);
     if (trace && mouse.x >= 0 && mouse.y >= 0) {

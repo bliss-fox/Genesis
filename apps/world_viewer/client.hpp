@@ -2,10 +2,12 @@
 #include "viewport.hpp"
 #include "assist.hpp"
 #include "pivot_layout.hpp"
+#include "bom_layout.hpp"
 #include "creation.hpp"
 #include "comparison.hpp"
 #include "part_edit.hpp"
 #include "event_journal.hpp"
+#include <map>
 #include <unordered_map>
 
 namespace genesis {
@@ -52,9 +54,13 @@ class Client final : public wi::Application {
     std::vector<std::unique_ptr<BuildJob>> retired_builds;
     std::optional<PendingPickableTiming> pending_pickable;
     std::unordered_map<std::string, json> part_raw_inputs;
+    std::map<std::pair<std::string, size_t>, std::string> part_thickness_sources;
+    std::string work_origin = "user_created";
     std::string work_id;
     std::string active_part_id;
     bool bom_panel_open = true;
+    float bom_scroll_offset = 0.f;
+    hud::BomPanelLayout bom_layout{};
     fs::path exe_dir;
     fs::path current_work_path;
     std::optional<std::string> saved_design_fingerprint;
@@ -216,6 +222,8 @@ class Client final : public wi::Application {
     void part_edit_set_category(const std::optional<std::string>& cat);
     // M2.4 multi-part world operations
     std::string resolved_active_part_id() const;
+    std::string part_thickness_source_for(const std::string& pid, size_t geom_rev) const;
+    size_t current_part_geometry_revision(const std::string& pid) const;
     void select_part(const std::string& pid, const char* source);
     void duplicate_selected_part();
     void delete_selected_part();

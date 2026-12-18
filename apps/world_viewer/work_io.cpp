@@ -35,9 +35,40 @@ bool Client::unsaved_prompt_active() const {
 }
 
 bool Client::has_unsaved_changes() const {
-    if (sample_mode || !design || !world::view_has_part(design)) return false;
-    const auto dfp = world::view_data(design).at("design_fingerprint").get<std::string>();
-    return !saved_design_fingerprint.has_value() || *saved_design_fingerprint != dfp;
+    const std::string dfp = design
+        ? world::view_data(design).at("design_fingerprint").get<std::string>()
+        : std::string{};
+    return compute_has_unsaved_changes(
+        sample_mode,
+        static_cast<bool>(design),
+        design && world::view_has_part(design),
+        saved_design_fingerprint,
+        dfp);
+}
+
+size_t Client::current_part_geometry_revision(const std::string& pid) const {
+    if (!design || pid.empty() || !world::view_has_part(design)) return 0;
+    const auto& vdata = world::view_data(design);
+    if (world::view_is_assembly(design)) {
+        const auto& pg = vdata.at("parts_geometry");
+        for (const auto& entry : pg) {
+            if (entry.at("part_id") == pid) return entry.at("revision").get<size_t>();
+        }
+        return 0;
+    }
+    if (vdata.at("design").at("part").at("id") == pid) {
+        return vdata.at("geometry").at("revision").get<size_t>();
+    }
+    return 0;
+}
+
+std::string Client::part_thickness_source_for(const std::string& pid, size_t geom_rev) const {
+    if (geom_rev > 0) {
+        if (auto it = part_thickness_sources.find({pid, geom_rev}); it != part_thickness_sources.end() && !it->second.empty()) {
+            return it->second;
+        }
+    }
+    return {};
 }
 
 void Client::update_window_title() {
@@ -60,7 +91,18 @@ void Client::update_window_title() {
 
 bool Client::save_work_to_path(const fs::path& path) {
     if (!design || !world::view_has_part(design)) {
-        show_notice("空白试验台没有可保存的零件，请先创建零件");
+        if (saved_design_fingerprint.has_value()) {
+            edit_error = "当前不支持保存空作品：请先按 Z 撤销恢复零件，或选择放弃修改";
+            show_notice(edit_error, 4000);
+            record("work_save_failed", {
+                {"path", wide_to_utf8(path.wstring())},
+                {"work_id", work_id},
+                {"reason", "empty_work_unsupported"},
+                {"diagnostic", edit_error}
+            });
+        } else {
+            show_notice("空白试验台没有可保存的零件，请先创建零件");
+        }
         return false;
     }
     if (active || draft || creation || part_edit || active_build || comparison_active()) {
@@ -69,29 +111,36 @@ bool Client::save_work_to_path(const fs::path& path) {
     }
     const auto& vdata = world::view_data(design);
     const bool is_asm = world::view_is_assembly(design);
+    const std::string origin_val = sample_mode ? std::string("sample_derived")
+                                               : (work_origin.empty() ? std::string("user_created") : work_origin);
     json prov;
     if (is_asm) {
         json prov_parts = json::object();
-        for (const auto& p : vdata.at("design").at("parts")) {
+        const auto& dparts = vdata.at("design").at("parts");
+        const auto& pgeos = vdata.at("parts_geometry");
+        for (size_t i = 0; i < dparts.size(); ++i) {
+            const auto& p = dparts.at(i);
             const std::string pid = p.at("id").get<std::string>();
+            const size_t grev = pgeos.at(i).at("revision").get<size_t>();
             json pentry{{"density_source", p.at("density_source")}};
-            if (auto it = part_raw_inputs.find(pid); it != part_raw_inputs.end() &&
-                it->second.contains("thickness_source") && it->second.at("thickness_source").is_string()) {
-                pentry["thickness_source"] = it->second.at("thickness_source");
+            const std::string ts = part_thickness_source_for(pid, grev);
+            if (!ts.empty()) {
+                pentry["thickness_source"] = ts;
             }
             prov_parts[pid] = std::move(pentry);
         }
-        prov = {{"origin", sample_mode ? "sample_derived" : "user_created"},
+        prov = {{"origin", origin_val},
                 {"parts", std::move(prov_parts)}};
     } else {
         const std::string pid = vdata.at("design").at("part").at("id").get<std::string>();
+        const size_t grev = vdata.at("geometry").at("revision").get<size_t>();
         prov = {
-            {"origin", sample_mode ? "sample_derived" : "user_created"},
+            {"origin", origin_val},
             {"density_source", vdata.at("design").at("part").at("density_source")}
         };
-        if (auto it = part_raw_inputs.find(pid); it != part_raw_inputs.end()) {
-            if (it->second.contains("thickness_source") && it->second.at("thickness_source").is_string())
-                prov["thickness_source"] = it->second.at("thickness_source");
+        const std::string ts = part_thickness_source_for(pid, grev);
+        if (!ts.empty()) {
+            prov["thickness_source"] = ts;
         }
     }
     const bool fail_once = std::exchange(test_save_fail_once, false);
@@ -128,7 +177,18 @@ bool Client::save_work_to_path(const fs::path& path) {
 
 bool Client::save_work(HWND h, bool save_as) {
     if (!design || !world::view_has_part(design)) {
-        show_notice("空白试验台没有可保存的零件，请先创建零件");
+        if (saved_design_fingerprint.has_value()) {
+            edit_error = "当前不支持保存空作品：请先按 Z 撤销恢复零件，或选择放弃修改";
+            show_notice(edit_error, 4000);
+            record("work_save_failed", {
+                {"path", wide_to_utf8(current_work_path.wstring())},
+                {"work_id", work_id},
+                {"reason", "empty_work_unsupported"},
+                {"diagnostic", edit_error}
+            });
+        } else {
+            show_notice("空白试验台没有可保存的零件，请先创建零件");
+        }
         return false;
     }
     if (active || draft || creation || part_edit || active_build || comparison_active()) {
@@ -216,11 +276,53 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
     design = loaded.view;
     history.reset(design);
     work_id = loaded.meta.work_id;
+    work_origin = loaded.meta.origin.empty() ? std::string("user_created") : loaded.meta.origin;
     current_work_path = fs::absolute(path);
     saved_design_fingerprint = data.at("design_fingerprint").get<std::string>();
     part_raw_inputs.clear();
+    part_thickness_sources.clear();
+    bom_scroll_offset = 0.f;
 
     const auto dstate = world::view_state(design);
+    if (!loaded.meta.provenance_json.empty()) {
+        try {
+            const json loaded_prov = json::parse(loaded.meta.provenance_json);
+            if (dstate == world::DesignState::assembly &&
+                loaded_prov.contains("parts") && loaded_prov.at("parts").is_object()) {
+                const auto& pmap = loaded_prov.at("parts");
+                const auto& pgeos = data.at("parts_geometry");
+                for (const auto& pg : pgeos) {
+                    const std::string pid = pg.at("part_id").get<std::string>();
+                    const size_t grev = pg.at("revision").get<size_t>();
+                    if (pmap.contains(pid) && pmap.at(pid).is_object()) {
+                        const auto& pe = pmap.at(pid);
+                        if (pe.contains("thickness_source") && pe.at("thickness_source").is_string()) {
+                            const std::string ts = pe.at("thickness_source").get<std::string>();
+                            part_thickness_sources[{pid, grev}] = ts;
+                            part_raw_inputs[pid] = {
+                                {"part_id", pid},
+                                {"thickness_source", ts},
+                                {"density_source", pe.value("density_source", std::string{})},
+                                {"geometry_revision", grev}
+                            };
+                        }
+                    }
+                }
+            } else if (dstate != world::DesignState::empty && !loaded.meta.thickness_source.empty()) {
+                const std::string pid = data.at("design").at("part").at("id").get<std::string>();
+                const size_t grev = data.at("geometry").at("revision").get<size_t>();
+                part_thickness_sources[{pid, grev}] = loaded.meta.thickness_source;
+                part_raw_inputs[pid] = {
+                    {"part_id", pid},
+                    {"thickness_source", loaded.meta.thickness_source},
+                    {"density_source", loaded.meta.density_source},
+                    {"geometry_revision", grev}
+                };
+            }
+        } catch (...) {
+            // Kernel CompiledPart::thickness_source already holds the validated provenance.
+        }
+    }
     const auto pids = world::view_part_ids(design);
     active_part_id = pids.empty() ? std::string{} : pids.front();
     viewport.selected = active_part_id;
@@ -414,9 +516,18 @@ bool Client::guard_pointer_down(HWND h, Overlay hit) {
 
 bool Client::guard_key_down(HWND h, WPARAM key) {
     if (!unsaved_guard.active()) return false;
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     if (key == VK_ESCAPE) return guard_resolve(h, "cancel");
-    if (key == 'S') return guard_resolve(h, "save");
-    if (key == 'D') return guard_resolve(h, "discard");
+    if (!ctrl && key == 'S') return guard_resolve(h, "save");
+    if (!ctrl && key == 'D') return guard_resolve(h, "discard");
+    if (ctrl && key == 'O') {
+        request_open_work(h);
+        return true;
+    }
+    if (key == 'N') {
+        request_new_part(h);
+        return true;
+    }
     return true;
 }
 
@@ -476,13 +587,28 @@ void Client::duplicate_selected_part() {
         reject_edit(std::string("复制零件失败：") + ex.what());
         return;
     }
+    const size_t src_grev = current_part_geometry_revision(src_id);
+    const std::string src_ts = part_thickness_source_for(src_id, src_grev);
     double upload_ms = 0.0;
     if (!publish_geometry(prepared, "duplicate_part", nullptr, upload_ms)) return;
+    const size_t new_grev = current_part_geometry_revision(new_id);
+    if (!src_ts.empty() && new_grev > 0) {
+        part_thickness_sources[{new_id, new_grev}] = src_ts;
+    }
     if (auto it = part_raw_inputs.find(src_id); it != part_raw_inputs.end()) {
         json copied_raw = it->second;
         copied_raw["part_id"] = new_id;
         copied_raw["copied_from_id"] = src_id;
+        if (!src_ts.empty()) copied_raw["thickness_source"] = src_ts;
+        if (new_grev > 0) copied_raw["geometry_revision"] = new_grev;
         part_raw_inputs[new_id] = std::move(copied_raw);
+    } else if (!src_ts.empty()) {
+        part_raw_inputs[new_id] = {
+            {"part_id", new_id},
+            {"copied_from_id", src_id},
+            {"thickness_source", src_ts},
+            {"geometry_revision", new_grev}
+        };
     }
     active_part_id = new_id;
     viewport.selected = new_id;

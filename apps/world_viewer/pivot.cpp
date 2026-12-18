@@ -41,6 +41,14 @@ void Client::pointer_down(HWND h, POINT pos) {
         if (hit == Overlay::delete_part) { delete_selected_part(); return; }
         if (hit == Overlay::toggle_frame) { toggle_selected_frame(); return; }
         if (hit == Overlay::toggle_bom_panel) { bom_panel_open = !bom_panel_open; return; }
+        if (hit == Overlay::bom_scroll_up) {
+            bom_scroll_offset = std::max(0.f, bom_scroll_offset - 54.f);
+            return;
+        }
+        if (hit == Overlay::bom_scroll_down) {
+            bom_scroll_offset = std::min(bom_layout.max_scroll, bom_scroll_offset + 54.f);
+            return;
+        }
         if (hit == Overlay::part_row_select) {
             const std::string pid = viewport.overlay_tag_at(x, y);
             if (!pid.empty()) select_part(pid, "bom_panel");
@@ -308,6 +316,7 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
     // input ownership and the exact undo/redo target, before authorization.
     size_t base_revision{};
     std::optional<decltype(part_raw_inputs)> inputs;
+    std::optional<decltype(part_thickness_sources)> thickness_sources_next;
     XYZ next_pivot{};
     world::Frame rest{0, {}, {1, 0, 0, 0}};
     bool outside = false;
@@ -342,9 +351,26 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
             if (!id_ok || job->raw_input.at("part_id") != id)
                 throw std::invalid_argument("raw input identity mismatch");
             inputs.emplace(part_raw_inputs);
+            thickness_sources_next.emplace(part_thickness_sources);
+            size_t part_grev = 0;
+            if (world::view_is_assembly(target)) {
+                for (const auto& pg : data.at("parts_geometry")) {
+                    if (pg.at("part_id") == id) {
+                        part_grev = pg.at("revision").get<size_t>();
+                        break;
+                    }
+                }
+            } else if (world::view_has_part(target)) {
+                part_grev = data.at("geometry").at("revision").get<size_t>();
+            }
+            json raw_copy = job->raw_input;
+            if (part_grev > 0) raw_copy["geometry_revision"] = part_grev;
+            if (part_grev > 0 && raw_copy.contains("thickness_source") && raw_copy.at("thickness_source").is_string()) {
+                (*thickness_sources_next)[{id, part_grev}] = raw_copy.at("thickness_source").get<std::string>();
+            }
             if (job->is_edit) {
-                (*inputs)[id] = job->raw_input;
-            } else if (!inputs->emplace(id, job->raw_input).second) {
+                (*inputs)[id] = std::move(raw_copy);
+            } else if (!inputs->emplace(id, std::move(raw_copy)).second) {
                 throw std::invalid_argument("reissued part identity");
             }
             if (job_id == test_gpu_prep_fail_at)
@@ -391,6 +417,8 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
     design.swap(target);
     static_assert(noexcept(part_raw_inputs.swap(*inputs)));
     if (inputs) part_raw_inputs.swap(*inputs);
+    static_assert(noexcept(part_thickness_sources.swap(*thickness_sources_next)));
+    if (thickness_sources_next) part_thickness_sources.swap(*thickness_sources_next);
     state.swap(next_state);
     pivot = next_pivot;
     previous_pin.reset();
@@ -679,7 +707,7 @@ void Client::key_down(HWND h, WPARAM key) {
             show_notice("多零件装配不支持单件试摆轴（M2.5 将提供固定连接与旋转副）", 3200);
         break;
     case 'N':
-        if (design && world::view_state(design) != world::DesignState::empty)
+        if (design && (world::view_state(design) != world::DesignState::empty || has_unsaved_changes()))
             request_new_part(h);
         break;
     case 'C':

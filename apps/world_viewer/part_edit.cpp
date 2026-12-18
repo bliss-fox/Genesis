@@ -163,6 +163,17 @@ void Client::begin_part_edit() {
     ed.original_density_source = ed.density_source = pjson.at("density_source").get<std::string>();
     ed.thickness_raw = std::format("{:.6g}", ed.thickness_mm);
     ed.density_raw = std::format("{:.6g}", ed.density_kg_m3);
+    const size_t cur_grev = current_part_geometry_revision(ed.part_id);
+    std::string cur_ts = part_thickness_source_for(ed.part_id, cur_grev);
+    if (cur_ts.empty()) {
+        if (auto it = part_raw_inputs.find(ed.part_id); it != part_raw_inputs.end() &&
+            it->second.contains("thickness_source") && it->second.at("thickness_source").is_string()) {
+            cur_ts = it->second.at("thickness_source").get<std::string>();
+        } else {
+            cur_ts = "user";
+        }
+    }
+    ed.original_thickness_source = ed.thickness_source = cur_ts;
     ed.original_pose = ed.pose = world::view_part_pose(design, ed.part_id);
     ed.original_pose_explicit = pjson.contains("pose");
     if (pjson.contains("name") && pjson.at("name").is_string())
@@ -171,8 +182,13 @@ void Client::begin_part_edit() {
         ed.original_part_number = ed.part_number = pjson.at("part_number").get<std::string>();
     if (pjson.contains("category") && pjson.at("category").is_string())
         ed.original_category = ed.category = pjson.at("category").get<std::string>();
-    if (pjson.contains("bom_id") && pjson.at("bom_id").is_string())
+    if (pjson.contains("bom_id") && pjson.at("bom_id").is_string()) {
         ed.original_bom_id = pjson.at("bom_id").get<std::string>();
+        const auto resolved_bom = hud::resolve_part_bom_meta(world::view_assembly_bom(design, sample_mode), ed.part_id);
+        if (resolved_bom.found) {
+            ed.bom_resolved_category = resolved_bom.category;
+        }
+    }
     if (pjson.contains("definition_id") && pjson.at("definition_id").is_string())
         ed.original_definition_id = pjson.at("definition_id").get<std::string>();
     if (pjson.contains("is_example") && pjson.at("is_example").is_boolean())
@@ -226,6 +242,7 @@ void Client::part_edit_reset_preview() {
     part_edit->thickness_mm = part_edit->original_thickness_mm;
     part_edit->density_kg_m3 = part_edit->original_density_kg_m3;
     part_edit->density_source = part_edit->original_density_source;
+    part_edit->thickness_source = part_edit->original_thickness_source;
     part_edit->thickness_raw = std::format("{:.6g}", part_edit->thickness_mm);
     part_edit->density_raw = std::format("{:.6g}", part_edit->density_kg_m3);
     part_edit->pose = part_edit->original_pose;
@@ -700,9 +717,9 @@ void Client::part_edit_confirm_numeric() {
         break;
     case PartEditNumeric::thick_density:
         if (ed.field_edited[0]) {
+            if (v[0] != ed.thickness_mm) ed.thickness_source = "numeric";
             ed.thickness_mm = v[0];
             ed.thickness_raw = ed.buffer[0];
-            ed.thickness_source = "numeric";
         }
         if (ed.field_edited[1]) {
             if (v[1] != ed.density_kg_m3) ed.density_source = "用户输入";
@@ -741,6 +758,7 @@ void Client::part_edit_begin_drag(HWND h, PartEditDrag mode, POINT anchor) {
     ed.drag_start_vertex = ed.outline_mm[ed.selected_vertex];
     ed.drag_start_pose = ed.pose;
     ed.drag_start_thickness = ed.thickness_mm;
+    ed.drag_start_thickness_source = ed.thickness_source;
     ed.drag_start_rotation_deg = ed.pose.rotation_deg;
     const bool needs_capture = (mode == PartEditDrag::vertex || mode == PartEditDrag::translate);
     if (needs_capture && h && GetCapture() != h) SetCapture(h);
@@ -771,6 +789,7 @@ void Client::part_edit_revert_drag(HWND h, const char*) {
         ed.pose = ed.drag_start_pose;
     } else if (mode == PartEditDrag::thickness_key) {
         ed.thickness_mm = ed.drag_start_thickness;
+        ed.thickness_source = ed.drag_start_thickness_source;
         ed.thickness_raw = std::format("{:.6g}", ed.thickness_mm);
     }
     release_unused_capture(owner ? owner : h);

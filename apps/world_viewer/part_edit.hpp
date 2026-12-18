@@ -43,6 +43,7 @@ struct PartEditDraft {
     std::optional<std::string> original_name, name;
     std::optional<std::string> original_part_number, part_number;
     std::optional<std::string> original_category, category;
+    std::optional<std::string> bom_resolved_category;
     std::optional<std::string> original_bom_id;
     std::optional<std::string> original_definition_id;
     std::optional<bool> original_is_example;
@@ -53,7 +54,8 @@ struct PartEditDraft {
     double thickness_mm = 10.0;
     double density_kg_m3 = 2700.0;
     std::string density_source;
-    std::string thickness_raw, density_raw, thickness_source = "edit";
+    std::string original_thickness_source = "user";
+    std::string thickness_raw, density_raw, thickness_source = "user";
     world::PartPose pose{};
 
     int selected_vertex = 0;
@@ -73,6 +75,7 @@ struct PartEditDraft {
     XYZ drag_start_world_hit{};
     world::PartPose drag_start_pose{};
     double drag_start_thickness = 10.0;
+    std::string drag_start_thickness_source = "user";
     double drag_start_rotation_deg = 0.0;
 
     // Existing hinge validity preview (if base is hinged)

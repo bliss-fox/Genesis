@@ -1259,7 +1259,7 @@ void Viewport::camera_info(json& event) const {
         "edit_num_field_0", "edit_num_field_1", "edit_num_apply", "edit_num_cancel",
         "guard_save_proceed", "guard_discard_proceed", "guard_cancel",
         "add_part", "duplicate_part", "delete_part", "toggle_frame", "toggle_bom_panel",
-        "part_row_select",
+        "part_row_select", "bom_scroll_up", "bom_scroll_down",
         "edit_cat_machined", "edit_cat_standard", "edit_cat_purchased", "edit_cat_internal", "edit_cat_pending"
     };
     static_assert(std::size(names) == static_cast<size_t>(Overlay::edit_cat_pending) + 1,
