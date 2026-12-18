@@ -105,8 +105,11 @@ bool Client::save_work_to_path(const fs::path& path) {
         }
         return false;
     }
+    if (active_assembly && !active_assembly->hold_space_mode) {
+        release("save_work");
+    }
     if (any_trial_active() || draft || creation || part_edit || active_build ||
-        connection_editing_active() || comparison_active()) {
+        connection_editing_active() || power_load_ui_active() || comparison_active()) {
         show_notice("请先确认或取消当前编辑/试动后再保存");
         return false;
     }
@@ -159,9 +162,10 @@ bool Client::save_work_to_path(const fs::path& path) {
     edit_error.clear();
     update_window_title();
     show_notice("已保存作品：" + wide_to_utf8(path.filename().wstring()), 3000);
+    const bool has_power_load = world::view_has_drive(design) || world::view_has_load(design);
     const bool has_conn_ledger = world::view_connection_count(design) > 0 ||
                                  !world::view_issued_connection_ids(design).empty();
-    const int saved_fmt_ver = has_conn_ledger ? 3 : (is_asm ? 2 : 1);
+    const int saved_fmt_ver = has_power_load ? 4 : (has_conn_ledger ? 3 : (is_asm ? 2 : 1));
     json ev{
         {"path", wide_to_utf8(path.wstring())},
         {"work_id", work_id},
@@ -172,6 +176,10 @@ bool Client::save_work_to_path(const fs::path& path) {
         {"frame_part_id", world::view_frame_part_id(design)},
         {"connection_count", world::view_connection_count(design)},
         {"issued_connection_ids", world::view_issued_connection_ids(design)},
+        {"has_drive", world::view_has_drive(design)},
+        {"has_load", world::view_has_load(design)},
+        {"drive", world::view_drive(design)},
+        {"load", world::view_load(design)},
         {"revision", vdata.at("revision")},
         {"geometry_revision", is_asm ? vdata.at("geometry_revision") : vdata.at("geometry").at("revision")},
         {"design_fingerprint", *saved_design_fingerprint}
@@ -197,8 +205,11 @@ bool Client::save_work(HWND h, bool save_as) {
         }
         return false;
     }
+    if (active_assembly && !active_assembly->hold_space_mode) {
+        release("save_work");
+    }
     if (any_trial_active() || draft || creation || part_edit || active_build ||
-        connection_editing_active() || comparison_active()) {
+        connection_editing_active() || power_load_ui_active() || comparison_active()) {
         show_notice("请先确认或取消当前编辑/试动后再保存");
         return false;
     }
@@ -265,6 +276,7 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
         cancel_creation("open_work");
         cancel_part_edit("open_work");
         close_connection_panel("open_work");
+        close_power_load_panel("open_work");
         release("open_work");
 
         viewport.activate_prepared_part(staged);
@@ -367,9 +379,15 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
 
     // Strict P5 reset: old trials, evaluations, trajectories, and authorizations NEVER revive!
     conn_ui.reset();
+    power_load_ui.reset();
     last_alpha.reset();
     evaluation.clear();
     trajectory.clear();
+    outcome.clear();
+    physics_status.clear();
+    drive_status.clear();
+    drive_behavior.clear();
+    last_energy_budget.reset();
     diagnostic.clear();
     edit_error.clear();
     ++generation;
@@ -398,6 +416,10 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
         {"frame_part_id", world::view_frame_part_id(design)},
         {"connection_count", world::view_connection_count(design)},
         {"issued_connection_ids", loaded.meta.issued_connection_ids},
+        {"has_drive", world::view_has_drive(design)},
+        {"has_load", world::view_has_load(design)},
+        {"drive", world::view_drive(design)},
+        {"load", world::view_load(design)},
         {"design_state", design_state_name()},
         {"revision", rev},
         {"geometry_revision", dstate == world::DesignState::assembly
@@ -416,8 +438,11 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
 }
 
 bool Client::open_work_dialog(HWND h) {
+    if (active_assembly && !active_assembly->hold_space_mode) {
+        release("open_work");
+    }
     if (any_trial_active() || draft || creation || part_edit || active_build ||
-        connection_editing_active() || comparison_active()) {
+        connection_editing_active() || power_load_ui_active() || comparison_active()) {
         show_notice("请先确认或取消当前编辑/试动后再打开作品");
         return false;
     }
@@ -592,8 +617,9 @@ void Client::duplicate_selected_part() {
         show_notice("当前无可复制的自创零件");
         return;
     }
+    if (active_assembly && !active_assembly->hold_space_mode) release("formal_edit");
     if (any_trial_active() || draft || creation || part_edit || active_build || orbiting ||
-        connection_editing_active() || comparison_active() || unsaved_prompt_active()) return;
+        connection_editing_active() || power_load_ui_active() || comparison_active() || unsaved_prompt_active()) return;
     const std::string src_id = resolved_active_part_id();
     if (src_id.empty()) return;
 
@@ -654,8 +680,9 @@ void Client::delete_selected_part() {
         show_notice("当前无可删除的自创零件");
         return;
     }
+    if (active_assembly && !active_assembly->hold_space_mode) release("formal_edit");
     if (any_trial_active() || draft || creation || part_edit || active_build || orbiting ||
-        connection_editing_active() || comparison_active() || unsaved_prompt_active()) return;
+        connection_editing_active() || power_load_ui_active() || comparison_active() || unsaved_prompt_active()) return;
     const std::string target_id = resolved_active_part_id();
     if (target_id.empty()) return;
 
@@ -697,8 +724,9 @@ void Client::toggle_selected_frame() {
         show_notice("当前无可指定机架的自创零件");
         return;
     }
+    if (active_assembly && !active_assembly->hold_space_mode) release("formal_edit");
     if (any_trial_active() || draft || creation || part_edit || active_build || orbiting ||
-        connection_editing_active() || comparison_active() || unsaved_prompt_active()) return;
+        connection_editing_active() || power_load_ui_active() || comparison_active() || unsaved_prompt_active()) return;
     const std::string target_id = resolved_active_part_id();
     if (target_id.empty()) return;
 

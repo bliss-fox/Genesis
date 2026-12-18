@@ -7,6 +7,7 @@
 #include "comparison.hpp"
 #include "part_edit.hpp"
 #include "connection_edit.hpp"
+#include "power_load.hpp"
 #include "event_journal.hpp"
 #include <map>
 #include <unordered_map>
@@ -50,6 +51,7 @@ class Client final : public wi::Application {
     std::optional<CreationDraft> creation;
     std::optional<PartEditDraft> part_edit;
     std::optional<ConnectionUi> conn_ui;
+    std::optional<PowerLoadUi> power_load_ui;
     UnsavedGuard unsaved_guard;
     std::unique_ptr<ComparisonUi> comparison;
     std::unique_ptr<BuildJob> active_build;
@@ -130,6 +132,8 @@ class Client final : public wi::Application {
     Clock::time_point click{};
     int chinese = 0, mono = 0, bold = 0;
     std::string state, diagnostic, evaluation, trajectory;
+    std::string outcome, physics_status, drive_status, drive_behavior;
+    std::optional<json> last_energy_budget;
     double end_s = 0;
     int step_us = 0;
     std::string session;
@@ -139,7 +143,10 @@ class Client final : public wi::Application {
     void load_empty();
     void save_design_artifact(size_t revision, const world::View& view, const json* raw_override = nullptr);
     void start();
-    void start_assembly_trial();
+    void start_assembly_trial(bool hold_space = true);
+    void toggle_pause_assembly_trial();
+    void stop_assembly_trial();
+    void reset_assembly_trial();
     void begin_close(const char* reason);
     void release(const char* reason);
     void harvest(bool closing);
@@ -255,6 +262,19 @@ class Client final : public wi::Application {
     void connection_confirm_numeric();
     bool connection_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_point input);
     bool connection_key_down(HWND h, WPARAM key, bool repeat);
+    // M2.6 power & load editor panel (apps/world_viewer/power_load.cpp)
+    bool power_load_ui_active() const;
+    bool power_load_numeric_active() const;
+    void toggle_power_load_panel();
+    void close_power_load_panel(const char* reason);
+    void confirm_power_load();
+    void power_load_open_numeric(int field);
+    bool power_load_parse_entry(bool confirming = false);
+    void power_load_edit_char(wchar_t c, unsigned count = 1);
+    void power_load_composition(bool start);
+    void power_load_confirm_numeric();
+    bool power_load_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_point input);
+    bool power_load_key_down(HWND h, WPARAM key, bool repeat);
     void part_edit_open_numeric(PartEditNumeric kind, int field = 0);
     bool part_edit_parse_entry(bool confirming = false);
     void part_edit_edit_char(wchar_t c, unsigned count = 1);

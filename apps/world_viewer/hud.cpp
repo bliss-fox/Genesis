@@ -28,6 +28,23 @@ Color tone(const std::string& s) {
     if (s == "incomplete") return amber;
     return muted;
 }
+std::wstring outcome_verdict(const std::string& s) {
+    if (s == "passed") return L"通过";
+    if (s == "insufficient_power") return L"动力不足";
+    if (s == "target_not_met") return L"目标未达";
+    if (s == "tolerance_exceeded") return L"超差";
+    if (s == "computation_failed") return L"求解失败";
+    if (s == "not_checked") return L"未检";
+    if (s == "cancelled") return L"已取消";
+    return verdict(s);
+}
+Color outcome_tone(const std::string& s) {
+    if (s == "passed") return mint;
+    if (s == "insufficient_power" || s == "target_not_met") return amber;
+    if (s == "tolerance_exceeded" || s == "computation_failed") return danger;
+    if (s == "not_checked" || s == "cancelled") return muted;
+    return tone(s);
+}
 } // namespace
 
 void Client::font_setup() {
@@ -312,6 +329,13 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         };
 
         if (d.contains("connections") && d.at("connections").is_array()) {
+            const json drive_cfg = world::view_drive(design);
+            const json load_cfg = world::view_load(design);
+            const std::string drive_cid = drive_cfg.is_object() ? drive_cfg.value("connection_id", "") : "";
+            const bool drive_en = drive_cfg.is_object() && drive_cfg.value("enabled", true);
+            const std::string load_cid = load_cfg.is_object() ? load_cfg.value("connection_id", "") : "";
+            const bool load_en = load_cfg.is_object() && load_cfg.value("enabled", true);
+
             for (const auto& c : d.at("connections")) {
                 const std::string cid = c.at("id").get<std::string>();
                 const std::string ctype = c.at("type").get<std::string>();
@@ -319,6 +343,8 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                 const std::string pbid = c.at("part_b_id").get<std::string>();
                 const bool is_invalid = c.value("status", "valid") != "valid";
                 const bool is_sel = conn_ui && conn_ui->selected_conn_id == cid;
+                const bool is_drive = !drive_cid.empty() && drive_cid == cid;
+                const bool is_load = !load_cid.empty() && load_cid == cid;
                 const XYZ wa = live_world_anchor_mm(paid, c.at("local_anchor_a_mm").get<XYZ>());
                 const XYZ wb = live_world_anchor_mm(pbid, c.at("local_anchor_b_mm").get<XYZ>());
                 const auto sa = proj_ui(wa);
@@ -327,6 +353,16 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                 const Color col = is_invalid ? danger : (is_sel ? amber : (ctype == "fixed" ? blue : mint));
                 if (visible(sa)) {
                     if (ctype == "revolute") {
+                        if (is_drive && is_load) {
+                            circle(sa.x, sa.y, 13.5f, drive_en ? amber : muted);
+                            circle(sa.x, sa.y, 11.f, load_en ? blue : muted);
+                        } else if (is_drive) {
+                            circle(sa.x, sa.y, 12.5f, drive_en ? amber : muted);
+                            circle(sa.x, sa.y, 10.f, ink);
+                        } else if (is_load) {
+                            circle(sa.x, sa.y, 12.5f, load_en ? blue : muted);
+                            circle(sa.x, sa.y, 10.f, ink);
+                        }
                         circle(sa.x, sa.y, is_sel ? 9.f : 7.f, ink);
                         circle(sa.x, sa.y, is_sel ? 6.f : 4.5f, col);
                         line({sa.x - 10.f, sa.y}, {sa.x + 10.f, sa.y}, col, 1.5f);
@@ -338,9 +374,14 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                         line({sa.x - r - 2.f, sa.y - r - 2.f}, {sa.x + r + 2.f, sa.y + r + 2.f}, col, 1.6f);
                         line({sa.x - r - 2.f, sa.y + r + 2.f}, {sa.x + r + 2.f, sa.y - r - 2.f}, col, 1.6f);
                     }
-                    const std::wstring tag = wide(cid) + (is_invalid ? L" [失效]" : (ctype == "fixed" ? L" 固定" : L" 旋转"));
-                    box(sa.x + 10.f, sa.y - 11.f, 76.f, 20.f, ink, 4.f);
-                    text(sa.x + 14.f, sa.y - 1.f, tag, 11.f, col);
+                    std::wstring role_tag;
+                    if (is_drive && is_load) role_tag = L" [输入+负载]";
+                    else if (is_drive) role_tag = drive_en ? L" [输入]" : L" [断能]";
+                    else if (is_load) role_tag = load_en ? L" [负载]" : L" [旁路]";
+                    const std::wstring tag = wide(cid) + (is_invalid ? L" [失效]" : (ctype == "fixed" ? L" 固定" : L" 旋转")) + role_tag;
+                    const float tag_w = role_tag.empty() ? 76.f : (is_drive && is_load ? 136.f : 112.f);
+                    box(sa.x + 12.f, sa.y - 11.f, tag_w, 20.f, ink, 4.f);
+                    text(sa.x + 16.f, sa.y - 1.f, tag, 11.f, (is_drive && !is_invalid) ? amber : (is_load && !is_invalid ? blue : col));
                 }
                 if (is_invalid && visible(sa) && visible(sb)) {
                     line(sa, sb, danger, 2.f);
@@ -743,7 +784,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         }
     }
     if (has_part && !sample_mode && !any_trial_active() && !draft && !creation && !part_edit_active() &&
-        !connection_editing_active() && !comparison_active() && !unsaved_prompt_active() &&
+        !connection_editing_active() && !power_load_ui_active() && !comparison_active() && !unsaved_prompt_active() &&
         !viewport.selected.empty() && world::view_has_part_id(design, viewport.selected)) {
         if (auto com_mm = viewport.part_com_mm(viewport.selected)) {
             const auto p = proj_ui(*com_mm);
@@ -786,7 +827,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         }
         auto history_button = [&](Overlay area, float x, const wchar_t* label, bool enabled) {
             const bool available = enabled && !any_trial_active() && !draft && !creation && !part_edit_active() &&
-                                   !connection_editing_active() && !comparison_active() && !unsaved_prompt_active();
+                                   !connection_editing_active() && !power_load_ui_active() && !comparison_active() && !unsaved_prompt_active();
             panel(area, x, 14, 76, 32, available && hot(x, 14, 76, 32) ? key : Color(31, 49, 64), 5);
             text(x + 38, 30, label, 16, available ? white : dim, chinese, wi::font::WIFALIGN_CENTER);
         };
@@ -797,37 +838,46 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     const size_t invalid_conn_count = design ? world::view_invalid_connection_ids(design).size() : 0;
     const bool has_frame = !cur_frame_id.empty();
     const bool asm_runnable = is_assembly && has_frame && conn_count > 0 && invalid_conn_count == 0;
+    const bool pending_edit = draft || creation || part_edit_active() || connection_editing_active() || power_load_ui_active();
+    const std::string asm_eval_key = !outcome.empty() ? outcome : evaluation;
     text(W - 286, 30, is_assembly ? L"评估" : L"起步", 17, muted);
-    text(W - 238, 30, (draft || creation || part_edit_active() || connection_editing_active()) ? L"待提交" :
-         (is_assembly ? (conn_count == 0 ? L"未连接" : invalid_conn_count > 0 ? L"已失效" : !has_frame ? L"缺机架" : verdict(evaluation))
+    text(W - 238, 30, pending_edit ? L"待提交" :
+         (is_assembly ? (conn_count == 0 ? L"未连接" : invalid_conn_count > 0 ? L"已失效" : !has_frame ? L"缺机架" : outcome_verdict(asm_eval_key))
                       : (!has_hinge && design ? L"未放轴" : verdict(evaluation))),
-         17, (draft || creation || part_edit_active() || connection_editing_active() || (!has_hinge && !asm_runnable))
-             ? (invalid_conn_count > 0 ? danger : (!has_frame && is_assembly && conn_count > 0 ? amber : muted)) : tone(evaluation));
+         17, (pending_edit || (!has_hinge && !asm_runnable))
+             ? (invalid_conn_count > 0 ? danger : (!has_frame && is_assembly && conn_count > 0 ? amber : muted))
+             : (is_assembly ? outcome_tone(asm_eval_key) : tone(evaluation)));
     box(W - 158, 20, 1, 20, {75, 99, 117});
     text(W - 132, 30, L"整段", 17, muted);
-    text(W - 84, 30, (draft || creation || part_edit_active() || connection_editing_active()) ? L"待提交" :
+    text(W - 84, 30, pending_edit ? L"待提交" :
          (is_assembly ? (conn_count == 0 ? L"未连接" : invalid_conn_count > 0 ? L"已失效" : !has_frame ? L"缺机架" : verdict(trajectory))
                       : (!has_hinge && design ? L"未放轴" : verdict(trajectory))),
-         17, (draft || creation || part_edit_active() || connection_editing_active() || (!has_hinge && !asm_runnable))
+         17, (pending_edit || (!has_hinge && !asm_runnable))
              ? (invalid_conn_count > 0 ? danger : (!has_frame && is_assembly && conn_count > 0 ? amber : muted)) : tone(trajectory));
 
     // 5. Left Status Card (fixed[2] when sample/idle, expanded with active part mass properties)
     bool error = state == "invalid" || state == "computation_failed" || state == "error";
     const bool any_running = any_trial_active();
+    const bool asm_paused = active_assembly && active_assembly->paused;
+    const bool has_drive_cfg = design && world::view_has_drive(design);
+    const bool has_load_cfg = design && world::view_has_load(design);
     const bool prim_done = (active && active->primary_finished) || (active_assembly && active_assembly->primary_finished);
     auto mode = part_edit_active() ? (part_edit->building ? L"OCCT 重建中" : L"编辑零件 · 预览") :
                 connection_editing_active() ? L"自由连接 · 编辑" :
+                power_load_ui_active() ? L"动力与负载 · 编辑" :
                 comparison_active() ? L"支点比较 · 只读" :
                 creation ? (creation->stage == CreationStage::sketch ? (creation->add_to_world ? L"添加新零件 · 画轮廓" : L"绘制轮廓") :
                             creation->stage == CreationStage::extrude ? L"厚度与物性" :
                             creation->stage == CreationStage::building ? L"OCCT 建形中" : L"放置试摆轴") :
                 draft ? L"支点预览" : state == "invalid" ? L"输入无效" : error ? L"运行失败" :
                 state == "stopping" ? L"停止中" : state == "cancelled" ? L"已取消" :
-                any_running ? (state == "completed" ? L"步进完成" : prim_done ? L"校核中" : L"重力试动中") :
+                asm_paused ? L"已暂停" :
+                any_running ? (state == "completed" ? L"步进完成" : prim_done ? L"校核中" :
+                               (active_assembly && (has_drive_cfg || has_load_cfg) ? L"带载运行中" : L"重力试动中")) :
                 is_empty ? L"空白试验台" : is_assembly ? std::format(L"装配 · {}件 {}连", world::view_part_count(design), conn_count) :
                 (!has_hinge && has_part) ? L"实体待放轴" :
                 state == "design" ? L"设计初态" : L"已复位";
-    Color accent = (draft || creation || part_edit_active() || connection_editing_active() || comparison_active()) ? mint : error ? danger : any_running ? mint : white;
+    Color accent = (draft || creation || part_edit_active() || connection_editing_active() || power_load_ui_active() || comparison_active()) ? mint : error ? danger : asm_paused ? amber : any_running ? mint : white;
 
     float left_card_bottom = 186.f;
     if (!sample_mode && has_part && !draft && !creation && !part_edit_active() && !any_running && !comparison_active()) {
@@ -990,12 +1040,19 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             const float ry = ay + 36.f;
             if (is_assembly) {
                 const bool conn_open_now = connection_ui_active();
-                panel(Overlay::conn_open, 22, ry, 266, 32,
-                      hot(22, ry, 266, 32) ? key : (invalid_conn_count > 0 ? Color(92, 34, 38) : (conn_open_now ? Color(34, 86, 82) : Color(34, 62, 82))), 5);
+                const bool pl_open_now = power_load_ui_active();
+                panel(Overlay::conn_open, 22, ry, 129, 32,
+                      hot(22, ry, 129, 32) ? key : (invalid_conn_count > 0 ? Color(92, 34, 38) : (conn_open_now ? Color(34, 86, 82) : Color(34, 62, 82))), 5);
                 std::wstring clbl = invalid_conn_count > 0
-                    ? std::format(L"连接管理 ({}·{}失效)  J", conn_count, invalid_conn_count)
-                    : std::format(L"连接管理 ({})  J", conn_count);
-                text(155.f, ry + 16, clbl, 14, invalid_conn_count > 0 ? amber : mint, chinese, wi::font::WIFALIGN_CENTER);
+                    ? std::format(L"连接({}·{}失效) J", conn_count, invalid_conn_count)
+                    : std::format(L"连接 ({})  J", conn_count);
+                text(86.5f, ry + 16, clbl, 13, invalid_conn_count > 0 ? amber : mint, chinese, wi::font::WIFALIGN_CENTER);
+
+                panel(Overlay::power_load_open, 159, ry, 129, 32,
+                      hot(159, ry, 129, 32) ? key : (pl_open_now ? Color(34, 86, 82) : ((has_drive_cfg || has_load_cfg) ? Color(64, 52, 24) : Color(34, 62, 82))), 5);
+                std::wstring plbl = (has_drive_cfg || has_load_cfg) ? L"动力/负载* T" : L"动力与负载 T";
+                text(223.5f, ry + 16, plbl, 13, (has_drive_cfg || has_load_cfg) ? amber : white, chinese, wi::font::WIFALIGN_CENTER);
+
                 const float ry2 = ry + 38.f;
                 panel(Overlay::new_part, 22, ry2, 129, 28, hot(22, ry2, 129, 28) ? key : ink, 5);
                 text(86.5f, ry2 + 14, L"清空重画  N", 13, muted, chinese, wi::font::WIFALIGN_CENTER);
@@ -1184,11 +1241,135 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         }
     }
 
+    // 6-M2.6a Right-Side Power & Load Transactional Editor Panel
+    if (power_load_ui_active() && design && world::view_is_assembly(design) && !any_running && !draft && !creation &&
+        !part_edit_active() && !connection_ui_active() && !comparison_active() && !unsaved_prompt_active()) {
+        const auto& ui = *power_load_ui;
+        const float pw = 342.f;
+        const float px0 = W - pw - 18.f;
+        const float py0 = 68.f;
+        const float ph = std::min(H - 134.f, ui.drive_configured && ui.drive_cutoff_enabled ? 488.f : 458.f);
+        panel(Overlay::block, px0, py0, pw, ph, ink, 8);
+        text(px0 + 14.f, py0 + 20.f, L"动力与负载配置（原子提交）", 15, amber);
+        panel(Overlay::power_load_close, px0 + pw - 62.f, py0 + 8.f, 50.f, 24.f, key, 4);
+        text(px0 + pw - 37.f, py0 + 20.f, L"关闭", 12, white, chinese, wi::font::WIFALIGN_CENTER);
+        box(px0 + 12.f, py0 + 38.f, pw - 24.f, 1.f, key);
+
+        float cy = py0 + 48.f;
+        const float halfw = (pw - 30.f) * 0.5f;
+
+        // Input Drive section
+        text(px0 + 14.f, cy + 10.f, L"输入动力（有限转矩）", 14, amber);
+        panel(Overlay::pl_drive_toggle_cfg, px0 + pw - 102.f, cy - 2.f, 90.f, 24.f,
+              ui.drive_configured ? Color(74, 54, 24) : Color(31, 49, 64), 4);
+        text(px0 + pw - 57.f, cy + 10.f, ui.drive_configured ? L"已启用配置" : L"未配置", 12,
+             ui.drive_configured ? amber : muted, chinese, wi::font::WIFALIGN_CENTER);
+        cy += 30.f;
+
+        if (ui.drive_configured) {
+            panel(Overlay::pl_drive_cycle_conn, px0 + 12.f, cy, pw - 24.f, 28.f, Color(31, 49, 64), 4);
+            text(px0 + 20.f, cy + 14.f, L"输入旋转副：" + wide(ui.drive_conn_id) + L"  (点击切换)", 12, white);
+            cy += 34.f;
+
+            panel(Overlay::pl_drive_edit_torque, px0 + 12.f, cy, halfw, 28.f, Color(32, 53, 69), 4);
+            text(px0 + 20.f, cy + 14.f, std::format(L"转矩 {:.4g} N·m", ui.drive_torque_nm), 12, mint, mono);
+
+            panel(Overlay::pl_drive_dir_pos, px0 + 18.f + halfw, cy, halfw * 0.48f, 28.f,
+                  ui.drive_direction > 0 ? Color(34, 86, 82) : Color(31, 49, 64), 4);
+            text(px0 + 18.f + halfw + halfw * 0.24f, cy + 14.f, L"+1 CCW", 11, ui.drive_direction > 0 ? mint : muted, mono, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::pl_drive_dir_neg, px0 + 18.f + halfw + halfw * 0.52f, cy, halfw * 0.48f, 28.f,
+                  ui.drive_direction < 0 ? Color(34, 86, 82) : Color(31, 49, 64), 4);
+            text(px0 + 18.f + halfw + halfw * 0.76f, cy + 14.f, L"-1 CW", 11, ui.drive_direction < 0 ? mint : muted, mono, wi::font::WIFALIGN_CENTER);
+            cy += 34.f;
+
+            panel(Overlay::pl_drive_toggle_enabled, px0 + 12.f, cy, halfw, 26.f,
+                  ui.drive_enabled ? Color(34, 78, 66) : Color(74, 42, 34), 4);
+            text(px0 + 12.f + halfw * 0.5f, cy + 13.f, ui.drive_enabled ? L"通能运行 (开)" : L"断能对照 (关)",
+                 12, ui.drive_enabled ? mint : amber, chinese, wi::font::WIFALIGN_CENTER);
+
+            panel(Overlay::pl_drive_toggle_cutoff, px0 + 18.f + halfw, cy, halfw, 26.f,
+                  ui.drive_cutoff_enabled ? Color(68, 52, 24) : Color(31, 49, 64), 4);
+            text(px0 + 18.f + halfw * 1.5f, cy + 13.f, ui.drive_cutoff_enabled ? L"定时断能 (开)" : L"定时断能 (关)",
+                 12, ui.drive_cutoff_enabled ? amber : muted, chinese, wi::font::WIFALIGN_CENTER);
+            cy += 32.f;
+
+            if (ui.drive_cutoff_enabled) {
+                panel(Overlay::pl_drive_edit_cutoff, px0 + 12.f, cy, pw - 24.f, 26.f, Color(32, 53, 69), 4);
+                text(px0 + 20.f, cy + 13.f, std::format(L"断能时刻：{:.4g} s  (点击编辑)", ui.drive_cutoff_s), 12, amber, mono);
+                cy += 32.f;
+            }
+        } else {
+            text(px0 + 14.f, cy + 10.f, L"当前无输入转矩（仅重力或自由运动）", 12, muted);
+            cy += 26.f;
+        }
+
+        box(px0 + 12.f, cy, pw - 24.f, 1.f, key);
+        cy += 10.f;
+
+        // Output Damping Load section
+        text(px0 + 14.f, cy + 10.f, L"输出负载（可调粘性阻尼）", 14, blue);
+        panel(Overlay::pl_load_toggle_cfg, px0 + pw - 102.f, cy - 2.f, 90.f, 24.f,
+              ui.load_configured ? Color(34, 62, 92) : Color(31, 49, 64), 4);
+        text(px0 + pw - 57.f, cy + 10.f, ui.load_configured ? L"已启用配置" : L"未配置", 12,
+             ui.load_configured ? blue : muted, chinese, wi::font::WIFALIGN_CENTER);
+        cy += 30.f;
+
+        if (ui.load_configured) {
+            panel(Overlay::pl_load_cycle_conn, px0 + 12.f, cy, pw - 24.f, 28.f, Color(31, 49, 64), 4);
+            text(px0 + 20.f, cy + 14.f, L"输出旋转副：" + wide(ui.load_conn_id) + L"  (点击切换)", 12, white);
+            cy += 34.f;
+
+            panel(Overlay::pl_load_edit_damping, px0 + 12.f, cy, halfw + 26.f, 28.f, Color(32, 53, 69), 4);
+            text(px0 + 20.f, cy + 14.f, std::format(L"阻尼 {:.4g} N·m·s/rad", ui.load_damping), 11, blue, mono);
+
+            panel(Overlay::pl_load_toggle_enabled, px0 + 44.f + halfw, cy, halfw - 26.f, 28.f,
+                  ui.load_enabled ? Color(34, 68, 92) : Color(64, 48, 34), 4);
+            text(px0 + 44.f + halfw + (halfw - 26.f) * 0.5f, cy + 14.f,
+                 ui.load_enabled ? L"加载 (开)" : L"旁路 (关)", 12, ui.load_enabled ? blue : amber, chinese, wi::font::WIFALIGN_CENTER);
+            cy += 36.f;
+        } else {
+            text(px0 + 14.f, cy + 10.f, L"当前无输出阻尼负载", 12, muted);
+            cy += 28.f;
+        }
+
+        if (!edit_error.empty()) {
+            box(px0 + 12.f, cy, pw - 24.f, 40.f, Color(92, 34, 38), 4);
+            text(px0 + 18.f, cy + 13.f, wide(edit_error).substr(0, 34), 11, amber);
+            if (wide(edit_error).size() > 34)
+                text(px0 + 18.f, cy + 29.f, wide(edit_error).substr(34, 36), 11, amber);
+            cy += 46.f;
+        }
+
+        const float btn_y = std::max(cy + 4.f, py0 + ph - 42.f);
+        panel(Overlay::pl_cancel, px0 + 12.f, btn_y, halfw, 30.f, Color(52, 46, 52), 5);
+        text(px0 + 12.f + halfw * 0.5f, btn_y + 15.f, L"取消  Esc", 13, white, chinese, wi::font::WIFALIGN_CENTER);
+        panel(Overlay::pl_confirm, px0 + 18.f + halfw, btn_y, halfw, 30.f, mint, 5);
+        text(px0 + 18.f + halfw * 1.5f, btn_y + 15.f, L"确认  Enter", 13, ink, chinese, wi::font::WIFALIGN_CENTER);
+
+        if (ui.numeric_field != 0) {
+            const float nx = px0 - 252.f, ny = py0 + 80.f, nw = 240.f, nh = 132.f;
+            panel(Overlay::block, nx, ny, nw, nh, ink, 8);
+            const wchar_t* ntitle = ui.numeric_field == 1 ? L"输入转矩 (N·m)" :
+                                    ui.numeric_field == 2 ? L"输入断能时刻 (s)" : L"输出阻尼 (N·m·s/rad)";
+            text(nx + 14.f, ny + 18.f, ntitle, 13, mint);
+            const float fv = ny + 38.f;
+            panel(Overlay::pl_num_field, nx + 14.f, fv, nw - 28.f, 32.f,
+                  ui.replace ? Color(40, 87, 93) : Color(32, 53, 69), 4);
+            box(nx + 16.f, fv + 30.f, nw - 32.f, 2.f, edit_error.empty() ? mint : danger);
+            text(nx + nw - 20.f, fv + 16.f, wide(ui.buffer), 14, white, mono, wi::font::WIFALIGN_RIGHT);
+            panel(Overlay::pl_num_cancel, nx + 14.f, ny + 88.f, 98.f, 28.f, key, 4);
+            text(nx + 63.f, ny + 102.f, L"取消 Esc", 12, white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::pl_num_apply, nx + 122.f, ny + 88.f, 104.f, 28.f, mint, 4);
+            text(nx + 174.f, ny + 102.f, L"确定 Enter", 12, ink, chinese, wi::font::WIFALIGN_CENTER);
+        }
+    }
+
     // 6-M2.4 Right-Side Assembly & Same-Version BOM Panel (shared deterministic layout solver)
     bom_layout = {};
     bool bom_panel_drawn = false;
     if (has_part && !any_running && !draft && !creation && !part_edit_active() && !connection_ui_active() &&
-        !comparison_active() && !unsaved_prompt_active() && (is_assembly || (!sample_mode && bom_panel_open) || (sample_mode && bom_panel_open && W >= 1120.f))) {
+        !power_load_ui_active() && !comparison_active() && !unsaved_prompt_active() &&
+        (is_assembly || (!sample_mode && bom_panel_open) || (sample_mode && bom_panel_open && W >= 1120.f))) {
         const float py0 = 68.f;
         if (!bom_panel_open) {
             panel(Overlay::toggle_bom_panel, W - 166.f, py0, 148.f, 30.f,
@@ -1774,6 +1955,147 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         text(W * .5f - 290, H - 118, wide(diagnostic), 16, white, mono, wi::font::WIFALIGN_LEFT, 570);
     }
 
+    // 6-M2.6b Bottom-Center Playback Bar & Real-Time Power/Load Telemetry Card
+    if (is_assembly && !sample_mode && !draft && !creation && !part_edit_active() &&
+        !connection_editing_active() && !power_load_ui_active() && !comparison_active() && !unsaved_prompt_active()) {
+        // Playback control bar (F5 Start / F6 Pause / F7 Stop / F9 Reset)
+        if (asm_runnable) {
+            const float bw = 356.f, bh = 34.f;
+            const float bx = W * 0.5f - bw * 0.5f;
+            const float by = H - 94.f;
+            panel(Overlay::block, bx - 6.f, by - 4.f, bw + 12.f, bh + 8.f, ink, 7);
+            const bool running_now = active_assembly && !active_assembly->paused;
+            const bool paused_now = active_assembly && active_assembly->paused;
+            panel(Overlay::sim_start, bx, by, 84.f, bh,
+                  running_now ? Color(34, 86, 82) : (hot(bx, by, 84.f, bh) ? Color(65, 195, 168) : mint), 5);
+            text(bx + 42.f, by + 17.f, paused_now ? L"继续 F5" : L"启动 F5", 13,
+                 running_now ? mint : ink, chinese, wi::font::WIFALIGN_CENTER);
+
+            panel(Overlay::sim_pause, bx + 90.f, by, 84.f, bh,
+                  !active_assembly ? Color(30, 44, 56) : (paused_now ? Color(82, 62, 24) : (hot(bx + 90.f, by, 84.f, bh) ? key : Color(34, 62, 82))), 5);
+            text(bx + 132.f, by + 17.f, paused_now ? L"恢复 F6" : L"暂停 F6", 13,
+                 !active_assembly ? dim : (paused_now ? amber : white), chinese, wi::font::WIFALIGN_CENTER);
+
+            panel(Overlay::sim_stop, bx + 180.f, by, 84.f, bh,
+                  !active_assembly ? Color(30, 44, 56) : (hot(bx + 180.f, by, 84.f, bh) ? danger : Color(76, 38, 42)), 5);
+            text(bx + 222.f, by + 17.f, L"停止 F7", 13, !active_assembly ? dim : white, chinese, wi::font::WIFALIGN_CENTER);
+
+            panel(Overlay::sim_reset, bx + 270.f, by, 86.f, bh,
+                  hot(bx + 270.f, by, 86.f, bh) ? key : Color(31, 49, 64), 5);
+            text(bx + 313.f, by + 17.f, L"复位 F9", 13, white, chinese, wi::font::WIFALIGN_CENTER);
+        }
+
+        // Live telemetry & energy budget card (top-right when running or BOM closed)
+        const bool show_tel = (active_assembly != nullptr) ||
+                              ((has_drive_cfg || has_load_cfg || last_energy_budget.has_value()) && !bom_panel_drawn && !connection_ui_active());
+        if (show_tel) {
+            const float tw = 332.f;
+            const float tx = W - tw - 18.f;
+            const float ty = active_assembly ? 70.f : 106.f;
+            float th = 48.f;
+            if (active_assembly ? assembly_frame.has_drive : has_drive_cfg) th += 64.f;
+            if (active_assembly ? assembly_frame.has_load : has_load_cfg) th += 64.f;
+            if (active_assembly || last_energy_budget.has_value()) th += 74.f;
+            panel(Overlay::block, tx, ty, tw, th, ink, 8);
+            text(tx + 14.f, ty + 18.f, active_assembly ? L"实时动力与负载遥测" : L"动力/负载与能量收支", 14, amber);
+            const std::string hdr_state = active_assembly
+                ? (active_assembly->paused ? "paused" : "running")
+                : (!outcome.empty() ? outcome : "ready");
+            text(tx + tw - 14.f, ty + 18.f,
+                 active_assembly ? (active_assembly->paused ? L"暂停中" : L"实时") : outcome_verdict(hdr_state),
+                 13, active_assembly ? (active_assembly->paused ? amber : mint) : outcome_tone(hdr_state),
+                 chinese, wi::font::WIFALIGN_RIGHT);
+            box(tx + 12.f, ty + 34.f, tw - 24.f, 1.f, key);
+            float cy = ty + 46.f;
+
+            if (active_assembly) {
+                const json dcfg_live = world::view_drive(design);
+                const json lcfg_live = world::view_load(design);
+                const bool d_live_on = dcfg_live.is_object() && dcfg_live.value("enabled", true) &&
+                                       std::abs(assembly_frame.drive.actual_torque_nm) > 1e-12;
+                const bool l_live_on = lcfg_live.is_object() && lcfg_live.value("enabled", true);
+                if (assembly_frame.has_drive) {
+                    const auto& d = assembly_frame.drive;
+                    text(tx + 14.f, cy + 4.f,
+                         L"输入 " + wide(d.connection_id) + (d_live_on ? L" [输出中]" : L" [断能]"),
+                         12, d_live_on ? amber : muted);
+                    text(tx + 14.f, cy + 24.f,
+                         std::format(L"θ {:+.2f}°  ω {:+.3f} rad/s ({:+.1f} rpm)", d.angle_deg, d.omega_rad_s, d.rpm),
+                         11, white, mono);
+                    text(tx + 14.f, cy + 42.f,
+                         std::format(L"τ {:+.4f} N·m   Pin {:+.4f} W   Win {:.4f} J", d.actual_torque_nm, d.power_w, d.cumulative_work_j),
+                         11, mint, mono);
+                    cy += 62.f;
+                }
+                if (assembly_frame.has_load) {
+                    const auto& l = assembly_frame.load;
+                    text(tx + 14.f, cy + 4.f,
+                         L"负载 " + wide(l.connection_id) + (l_live_on ? L" [加载中]" : L" [旁路]"),
+                         12, l_live_on ? blue : muted);
+                    text(tx + 14.f, cy + 24.f,
+                         std::format(L"θ {:+.2f}°  ω {:+.3f} rad/s ({:+.1f} rpm)", l.angle_deg, l.omega_rad_s, l.rpm),
+                         11, white, mono);
+                    text(tx + 14.f, cy + 42.f,
+                         std::format(L"τ {:+.4f} N·m   Pload {:.4f} W   Wload {:.4f} J", l.actual_torque_nm, l.power_w, l.cumulative_work_j),
+                         11, blue, mono);
+                    cy += 62.f;
+                }
+                box(tx + 12.f, cy, tw - 24.f, 1.f, key);
+                cy += 10.f;
+                const double live_win = assembly_frame.has_drive ? assembly_frame.drive.cumulative_work_j : 0.0;
+                const double live_wload = assembly_frame.has_load ? assembly_frame.load.cumulative_work_j : 0.0;
+                text(tx + 14.f, cy + 4.f,
+                     std::format(L"动能 T {:.5f} J   势能 U {:+.5f} J", assembly_frame.kinetic_energy_j, assembly_frame.potential_energy_j),
+                     11, white, mono);
+                text(tx + 14.f, cy + 24.f,
+                     std::format(L"Win {:.5f} J   Wload {:.5f} J", live_win, live_wload),
+                     11, mint, mono);
+                text(tx + 14.f, cy + 44.f,
+                     std::format(L"能量收支残差 RE {:+.3e} J", assembly_frame.energy_residual_j),
+                     11, std::abs(assembly_frame.energy_residual_j) < 1e-2 ? mint : amber, mono);
+            } else {
+                const json dcfg = world::view_drive(design);
+                const json lcfg = world::view_load(design);
+                if (dcfg.is_object()) {
+                    const std::string dcid = dcfg.at("connection_id").get<std::string>();
+                    const double tau = dcfg.at("torque_nm").get<double>();
+                    const int dir = dcfg.at("direction").get<int>();
+                    const bool en = dcfg.value("enabled", true);
+                    text(tx + 14.f, cy + 6.f, L"输入轴 " + wide(dcid) + (en ? L" [通能]" : L" [断能]"), 12, amber);
+                    text(tx + 14.f, cy + 28.f,
+                         std::format(L"τ = {:.4g} N·m  方向 {}", tau, dir > 0 ? L"+1(CCW)" : L"-1(CW)"), 11, white, mono);
+                    if (dcfg.contains("cutoff_time_s") && !dcfg.at("cutoff_time_s").is_null()) {
+                        text(tx + 14.f, cy + 46.f, std::format(L"定时断能 t = {:.4g} s", dcfg.at("cutoff_time_s").get<double>()), 11, amber, mono);
+                    }
+                    cy += 62.f;
+                }
+                if (lcfg.is_object()) {
+                    const std::string lcid = lcfg.at("connection_id").get<std::string>();
+                    const double damp = lcfg.at("damping_nm_s_per_rad").get<double>();
+                    const bool en = lcfg.value("enabled", true);
+                    text(tx + 14.f, cy + 6.f, L"输出轴 " + wide(lcid) + (en ? L" [加载]" : L" [旁路]"), 12, blue);
+                    text(tx + 14.f, cy + 28.f, std::format(L"粘性阻尼 c = {:.4g} N·m·s/rad", damp), 11, white, mono);
+                    cy += 62.f;
+                }
+                if (last_energy_budget && last_energy_budget->is_object()) {
+                    const auto& eb = *last_energy_budget;
+                    box(tx + 12.f, cy, tw - 24.f, 1.f, key);
+                    cy += 10.f;
+                    text(tx + 14.f, cy + 4.f,
+                         std::format(L"Win {:.5f} J   Wload {:.5f} J",
+                                     eb.value("input_work_j", 0.0), eb.value("load_absorbed_work_j", 0.0)), 11, mint, mono);
+                    text(tx + 14.f, cy + 24.f,
+                         std::format(L"ΔT {:+.5f} J   ΔU {:+.5f} J",
+                                     eb.value("kinetic_energy_change_j", 0.0), eb.value("potential_energy_change_j", 0.0)), 11, white, mono);
+                    text(tx + 14.f, cy + 44.f,
+                         std::format(L"残差 {:+.3e} J  相对比 {:.3e}",
+                                     eb.value("final_residual_j", 0.0), eb.value("max_balance_fraction", 0.0)),
+                         11, (physics_status == "passed" || eb.value("max_balance_fraction", 1.0) <= 0.005) ? mint : danger, mono);
+                }
+            }
+        }
+    }
+
     // 7. Bottom-left AI toggle + legend + Bottom-right Scale Bar (fixed[3..5] or adapted rects)
     if (design) {
         const hud::Rect leg_r = comparison_active() ? comparison->layout.legend_card : fixed[4];
@@ -1836,6 +2158,13 @@ void Client::Compose(wi::graphics::CommandList cmd) {
              : L"点击零件选局部点     R 旋转副     X 固定连接     L 对齐件B     Enter 确认     Esc 取消",
              14, muted);
         text(W - 22, H - 25, L"原子提交 · 失败不破坏原作品", 15, amber, chinese, wi::font::WIFALIGN_RIGHT);
+    } else if (power_load_ui_active()) {
+        text(24, H - 25, power_load_numeric_active() ? L"输入动力或负载数值" : L"动力与负载配置（草稿）", 18, amber);
+        text(220, H - 25, power_load_numeric_active()
+             ? L"输入非负数值     Enter 确认字段     Esc 返回"
+             : L"选择输入/输出旋转副     配置转矩/方向/阻尼/断能     Enter 原子提交     Esc 取消",
+             14, muted);
+        text(W - 22, H - 25, L"原子提交 · 失败不破坏原作品", 15, amber, chinese, wi::font::WIFALIGN_RIGHT);
     } else if (comparison_active()) {
         text(24, H - 25, comparison->numeric ? L"输入候选坐标" : L"支点比较（隔离只读）", 18, mint);
         text(220, H - 25, comparison->numeric
@@ -1872,22 +2201,28 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         const bool can_space = has_hinge || asm_runnable;
         box(22, H - 38, 70, 26, any_running ? mint : (can_space ? key : Color(30, 44, 56)), 4);
         text(57, H - 25, L"SPACE", 17, any_running ? ink : (can_space ? white : dim), mono, wi::font::WIFALIGN_CENTER);
-        text(103, H - 25, any_running ? L"松开复位" :
-             (is_assembly ? (invalid_conn_count > 0 ? L"连接已失效" : conn_count == 0 ? L"请先建连接" : !has_frame ? L"请先设机架 M" : L"按住试动")
+        text(103, H - 25, any_running ? (active_assembly && !active_assembly->hold_space_mode ? L"运行控制中" : L"松开复位") :
+             (is_assembly ? (invalid_conn_count > 0 ? L"连接已失效" : conn_count == 0 ? L"请先建连接" : !has_frame ? L"请先设机架 M" : L"按住试动 / F5")
                           : (has_hinge ? L"按住试摆" : L"先放试摆轴")),
              17, can_space ? white : (invalid_conn_count > 0 ? danger : (!has_frame && is_assembly && conn_count > 0 ? amber : muted)));
-        text(208, H - 25, L"右键旋转    滚轮缩放    1 正视    Home 复原视角", 15, muted);
+        text(228, H - 25, L"右键旋转    滚轮缩放    1 正视    Home 复原视角", 14, muted);
         std::wstring hint;
-        if (any_running) hint = is_assembly ? L"Chrono 多体动力学试动中（松开 Space 复位）" : L"试摆时支点锁定";
+        if (any_running) {
+            hint = is_assembly
+                ? (active_assembly && !active_assembly->hold_space_mode
+                       ? L"F6 暂停/恢复   F7 停止   F9 复位（实时 Chrono 带载求解）"
+                       : L"Chrono 多体动力学试动中（松开 Space 复位）")
+                : L"试摆时支点锁定";
+        }
         else if (is_empty) hint = L"左键在 XY 创作面点下第一点   /   E 精确输入   /   Ctrl+O 打开";
-        else if (is_assembly) hint = L"J 连接  A 添加  K 复制  G 编辑  M 机架  Del 删除  Tab 切件  B BOM  Ctrl+S 保存";
+        else if (is_assembly) hint = L"J 连接  T 动力负载  F5 启动  F6 暂停  F7 停止  F9 复位  G 编辑  M 机架  B BOM  Ctrl+S 保存";
         else if (has_part && !has_hinge) hint = L"G 编辑  A 添加  K 复制  M 机架  P 放试摆轴  Ctrl+S 保存";
         else if (selected) hint = std::format(L"X {:.7g}    Y {:.7g} mm     /     E 编辑轴     G 编辑零件", pivot[0], pivot[1]);
         else if (hover) hint = wide(viewport.hinge_id) + L"   /   拖动转轴    E 输入坐标";
         else if (!viewport.selected.empty()) hint = L"已选中   " + wide(viewport.selected) + L"   /   G 编辑   K 复制   M 机架";
         else if (!viewport.hover.empty()) hint = L"悬停   " + wide(viewport.hover);
         else if (has_hinge) hint = L"G 编辑   A 添加   K 复制   /   拖动圆环移轴   /   Ctrl+S 保存";
-        text(W - 22, H - 25, hint, 15, (selected || hover || is_empty || is_assembly || (has_part && !has_hinge)) ? mint : muted,
+        text(W - 22, H - 25, hint, 14, (selected || hover || is_empty || is_assembly || (has_part && !has_hinge)) ? mint : muted,
              chinese, wi::font::WIFALIGN_RIGHT);
     }
 

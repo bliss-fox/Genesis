@@ -113,6 +113,8 @@ void Client::begin_part_edit() {
         show_notice("当前无可编辑的自创零件");
         return;
     }
+    if (active_assembly && !active_assembly->hold_space_mode) release("formal_edit");
+    if (power_load_ui_active()) close_power_load_panel("begin_part_edit");
     if (any_trial_active() || draft || creation || orbiting || connection_editing_active() ||
         comparison_active() || unsaved_prompt_active()) return;
     if (part_edit) return;

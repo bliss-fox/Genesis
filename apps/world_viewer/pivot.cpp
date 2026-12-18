@@ -22,6 +22,15 @@ void Client::pointer_down(HWND h, POINT pos) {
     if (unsaved_prompt_active()) { guard_pointer_down(h, hit); return; }
     if (part_edit_active()) { part_edit_pointer_down(h, pos, hit, click); return; }
     if (connection_ui_active() && connection_pointer_down(h, pos, hit, click)) return;
+    if (power_load_ui_active() && power_load_pointer_down(h, pos, hit, click)) return;
+    // M2.6 playback controls & power/load panel button work even during/after latched assembly playback!
+    if (!draft && !creation && !comparison_active()) {
+        if (hit == Overlay::sim_start) { start_assembly_trial(false); return; }
+        if (hit == Overlay::sim_pause) { toggle_pause_assembly_trial(); return; }
+        if (hit == Overlay::sim_stop) { stop_assembly_trial(); return; }
+        if (hit == Overlay::sim_reset) { reset_assembly_trial(); return; }
+        if (hit == Overlay::power_load_open) { toggle_power_load_panel(); return; }
+    }
     if (hit == Overlay::compare_open && !comparison_active()) { begin_comparison(); return; }
     if (comparison_active()) { comparison_pointer_down(h, pos, hit, click); return; }
     if (hit == Overlay::assist && !creation) { toggle_assist(); return; }
@@ -263,8 +272,11 @@ void Client::apply_edit(HWND h, bool accept) {
 }
 
 void Client::navigate(bool undo) {
+    if (active_assembly && !active_assembly->hold_space_mode) {
+        release("formal_edit");
+    }
     if (any_trial_active() || draft || creation || part_edit || connection_editing_active() ||
-        unsaved_prompt_active() || orbiting || comparison_active()) return;
+        power_load_ui_active() || unsaved_prompt_active() || orbiting || comparison_active()) return;
     world::PreparedPartCommit prepared;
     try {
         prepared = history.prepare_navigation(undo);
@@ -433,6 +445,11 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
     diagnostic.clear();
     evaluation.clear();
     trajectory.clear();
+    outcome.clear();
+    physics_status.clear();
+    drive_status.clear();
+    drive_behavior.clear();
+    last_energy_budget.reset();
     last_alpha.reset();
     ++generation;
 
@@ -466,6 +483,7 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
         assembly_initial = {};
         assembly_frame = {};
         conn_ui.reset();
+        power_load_ui.reset();
     }
     retire("previous");
     viewport.clear_preview(graphicsDevice.get());
@@ -494,6 +512,7 @@ void Client::changed(const char* action, const std::string& source, const json* 
     clear_notice();
     invalidate_comparison("formal_edit");
     if (connection_editing_active()) cancel_connection_edit("formal_edit");
+    if (power_load_ui_active()) close_power_load_panel("formal_edit");
     const auto base = world::view_data(design).at("revision").get<size_t>();
     const bool had_hinge = world::view_has_hinge(design);
     const auto old_pivot = pivot;
@@ -567,6 +586,11 @@ void Client::changed(const char* action, const std::string& source, const json* 
     diagnostic.clear();
     evaluation.clear();
     trajectory.clear();
+    outcome.clear();
+    physics_status.clear();
+    drive_status.clear();
+    drive_behavior.clear();
+    last_energy_budget.reset();
     last_alpha.reset();
     update_window_title();
 
@@ -615,11 +639,13 @@ void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
     const bool in_cmp_num = comparison_numeric_active();
     const bool in_pe_num = part_edit_numeric_active();
     const bool in_conn_num = connection_numeric_active();
-    if (!in_pivot_num && !in_create_num && !in_cmp_num && !in_pe_num && !in_conn_num) {
+    const bool in_pl_num = power_load_numeric_active();
+    if (!in_pivot_num && !in_create_num && !in_cmp_num && !in_pe_num && !in_conn_num && !in_pl_num) {
         if (part_edit_active()) { part_edit_key_down(h, key, repeat); return; }
         if (comparison_active()) { comparison_key_down(h, key, repeat); return; }
         if (creation) { creation_key_down(h, key, repeat); return; }
         if (connection_ui_active() && !repeat && connection_key_down(h, key, repeat)) return;
+        if (power_load_ui_active() && !repeat && power_load_key_down(h, key, repeat)) return;
         if (!repeat) key_down(h,key);
         return;
     }
@@ -629,12 +655,13 @@ void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
         else if (in_create_num) creation_edit_char(VK_BACK, LOWORD(flags));
         else if (in_pe_num) part_edit_edit_char(VK_BACK, LOWORD(flags));
         else if (in_conn_num) connection_edit_char(VK_BACK, LOWORD(flags));
+        else if (in_pl_num) power_load_edit_char(VK_BACK, LOWORD(flags));
         else comparison_edit_char(VK_BACK, LOWORD(flags));
         return;
     }
     // A held E can open the editor. Its repeats still belong to that
     // shortcut, whereas repeated digits are part of the numeric literal.
-    if (repeat && key == 'E' && (in_pivot_num ? draft->replace : (in_create_num ? creation->replace : (in_pe_num ? part_edit->replace : (in_conn_num ? conn_ui->replace : comparison->replace))))) return;
+    if (repeat && key == 'E' && (in_pivot_num ? draft->replace : (in_create_num ? creation->replace : (in_pe_num ? part_edit->replace : (in_conn_num ? conn_ui->replace : (in_pl_num ? power_load_ui->replace : comparison->replace)))))) return;
     if (key == VK_ESCAPE || key == VK_RETURN || key == VK_TAB || key == VK_DELETE ||
         (GetKeyState(VK_CONTROL) & 0x8000)) {
         if (!repeat) {
@@ -642,6 +669,7 @@ void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
             else if (in_create_num) creation_key_down(h, key, false);
             else if (in_pe_num) part_edit_key_down(h, key, false);
             else if (in_conn_num) connection_key_down(h, key, false);
+            else if (in_pl_num) power_load_key_down(h, key, false);
             else comparison_key_down(h, key, false);
         }
         return;
@@ -666,6 +694,10 @@ void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
             conn_ui->replace = false;
             conn_ui->unconfirmed[conn_ui->numeric_field] = true;
             connection_parse_entry();
+        } else if (in_pl_num) {
+            power_load_ui->replace = false;
+            power_load_ui->unconfirmed = true;
+            power_load_parse_entry();
         } else {
             comparison->replace = false;
             comparison->unconfirmed[comparison->field] = true;
@@ -681,6 +713,7 @@ void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
         else if (in_create_num) creation_edit_char(c, cnt);
         else if (in_pe_num) part_edit_edit_char(c, cnt);
         else if (in_conn_num) connection_edit_char(c, cnt);
+        else if (in_pl_num) power_load_edit_char(c, cnt);
         else comparison_edit_char(c, cnt);
     };
     if (n < 0) emit(L'?');
@@ -734,6 +767,21 @@ void Client::key_down(HWND h, WPARAM key) {
     case 'J':
         toggle_connection_panel();
         break;
+    case 'T':
+        toggle_power_load_panel();
+        break;
+    case VK_F5:
+        if (design && world::view_state(design) == world::DesignState::assembly) start_assembly_trial(false);
+        break;
+    case VK_F6:
+        toggle_pause_assembly_trial();
+        break;
+    case VK_F7:
+        stop_assembly_trial();
+        break;
+    case VK_F9:
+        reset_assembly_trial();
+        break;
     case 'B':
         if (design && world::view_has_part(design)) bom_panel_open = !bom_panel_open;
         break;
@@ -746,7 +794,7 @@ void Client::key_down(HWND h, WPARAM key) {
     case VK_SPACE:
         if (!design) break;
         if (world::view_state(design) == world::DesignState::hinged) start();
-        else if (world::view_state(design) == world::DesignState::assembly) start_assembly_trial();
+        else if (world::view_state(design) == world::DesignState::assembly) start_assembly_trial(true);
         else if (world::view_state(design) == world::DesignState::part_only)
             show_notice("先放试摆轴：请点击「放试摆轴」或按 P");
         else

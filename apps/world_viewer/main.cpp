@@ -187,11 +187,25 @@ void Client::start() {
     record("start", {{"source", "Chrono"}, {"run_id", session + "-" + std::to_string(serial)}});
 }
 
-void Client::start_assembly_trial() {
-    if (any_trial_active() || !design || !world::view_is_assembly(design) || draft || creation || part_edit ||
-        connection_editing_active() || unsaved_prompt_active() || orbiting || comparison_active()) return;
+void Client::start_assembly_trial(bool hold_space) {
+    if (!design || !world::view_is_assembly(design) || draft || creation || part_edit ||
+        connection_editing_active() || power_load_ui_active() || unsaved_prompt_active() ||
+        orbiting || comparison_active()) return;
+    // In M2.6 latched mode, pressing Start while paused resumes cleanly from paused frame!
+    if (!hold_space && active_assembly && !active_assembly->hold_space_mode) {
+        if (active_assembly->paused) {
+            toggle_pause_assembly_trial();
+            return;
+        }
+        if (active_assembly->stopped || active_assembly->playback_completed) {
+            release("restart");
+        } else {
+            return; // already actively playing
+        }
+    }
+    if (any_trial_active()) return;
     if (world::view_connection_count(design) == 0) {
-        const std::string msg = "多零件装配尚未建立连接（请按 J 建立固定连接或旋转副后再重力试动；严禁静默只算第一件）";
+        const std::string msg = "多零件装配尚未建立连接（请按 J 建立固定连接或旋转副后再试动；严禁静默只算第一件）";
         show_notice(msg, 3600);
         record("trial_rejected", {{"reason", "multi_part_unsupported"},
                                   {"part_count", world::view_part_count(design)},
@@ -238,18 +252,82 @@ void Client::start_assembly_trial() {
     edit_error.clear();
     last_alpha.reset();
     evaluation = trajectory = "incomplete";
+    outcome.clear();
+    physics_status.clear();
+    drive_status.clear();
+    drive_behavior.clear();
+    last_energy_budget.reset();
     state = "running";
     active_assembly = std::make_unique<AssemblyTrial>(
-        serial, generation, design, out / std::format("run-{}.json", serial));
+        serial, generation, design, out / std::format("run-{}.json", serial), hold_space);
     const auto topo = world::view_assembly_topology(design);
     record("start", {
         {"mode", "assembly"},
+        {"playback", hold_space ? "hold_space" : "latched"},
         {"source", "Chrono"},
         {"run_id", session + "-" + std::to_string(serial)},
         {"dof", topo.at("instantaneous_dof")},
         {"connection_count", world::view_connection_count(design)},
-        {"has_closed_loop", topo.at("has_closed_loop")}
+        {"has_closed_loop", topo.at("has_closed_loop")},
+        {"has_drive", world::view_has_drive(design)},
+        {"has_load", world::view_has_load(design)}
     });
+}
+
+void Client::toggle_pause_assembly_trial() {
+    if (!active_assembly || active_assembly->hold_space_mode || active_assembly->stopped) return;
+    if (active_assembly->playback_completed) return;
+    active_assembly->paused = !active_assembly->paused;
+    active_assembly->last_tick = Clock::now();
+    if (active_assembly->paused) {
+        if (state == "running") state = "paused";
+        record("trial_pause", {
+            {"mode", "assembly"},
+            {"time_us", assembly_frame.time_ns / 1000.0},
+            {"shown_frame", active_assembly->shown}
+        });
+    } else {
+        if (state == "paused") state = active_assembly->done ? active_assembly->status : "running";
+        record("trial_resume", {
+            {"mode", "assembly"},
+            {"time_us", assembly_frame.time_ns / 1000.0},
+            {"shown_frame", active_assembly->shown}
+        });
+    }
+}
+
+void Client::stop_assembly_trial() {
+    if (!active_assembly || active_assembly->hold_space_mode) return;
+    if (active_assembly->stopped) return;
+    active_assembly->stopped = true;
+    active_assembly->paused = false;
+    if (!active_assembly->done) {
+        active_assembly->worker.request_stop();
+        state = "stopping";
+    } else {
+        state = "stopped";
+    }
+    record("trial_stop", {
+        {"mode", "assembly"},
+        {"done", active_assembly->done.load()},
+        {"time_us", assembly_frame.time_ns / 1000.0},
+        {"shown_frame", active_assembly->shown}
+    });
+}
+
+void Client::reset_assembly_trial() {
+    if (!design || !world::view_is_assembly(design)) return;
+    if (active_assembly) {
+        release("reset");
+    } else {
+        assembly_frame = assembly_initial;
+        frame = initial;
+        viewport.reset_assembly_poses();
+        if (state == "completed" || state == "stopped" || state == "paused" || state == "cancelled") {
+            state = "assembly";
+        }
+    }
+    record("trial_reset", {{"mode", "assembly"}, {"time_us", 0.0}});
 }
 
 void Client::begin_close(const char* reason) {
@@ -260,7 +338,10 @@ void Client::begin_close(const char* reason) {
 }
 
 void Client::release(const char* reason) {
-    const bool abnormal = std::string_view(reason) != "space";
+    const std::string_view rsv(reason);
+    const bool is_space = (rsv == "space");
+    const bool is_normal_release = is_space || (rsv == "reset") || (rsv == "restart");
+    const bool abnormal = !is_normal_release;
     auto revoke = [&](Trial& run) {
         if (run.reported || !run.revoked.empty() || run.id != serial || run.source != design) return;
         run.revoked = reason;
@@ -292,7 +373,8 @@ void Client::release(const char* reason) {
         retired.push_back(std::move(active));
         frame = initial;
     }
-    if (active_assembly) {
+    // Releasing Space only stops M2.5 hold-Space trials; latched F5 trials stay running/paused!
+    if (active_assembly && (!is_space || active_assembly->hold_space_mode)) {
         record("release", {{"mode", "assembly"}, {"reason", reason}, {"done", active_assembly->done.load()},
                            {"time_us", assembly_frame.time_ns / 1000}, {"skipped", active_assembly->skipped}});
         ++generation;
@@ -300,6 +382,8 @@ void Client::release(const char* reason) {
         if (!active_assembly->done) {
             active_assembly->worker.request_stop();
             if (!abnormal) state = "stopping";
+        } else if (rsv == "reset") {
+            state = "assembly";
         }
         retired_assembly.push_back(std::move(active_assembly));
         assembly_frame = assembly_initial;
@@ -368,19 +452,33 @@ void Client::harvest(bool closing) {
                 {"result_revision", source.at("revision")},
                 {"result_generation", run.generation}, {"applied", applicable},
                 {"evaluation", run.evaluation}, {"trajectory", run.trajectory},
+                {"outcome", run.outcome}, {"physics_status", run.physics_status},
+                {"drive_status", run.drive_status}, {"drive_behavior", run.drive_behavior},
+                {"target_status", run.target_status},
                 {"dof", run.dof}, {"has_closed_loop", run.has_closed_loop},
                 {"max_joint_residual_mm", run.max_joint_residual_mm},
                 {"max_loop_residual_mm", run.max_loop_residual_mm},
                 {"max_fixed_pos_error_mm", run.max_fixed_pos_error_mm},
                 {"max_fixed_angle_error_deg", run.max_fixed_angle_error_deg}};
+        if (!run.energy_budget.empty()) ev["energy_budget"] = run.energy_budget;
+        if (!run.drive_summary.empty()) ev["drive_summary"] = run.drive_summary;
+        if (!run.load_summary.empty()) ev["load_summary"] = run.load_summary;
         if (!applicable) {
             ev["reason"] = (closing || closing_state) ? "close" : run.revoked.empty() ? "stale" : run.revoked;
         }
         record("result", std::move(ev));
         if (applicable) {
-            state = run.status;
+            if (!(active_assembly.get() == &run && active_assembly->paused)) {
+                state = (active_assembly.get() == &run && active_assembly->stopped && run.status == "completed")
+                    ? std::string("stopped") : run.status;
+            }
             evaluation = run.evaluation;
             trajectory = run.trajectory;
+            outcome = run.outcome;
+            physics_status = run.physics_status;
+            drive_status = run.drive_status;
+            drive_behavior = run.drive_behavior;
+            if (!run.energy_budget.empty()) last_energy_budget = run.energy_budget;
             diagnostic = run.diagnostic;
         }
     };
@@ -466,6 +564,16 @@ void Client::render_frame() {
               {"connection_panel_open", connection_ui_active()},
               {"connection_editing", connection_editing_active()},
               {"selected_connection_id", conn_ui ? conn_ui->selected_conn_id : ""},
+              {"power_load_panel_open", power_load_ui_active()},
+              {"assembly_paused", bool(active_assembly && active_assembly->paused)},
+              {"assembly_stopped", bool(active_assembly && active_assembly->stopped)},
+              {"assembly_latched", bool(active_assembly && !active_assembly->hold_space_mode)},
+              {"assembly_playback_completed", bool(active_assembly && active_assembly->playback_completed)},
+              {"has_drive", bool(design && world::view_has_drive(design))},
+              {"has_load", bool(design && world::view_has_load(design))},
+              {"outcome", outcome},
+              {"drive_status", drive_status},
+              {"drive_behavior", drive_behavior},
               {"can_undo", history.can_undo()}, {"can_redo", history.can_redo()},
               {"evaluation", evaluation}, {"trajectory", trajectory},
               {"edit_error", edit_error},
@@ -495,6 +603,37 @@ void Client::render_frame() {
             bodies_live[bf.part_id] = {{"com_m", bf.com_m}, {"angle_deg", th_deg}};
         }
         data["assembly_bodies"] = std::move(bodies_live);
+        if (assembly_frame.has_drive) {
+            data["drive_telemetry"] = {
+                {"connection_id", assembly_frame.drive.connection_id},
+                {"angle_deg", assembly_frame.drive.angle_deg},
+                {"omega_rad_s", assembly_frame.drive.omega_rad_s},
+                {"rpm", assembly_frame.drive.rpm},
+                {"actual_torque_nm", assembly_frame.drive.actual_torque_nm},
+                {"power_w", assembly_frame.drive.power_w},
+                {"cumulative_work_j", assembly_frame.drive.cumulative_work_j}
+            };
+        }
+        if (assembly_frame.has_load) {
+            data["load_telemetry"] = {
+                {"connection_id", assembly_frame.load.connection_id},
+                {"angle_deg", assembly_frame.load.angle_deg},
+                {"omega_rad_s", assembly_frame.load.omega_rad_s},
+                {"rpm", assembly_frame.load.rpm},
+                {"actual_torque_nm", assembly_frame.load.actual_torque_nm},
+                {"power_w", assembly_frame.load.power_w},
+                {"cumulative_work_j", assembly_frame.load.cumulative_work_j}
+            };
+        }
+        if (assembly_frame.has_drive || assembly_frame.has_load) {
+            data["energy_live"] = {
+                {"kinetic_j", assembly_frame.kinetic_energy_j},
+                {"potential_j", assembly_frame.potential_energy_j},
+                {"input_work_j", assembly_frame.has_drive ? assembly_frame.drive.cumulative_work_j : 0.0},
+                {"load_work_j", assembly_frame.has_load ? assembly_frame.load.cumulative_work_j : 0.0},
+                {"residual_j", assembly_frame.energy_residual_j}
+            };
+        }
     }
     if (comparison_active()) {
         const float px = canvas.GetDPIScaling() * ui_scale();
@@ -776,10 +915,12 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         break;
     case WM_RBUTTONDOWN:
         if ((draft && draft->numeric) || creation_numeric_active() || comparison_numeric_active() ||
-            part_edit_numeric_active() || connection_numeric_active() || unsaved_prompt_active()) break;
+            part_edit_numeric_active() || connection_numeric_active() || power_load_numeric_active() ||
+            unsaved_prompt_active()) break;
         if (comparison_active() && viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
         if (part_edit_active() && viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
         if (connection_ui_active() && viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
+        if (power_load_ui_active() && viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
         invalidate("orbit");
         mouse = pos;
         orbiting = true;
@@ -799,7 +940,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         invalidate("zoom");
         if (ready && (!draft || !draft->numeric) && !creation_numeric_active() &&
             !comparison_numeric_active() && !part_edit_numeric_active() &&
-            !connection_numeric_active() && !unsaved_prompt_active()) {
+            !connection_numeric_active() && !power_load_numeric_active() && !unsaved_prompt_active()) {
             const float wheel = float(GET_WHEEL_DELTA_WPARAM(w));
             const float px = canvas.GetDPIScaling() * ui_scale();
             const float mx = mouse.x / std::max(0.1f, px);
@@ -841,6 +982,8 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
             part_edit_composition(true);
         } else if (connection_numeric_active()) {
             connection_composition(true);
+        } else if (power_load_numeric_active()) {
+            power_load_composition(true);
         }
         return 0;
     case WM_IME_ENDCOMPOSITION:
@@ -849,6 +992,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         if (comparison) comparison_composition(false);
         if (part_edit) part_edit_composition(false);
         if (conn_ui) connection_composition(false);
+        if (power_load_ui) power_load_composition(false);
         return 0;
     case WM_IME_CHAR: case WM_CHAR:
         if (draft && draft->numeric) edit_char(wchar_t(w), LOWORD(p));
@@ -856,6 +1000,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         else if (comparison_numeric_active()) comparison_edit_char(wchar_t(w), LOWORD(p));
         else if (part_edit_numeric_active()) part_edit_edit_char(wchar_t(w), LOWORD(p));
         else if (connection_numeric_active()) connection_edit_char(wchar_t(w), LOWORD(p));
+        else if (power_load_numeric_active()) power_load_edit_char(wchar_t(w), LOWORD(p));
         return 0;
     case WM_KEYDOWN:
         if (ready) input_key(h, w, p);

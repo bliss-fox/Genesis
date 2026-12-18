@@ -105,6 +105,12 @@ void Client::toggle_connection_panel() {
         show_notice("请先创建至少两个零件后再建立连接");
         return;
     }
+    if (active_assembly && !active_assembly->hold_space_mode) {
+        release("connection_edit");
+    }
+    if (power_load_ui_active()) {
+        close_power_load_panel("switch_connection");
+    }
     if (any_trial_active() || draft || creation || part_edit || active_build ||
         orbiting || comparison_active() || unsaved_prompt_active()) return;
 
