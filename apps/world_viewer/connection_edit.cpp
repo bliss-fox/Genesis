@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "numeric_edit.hpp"
 #include <algorithm>
 #include <cmath>
 #include <format>
@@ -6,51 +7,9 @@
 namespace genesis {
 namespace {
 
-bool parse_conn_number(const std::string& text, bool unconfirmed, double& value,
+bool parse_conn_number(const std::string& text, bool unconfirmed, bool overflowed, double& value,
                        const std::string& label, std::string& error) {
-    if (unconfirmed) {
-        error = label + " 仍有未确认输入法候选";
-        return false;
-    }
-    if (text.empty() || text == "-" || text == "+" || text == "." || text == "-." || text == "+.") {
-        error = "请输入有限数值：" + label;
-        return false;
-    }
-    char* end = nullptr;
-    errno = 0;
-    const double v = std::strtod(text.c_str(), &end);
-    if (errno == ERANGE || !end || *end != '\0' || !std::isfinite(v)) {
-        error = label + " 数值无效或溢出";
-        return false;
-    }
-    if (std::abs(v) > 1e7) {
-        error = label + " 超出坐标范围";
-        return false;
-    }
-    value = v;
-    return true;
-}
-
-void edit_conn_utf8(std::string& text, bool& replace, bool& unconfirmed, wchar_t c, unsigned count) {
-    if (c == L'\r' || c == L'\n' || c == L'\t' || c == 0x1b) return;
-    if (c == L'\b') {
-        unconfirmed = false;
-        if (replace) { text.clear(); replace = false; return; }
-        for (unsigned i = 0; i < count && !text.empty(); ++i) {
-            while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80) text.pop_back();
-            if (!text.empty()) text.pop_back();
-        }
-        return;
-    }
-    if (c < 0x20) return;
-    if (c == L'－' || c == L'—') c = L'-';
-    if (c == L'＋') c = L'+';
-    if (c == L'。') c = L'.';
-    if (c >= L'０' && c <= L'９') c = static_cast<wchar_t>(L'0' + (c - L'０'));
-    if (c > 0x7F) return;
-    if (replace) { text.clear(); replace = false; }
-    unconfirmed = false;
-    for (unsigned i = 0; i < count && text.size() < 32; ++i) text.push_back(static_cast<char>(c));
+    return num_edit::parse_finite(text, unconfirmed, overflowed, value, label, -1e7, 1e7, error);
 }
 
 XYZ default_local_anchor_for_part(const world::View& view, const std::string& pid) {
@@ -342,6 +301,7 @@ void Client::connection_open_numeric(int target, int field) {
     ui.buffer[0] = std::format("{:.6g}", anchor[0]);
     ui.buffer[1] = std::format("{:.6g}", anchor[1]);
     ui.unconfirmed = {false, false};
+    ui.overflowed = {false, false};
     ui.replace = true;
     ui.composing = false;
     ui.error.clear();
@@ -352,8 +312,8 @@ bool Client::connection_parse_entry(bool confirming) {
     auto& ui = *conn_ui;
     double x = 0.0, y = 0.0;
     std::string err;
-    const bool ok0 = parse_conn_number(ui.buffer[0], ui.unconfirmed[0], x, "局部 X", err);
-    const bool ok1 = ok0 && parse_conn_number(ui.buffer[1], ui.unconfirmed[1], y, "局部 Y", err);
+    const bool ok0 = parse_conn_number(ui.buffer[0], ui.unconfirmed[0], ui.overflowed[0], x, "局部 X", err);
+    const bool ok1 = ok0 && parse_conn_number(ui.buffer[1], ui.unconfirmed[1], ui.overflowed[1], y, "局部 Y", err);
     if (!ok0 || !ok1) {
         if (confirming) ui.error = err;
         return false;
@@ -365,7 +325,9 @@ bool Client::connection_parse_entry(bool confirming) {
 void Client::connection_edit_char(wchar_t c, unsigned count) {
     if (!connection_numeric_active()) return;
     auto& ui = *conn_ui;
-    edit_conn_utf8(ui.buffer[ui.numeric_field], ui.replace, ui.unconfirmed[ui.numeric_field], c, count);
+    if (ui.composing) return;
+    num_edit::edit_char(ui.buffer[ui.numeric_field], ui.replace, ui.unconfirmed[ui.numeric_field],
+                        ui.overflowed[ui.numeric_field], c, count);
     connection_parse_entry(false);
 }
 
@@ -384,8 +346,8 @@ void Client::connection_confirm_numeric() {
     auto& ui = *conn_ui;
     double x = 0.0, y = 0.0;
     std::string err;
-    if (!parse_conn_number(ui.buffer[0], ui.unconfirmed[0], x, "局部 X", err) ||
-        !parse_conn_number(ui.buffer[1], ui.unconfirmed[1], y, "局部 Y", err)) {
+    if (!parse_conn_number(ui.buffer[0], ui.unconfirmed[0], ui.overflowed[0], x, "局部 X", err) ||
+        !parse_conn_number(ui.buffer[1], ui.unconfirmed[1], ui.overflowed[1], y, "局部 Y", err)) {
         ui.error = err;
         return;
     }

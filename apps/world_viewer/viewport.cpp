@@ -1295,9 +1295,15 @@ void Viewport::camera_info(json& event) const {
         "conn_type_revolute", "conn_type_fixed", "conn_cycle_part_a", "conn_cycle_part_b",
         "conn_pick_anchor_a", "conn_pick_anchor_b", "conn_edit_anchor_a", "conn_edit_anchor_b",
         "conn_toggle_align_b", "conn_confirm", "conn_cancel",
-        "conn_num_field_0", "conn_num_field_1", "conn_num_apply", "conn_num_cancel"
+        "conn_num_field_0", "conn_num_field_1", "conn_num_apply", "conn_num_cancel",
+        "power_load_open", "power_load_close",
+        "pl_drive_toggle_cfg", "pl_drive_cycle_conn", "pl_drive_dir_pos", "pl_drive_dir_neg",
+        "pl_drive_toggle_enabled", "pl_drive_toggle_cutoff", "pl_drive_edit_torque", "pl_drive_edit_cutoff",
+        "pl_load_toggle_cfg", "pl_load_cycle_conn", "pl_load_toggle_enabled", "pl_load_edit_damping",
+        "pl_confirm", "pl_cancel", "pl_num_field", "pl_num_apply", "pl_num_cancel",
+        "sim_start", "sim_pause", "sim_stop", "sim_reset"
     };
-    static_assert(std::size(names) == static_cast<size_t>(Overlay::conn_num_cancel) + 1,
+    static_assert(std::size(names) == static_cast<size_t>(Overlay::sim_reset) + 1,
                   "Overlay enum and camera_info names[] must stay in sync");
     auto& layout = event["overlays"] = json::object();
     for (const auto& rect : overlays) {

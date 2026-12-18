@@ -127,6 +127,34 @@ struct LoadSpec {
     bool enabled = true;
 };
 
+// Shared piecewise-at-cutoff input drive work integration (used identically by
+// dynamics.cpp live snapshots and trajectory.cpp independent audit).
+// Prevents phantom work accumulation across a cutoff_time_s discontinuity while
+// splitting accurately if cutoff_time_s falls inside (t_prev_s, t_curr_s).
+inline double integrate_drive_step_work_j(const std::optional<DriveSpec>& drive,
+                                          double t_prev_s, double w_prev,
+                                          double t_curr_s, double w_curr) {
+    if (!drive.has_value() || !drive->enabled || drive->torque_nm == 0.0) return 0.0;
+    const double dt = t_curr_s - t_prev_s;
+    if (dt <= 0.0) return 0.0;
+    const double tau = static_cast<double>(drive->direction) * drive->torque_nm;
+    if (!drive->cutoff_time_s.has_value()) {
+        return 0.5 * tau * (w_prev + w_curr) * dt;
+    }
+    const double t_cut = *drive->cutoff_time_s;
+    constexpr double eps = 1e-12;
+    if (t_cut <= eps || t_prev_s >= t_cut - eps) {
+        return 0.0;
+    }
+    if (t_curr_s <= t_cut + eps) {
+        return 0.5 * tau * (w_prev + w_curr) * dt;
+    }
+    const double dt_on = t_cut - t_prev_s;
+    const double frac = dt_on / dt;
+    const double w_cut = w_prev + frac * (w_curr - w_prev);
+    return 0.5 * tau * (w_prev + w_cut) * dt_on;
+}
+
 struct JointPowerSnapshot {
     std::string connection_id;
     double angle_deg = 0.0;

@@ -893,6 +893,10 @@ def independent_energy_audit_from_snapshots(design: dict, sim: dict, report: dic
         return ke, pe
 
     ke0, pe0 = frame_ke_pe(snaps[0])
+    drv_cfg = design.get("drive")
+    drv_en = bool(drv_cfg and drv_cfg.get("enabled", True) and float(drv_cfg.get("torque_nm", 0.0)) > 0.0)
+    drv_tau = float(drv_cfg["direction"]) * float(drv_cfg["torque_nm"]) if drv_en else 0.0
+    drv_cut = drv_cfg.get("cutoff_time_s") if drv_en else None
     win_trap = 0.0
     wload_trap = 0.0
     max_res_j = 0.0
@@ -901,9 +905,24 @@ def independent_energy_audit_from_snapshots(design: dict, sim: dict, report: dic
         s = snaps[k]
         if k > 0:
             sp = snaps[k - 1]
-            dt = (s["time_us"] - sp["time_us"]) * 1e-6
-            if "drive" in s and "drive" in sp:
-                win_trap += 0.5 * (sp["drive"]["power_w"] + s["drive"]["power_w"]) * dt
+            t_prev = sp["time_us"] * 1e-6
+            t_curr = s["time_us"] * 1e-6
+            dt = t_curr - t_prev
+            if "drive" in s and "drive" in sp and drv_en and dt > 0.0:
+                w_prev = sp["drive"]["omega_rad_s"]
+                w_curr = s["drive"]["omega_rad_s"]
+                if drv_cut is None:
+                    win_trap += 0.5 * drv_tau * (w_prev + w_curr) * dt
+                else:
+                    tc = float(drv_cut)
+                    eps = 1e-12
+                    if tc > eps and t_prev < tc - eps:
+                        if t_curr <= tc + eps:
+                            win_trap += 0.5 * drv_tau * (w_prev + w_curr) * dt
+                        else:
+                            dt_on = tc - t_prev
+                            w_cut = w_prev + (dt_on / dt) * (w_curr - w_prev)
+                            win_trap += 0.5 * drv_tau * (w_prev + w_cut) * dt_on
             if "load" in s and "load" in sp:
                 wload_trap += 0.5 * (sp["load"]["power_w"] + s["load"]["power_w"]) * dt
         ke, pe = frame_ke_pe(s)
@@ -1243,6 +1262,87 @@ def run_all_checks() -> dict:
         "target_not_met_outcome": rep_m4_miss["evaluation"]["outcome"],
         "insufficient_power_outcome": rep_m5["evaluation"]["outcome"],
         "contract_p56": res_p56,
+    }
+
+    # R1–R4 Independent Review Blockers Verification
+    rc_r1, res_r1 = run_contract({"op": "r1_u64_direction_and_history_protection"})
+    rc_r2, res_r2 = run_contract({
+        "op": "r2_view_target_and_limits_parity",
+        "design": d_m4_nom,
+        "simulation": default_sim(steps=600),
+        "assembly_limits": default_limits(),
+    })
+    rc_r2_cli, rep_r2_cli = run_cli({
+        "design": d_m4_nom,
+        "simulation": default_sim(steps=200),
+        "assembly_limits": default_limits(),
+        "trajectory_limits": {"prescribed_angle_deg": 90.0},
+    }, assembly_mode=True)
+    # R3: M1-b & M4-cutoff exact cutoff work check
+    m1b_w_cut = snaps_m1b[1000]["drive"]["cumulative_work_j"]
+    m1b_w_next = snaps_m1b[1001]["drive"]["cumulative_work_j"]
+    m1b_w_pose = 0.012 * math.radians(snaps_m1b[1000]["drive"]["angle_deg"])
+    r3_m1b_ok = abs(m1b_w_next - m1b_w_cut) <= 1e-12 and abs(snaps_m1b[-1]["drive"]["cumulative_work_j"] - m1b_w_pose) <= 1e-6
+    d_m4_cut = specimen_m4_four_bar(
+        drive={"connection_id": "conn-01", "torque_nm": 0.085, "direction": 1, "enabled": True, "cutoff_time_s": 0.25},
+        load={"connection_id": "conn-04", "damping_nm_s_per_rad": 0.040, "enabled": True},
+    )
+    rep_m4_cut = _run_m26_specimen(d_m4_cut, simg)["report"]
+    snaps_m4_cut = rep_m4_cut["records"][0]["snapshots"]
+    m4c_w_cut = snaps_m4_cut[1000]["drive"]["cumulative_work_j"]
+    m4c_w_next = snaps_m4_cut[1001]["drive"]["cumulative_work_j"]
+    m4c_w_pose = 0.085 * math.radians(snaps_m4_cut[1000]["drive"]["angle_deg"])
+    r3_m4c_ok = (
+        rep_m4_cut["evaluation"]["outcome"] == "passed"
+        and abs(m4c_w_next - m4c_w_cut) <= 1e-12
+        and abs(snaps_m4_cut[-1]["drive"]["cumulative_work_j"] - m4c_w_pose) <= 1e-6
+    )
+    # R4: Weak reversal (0.0317804), half-step Newton failure, disabled half-step + violation
+    d_m2_weak = specimen_m1_m2_base(
+        drive={"connection_id": "conn-01", "torque_nm": 0.0317804, "direction": 1, "enabled": True},
+        load={"connection_id": "conn-01", "damping_nm_s_per_rad": 0.002, "enabled": True},
+    )
+    rep_weak = _run_m26_specimen(d_m2_weak, simg)["report"]
+    d_half_fail = specimen_m1_m2_base(
+        drive={"connection_id": "conn-01", "torque_nm": 0.06, "direction": 1, "enabled": True, "cutoff_time_s": 0.1},
+        load={"connection_id": "conn-01", "damping_nm_s_per_rad": 0.0001, "enabled": True},
+    )
+    rep_hf = _run_m26_specimen(d_half_fail, default_sim(steps=1, step_us=200000))["report"]
+    lim_uc = default_limits(verify_half_step=False)
+    lim_uc["energy_fraction"] = 1e-18
+    rep_uc = _run_m26_specimen(
+        specimen_m1_m2_base(
+            drive={"connection_id": "conn-01", "torque_nm": 0.045, "direction": 1, "enabled": True},
+            load={"connection_id": "conn-01", "damping_nm_s_per_rad": 0.0001, "enabled": True},
+        ),
+        default_sim(steps=100, step_us=250),
+        limits=lim_uc,
+    )["report"]
+
+    checks_p["R1_R4_independent_review_blockers"] = {
+        "passed": (
+            rc_r1 == 0 and res_r1.get("ok") is True
+            and rc_r2 == 0 and res_r2.get("ok") is True
+            and res_r2.get("unreachable_target_outcome") == "target_not_met"
+            and res_r2.get("snapshots_bit_identical") is True
+            and rc_r2_cli != 0 and rep_r2_cli["evaluation"]["status"] == "incomplete"
+            and r3_m1b_ok and r3_m4c_ok
+            and rep_weak["evaluation"]["outcome"] == "insufficient_power"
+            and rep_weak["evaluation"]["drive_behavior"] == "reversed"
+            and rep_weak["evaluation"]["physics_status"] == "passed"
+            and rep_hf["evaluation"]["outcome"] == "computation_failed"
+            and rep_hf["evaluation"]["status"] == "incomplete"
+            and rep_uc["evaluation"]["outcome"] == "not_checked"
+            and rep_uc["evaluation"]["status"] == "incomplete"
+            and "energy_fraction" in rep_uc["trajectory"].get("violations", [])
+        ),
+        "r1": res_r1,
+        "r2": res_r2,
+        "r3_m1b_next_diff_j": abs(m1b_w_next - m1b_w_cut),
+        "r3_m4cut_next_diff_j": abs(m4c_w_next - m4c_w_cut),
+        "r4_weak_outcome": rep_weak["evaluation"]["outcome"],
+        "r4_half_newton_outcome": rep_hf["evaluation"]["outcome"],
+        "r4_unchecked_violation_outcome": rep_uc["evaluation"]["outcome"],
     }
 
     overall = (

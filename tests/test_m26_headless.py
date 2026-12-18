@@ -574,3 +574,186 @@ def test_m26_p6_v4_archive_tamper_matrix(tmp_path: Path):
     d_v3_stealth["units"].pop("time", None)
     d_v3_stealth = _recompute_v4_fingerprints(d_v3_stealth)
     expect_rejected("stealth_drive_in_v3", json.dumps(d_v3_stealth))
+
+    # 8. R1: UINT64_MAX direction (18446744073709551615) recomputed-fingerprint v4 archive MUST be rejected
+    d_u64 = copy.deepcopy(base_doc)
+    d_u64["design"]["drive"]["direction"] = 18446744073709551615
+    d_u64 = _recompute_v4_fingerprints(d_u64)
+    expect_rejected("u64_max_direction_v4", json.dumps(d_u64))
+
+
+# =============================================================================
+# R1–R4 Independent Review Blocker Regressions (c198164c9a1a -> fix)
+# =============================================================================
+
+def test_m26_r1_u64_max_direction_rejected_across_cli_view_history_and_archive(tmp_path: Path):
+    """R1: 18446744073709551615 must never wrap to -1 across CLI, View, History (preserving redo), or v4 archive."""
+    d_bad = specimen_m1_m2_base(
+        drive={"connection_id": "conn-01", "torque_nm": 0.045, "direction": 18446744073709551615, "enabled": True},
+        load={"connection_id": "conn-01", "damping_nm_s_per_rad": 0.001, "enabled": True},
+    )
+    rc_cli, rep_cli = run_cli(
+        {"design": d_bad, "simulation": default_sim(steps=200), "assembly_limits": default_limits()},
+        assembly_mode=True,
+    )
+    assert rc_cli != 0 and rep_cli["evaluation"]["status"] == "incomplete", rep_cli
+    assert rep_cli.get("diagnostic"), rep_cli
+
+    # Also test INT64_MAX + 1 (9223372036854775808)
+    d_bad2 = specimen_m1_m2_base(
+        drive={"connection_id": "conn-01", "torque_nm": 0.045, "direction": 9223372036854775808, "enabled": True},
+    )
+    rc_cli2, rep_cli2 = run_cli(
+        {"design": d_bad2, "simulation": default_sim(steps=100), "assembly_limits": default_limits()},
+        assembly_mode=True,
+    )
+    assert rc_cli2 != 0 and rep_cli2["evaluation"]["status"] == "incomplete", rep_cli2
+
+    # Native View, History (preserving redo branch & revision), and v4 archive rejection via contract
+    rc_c, res_c = run_contract({"op": "r1_u64_direction_and_history_protection"})
+    assert rc_c == 0 and res_c.get("ok") is True, res_c
+    assert res_c["cli_rejected"] is True
+    assert res_c["view_rejected"] is True
+    assert res_c["history_rejected"] is True
+    assert res_c["redo_preserved"] is True
+
+
+def test_m26_r2_cli_trajectory_limits_and_view_target_passthrough():
+    """R2: CLI must reject trajectory_limits.prescribed_angle_deg; View must preserve & evaluate target and reject forbidden fields."""
+    d_m4 = specimen_m4_four_bar(
+        drive={"connection_id": "conn-01", "torque_nm": 0.085, "direction": 1, "enabled": True},
+        load={"connection_id": "conn-04", "damping_nm_s_per_rad": 0.040, "enabled": True},
+    )
+    # 1. CLI must reject trajectory_limits.prescribed_angle_deg
+    rc_tl, rep_tl = run_cli({
+        "design": d_m4,
+        "simulation": default_sim(steps=200),
+        "assembly_limits": default_limits(),
+        "trajectory_limits": {"prescribed_angle_deg": 90.0},
+    }, assembly_mode=True)
+    assert rc_tl != 0 and rep_tl["evaluation"]["status"] == "incomplete", rep_tl
+    assert "prescribed_angle_deg" in rep_tl.get("diagnostic", ""), rep_tl
+
+    # 2. Native View target passthrough, unreachable -> target_not_met, forbidden target rejected, trajectory invariant
+    rc_v, res_v = run_contract({
+        "op": "r2_view_target_and_limits_parity",
+        "design": d_m4,
+        "simulation": default_sim(steps=600),
+        "assembly_limits": default_limits(),
+    })
+    assert rc_v == 0 and res_v.get("ok") is True, res_v
+    assert res_v["view_rejected_trajectory_limits_prescribed"] is True
+    assert res_v["view_rejected_target_forced_output"] is True
+    assert res_v["no_target_outcome"] == "passed"
+    assert res_v["reachable_target_outcome"] == "passed"
+    assert res_v["reachable_target_status"] == "passed"
+    assert res_v["unreachable_target_outcome"] == "target_not_met"
+    assert res_v["unreachable_target_status"] == "failed"
+    assert res_v["snapshots_bit_identical"] is True
+
+
+def test_m26_r3_cutoff_piecewise_input_work_main_and_half_step():
+    """R3: Zero extra input work on first post-cutoff frame; final work matches tau*delta_theta within <= 1e-6 J on main & half step."""
+    cases = [
+        (
+            "M1b",
+            specimen_m1_m2_base(
+                drive={"connection_id": "conn-01", "torque_nm": 0.012, "direction": 1, "enabled": True, "cutoff_time_s": 0.25},
+                load={"connection_id": "conn-01", "damping_nm_s_per_rad": 0.001, "enabled": True},
+            ),
+            [0.0, 0.0, 0.0],
+            0.012,
+        ),
+        (
+            "M4cut",
+            specimen_m4_four_bar(
+                drive={"connection_id": "conn-01", "torque_nm": 0.085, "direction": 1, "enabled": True, "cutoff_time_s": 0.25},
+                load={"connection_id": "conn-04", "damping_nm_s_per_rad": 0.040, "enabled": True},
+            ),
+            [0.0, -9.81, 0.0],
+            0.085,
+        ),
+    ]
+    for name, design, grav, tau in cases:
+        for step_us, steps, cut_idx in ((250, 2000, 1000), (125, 4000, 2000)):
+            sim = default_sim(steps=steps, step_us=step_us, gravity=grav)
+            rc, rep = run_cli({"design": design, "simulation": sim, "assembly_limits": default_limits()}, assembly_mode=True)
+            assert rc == 0 and rep["evaluation"]["outcome"] == "passed", (name, step_us, rep["evaluation"])
+            snaps = rep["records"][0]["snapshots"]
+            w_cut = snaps[cut_idx]["drive"]["cumulative_work_j"]
+            w_next = snaps[cut_idx + 1]["drive"]["cumulative_work_j"]
+            w_final = snaps[-1]["drive"]["cumulative_work_j"]
+            # Zero phantom work added across cutoff jump!
+            assert abs(w_next - w_cut) <= 1e-12, (name, step_us, w_cut, w_next)
+            assert abs(w_final - w_cut) <= 1e-12, (name, step_us, w_cut, w_final)
+            assert abs(rep["trajectory"]["energy_budget"]["input_work_j"] - w_cut) <= 1e-12
+            assert abs(rep["trajectory"]["drive_summary"]["input_work_j"] - w_cut) <= 1e-12
+            # Compare against exact constant-torque displacement work tau * theta_cut
+            th_cut_rad = math.radians(snaps[cut_idx]["drive"]["angle_deg"])
+            w_exact_pose = tau * th_cut_rad
+            assert abs(w_final - w_exact_pose) <= 1e-6, (name, step_us, w_final, w_exact_pose)
+            # Inertial coasting preserved after cutoff
+            assert snaps[-1]["drive"]["angle_deg"] - snaps[cut_idx]["drive"]["angle_deg"] > 20.0
+            # Energy balance and half-step convergence remain within frozen bounds
+            assert rep["trajectory"]["energy_budget"]["max_balance_fraction"] <= 0.005
+            assert rep["trajectory"]["convergence"]["status"] == "passed"
+            aud = independent_energy_audit_from_snapshots(design, sim, rep)
+            assert aud["diff_input_work_j"] <= 1e-6, (name, step_us, aud)
+
+
+def test_m26_r4_weak_reversal_half_step_newton_failure_and_unchecked_violation():
+    """R4: Strict reversal criterion (0.0317804 N*m), half-step Newton failure -> computation_failed,
+    disabled half-step with main violation -> not_checked/incomplete preserving violations."""
+    # 1. Weak reversal counterexamples (M2 at 0.0317804 N*m over 0.5s, and 0.015 N*m over 0.005s)
+    for label, tau, steps in (("M2_weak_0317804", 0.0317804, 2000), ("M2_short_015", 0.015, 20)):
+        d_weak = specimen_m1_m2_base(
+            drive={"connection_id": "conn-01", "torque_nm": tau, "direction": 1, "enabled": True},
+            load={"connection_id": "conn-01", "damping_nm_s_per_rad": 0.002, "enabled": True},
+        )
+        rc, rep = run_cli(
+            {"design": d_weak, "simulation": default_sim(steps=steps, step_us=250), "assembly_limits": default_limits()},
+            assembly_mode=True,
+        )
+        assert rc == 0
+        ev = rep["evaluation"]
+        assert ev["physics_status"] == "passed", (label, ev)
+        assert ev["drive_behavior"] == "reversed", (label, ev)
+        assert ev["drive_status"] == "insufficient_power", (label, ev)
+        assert ev["insufficient_power"] is True, (label, ev)
+        assert ev["outcome"] == "insufficient_power", (label, ev)
+        assert ev["status"] == "failed", (label, ev)
+
+    # 2. Main step completes, half-step Newton fails -> computation_failed / incomplete (NOT not_checked)
+    d_hs = specimen_m1_m2_base(
+        drive={"connection_id": "conn-01", "torque_nm": 0.06, "direction": 1, "enabled": True, "cutoff_time_s": 0.1},
+        load={"connection_id": "conn-01", "damping_nm_s_per_rad": 0.0001, "enabled": True},
+    )
+    rc_hs, rep_hs = run_cli(
+        {"design": d_hs, "simulation": default_sim(steps=1, step_us=200000), "assembly_limits": default_limits()},
+        assembly_mode=True,
+    )
+    assert rc_hs == 1, rep_hs["evaluation"]
+    assert rep_hs["records"][0]["status"] == "completed"
+    assert rep_hs["evaluation"]["outcome"] == "computation_failed", rep_hs["evaluation"]
+    assert rep_hs["evaluation"]["physics_status"] == "computation_failed", rep_hs["evaluation"]
+    assert rep_hs["evaluation"]["status"] == "incomplete", rep_hs["evaluation"]
+    assert rep_hs.get("diagnostic"), rep_hs
+
+    # 3. Disabled half-step + main-step energy violation -> not_checked / incomplete AND preserves violations!
+    d_uc = specimen_m1_m2_base(
+        drive={"connection_id": "conn-01", "torque_nm": 0.045, "direction": 1, "enabled": True},
+        load={"connection_id": "conn-01", "damping_nm_s_per_rad": 0.0001, "enabled": True},
+    )
+    lim_uc = default_limits(verify_half_step=False)
+    lim_uc["energy_fraction"] = 1e-18
+    rc_uc, rep_uc = run_cli(
+        {"design": d_uc, "simulation": default_sim(steps=100, step_us=250), "assembly_limits": lim_uc},
+        assembly_mode=True,
+    )
+    assert rc_uc == 1, rep_uc["evaluation"]
+    assert rep_uc["evaluation"]["outcome"] == "not_checked", rep_uc["evaluation"]
+    assert rep_uc["evaluation"]["physics_status"] == "not_checked", rep_uc["evaluation"]
+    assert rep_uc["evaluation"]["status"] == "incomplete", rep_uc["evaluation"]
+    assert rep_uc["evaluation"].get("unchecked_required_checks") == ["half_step", "convergence"], rep_uc["evaluation"]
+    assert "energy_fraction" in rep_uc["trajectory"].get("violations", []), rep_uc["trajectory"]
+

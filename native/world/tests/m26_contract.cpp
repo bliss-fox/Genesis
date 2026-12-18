@@ -568,6 +568,131 @@ json op_save_v4_archive(const json& payload) {
     };
 }
 
+json op_r1_u64_direction_and_history_protection() {
+    world::History h;
+    build_two_joint_chain(h);
+    // Create a valid drive commit and undo it so there is an active redo branch to protect!
+    h.set_drive(h.current(), {{"connection_id", "conn-01"}, {"torque_nm", 0.25}, {"direction", 1}, {"enabled", true}});
+    require(h.undo(), "undo to create active redo branch");
+    require(h.can_redo(), "redo branch must be active before illegal edit");
+    const auto rev_before = world::view_data(h.current()).at("revision").get<std::size_t>();
+    const auto design_before = world::view_input(h.current()).at("design");
+    const auto issued_parts_before = world::view_issued_part_ids(h.current());
+    const auto issued_conns_before = world::view_issued_connection_ids(h.current());
+
+    // Construct JSON with UINT64_MAX (18446744073709551615) via strict parser
+    const json bad_drive = world::parse_strict_json(
+        R"({"connection_id":"conn-01","torque_nm":0.25,"direction":18446744073709551615,"enabled":true})");
+    require(bad_drive.at("direction").is_number_unsigned(), "test JSON must parse 18446744073709551615 as unsigned");
+
+    // 1. History must reject and preserve design, revision, issued ledgers, AND redo branch!
+    std::string hist_diag;
+    const bool hist_rejected = expect_throw([&]() {
+        h.set_drive(h.current(), bad_drive);
+    }, &hist_diag);
+    require(hist_rejected, "History::set_drive must reject direction=UINT64_MAX");
+    require(world::view_data(h.current()).at("revision").get<std::size_t>() == rev_before, "revision changed");
+    require(world::view_input(h.current()).at("design") == design_before, "design changed");
+    require(world::view_issued_part_ids(h.current()) == issued_parts_before, "issued parts changed");
+    require(world::view_issued_connection_ids(h.current()) == issued_conns_before, "issued conns changed");
+    require(h.can_redo(), "redo branch was destroyed by rejected edit");
+
+    // Verify redo still restores the original valid +1 drive cleanly
+    require(h.redo(), "redo must still succeed");
+    require(world::view_drive(h.current()).at("direction") == 1, "redo must restore valid +1 drive");
+
+    // 2. prepare_assembly_view must reject UINT64_MAX direction
+    json bad_design = world::view_input(h.current()).at("design");
+    bad_design["drive"] = bad_drive;
+    std::string view_diag;
+    const bool view_rejected = expect_throw([&]() {
+        (void)world::prepare_assembly_view(bad_design);
+    }, &view_diag);
+    require(view_rejected, "prepare_assembly_view must reject direction=UINT64_MAX");
+
+    // 3. run_assembly_experiment JSON entry must reject UINT64_MAX direction
+    json bad_req = world::view_input(h.current());
+    bad_req["design"]["drive"] = bad_drive;
+    const json cli_rep = world::run_assembly_experiment(bad_req);
+    const bool cli_rejected = cli_rep.at("evaluation").at("status") == "incomplete" &&
+                              cli_rep.contains("diagnostic");
+    require(cli_rejected, "run_assembly_experiment JSON must reject direction=UINT64_MAX");
+
+    return {
+        {"ok", true},
+        {"history_rejected", hist_rejected},
+        {"history_diag", hist_diag},
+        {"redo_preserved", true},
+        {"view_rejected", view_rejected},
+        {"view_diag", view_diag},
+        {"cli_rejected", cli_rejected},
+        {"cli_diag", cli_rep.at("diagnostic")}
+    };
+}
+
+json op_r2_view_target_and_limits_parity(const json& payload) {
+    const json& design = payload.at("design");
+    const json& sim = payload.at("simulation");
+    const json& limits = payload.at("assembly_limits");
+
+    // 1. View must reject trajectory_limits.prescribed_angle_deg
+    std::string diag_tl;
+    const bool rej_tl = expect_throw([&]() {
+        (void)world::prepare_assembly_view(design, {
+            {"simulation", sim},
+            {"assembly_limits", limits},
+            {"trajectory_limits", {{"prescribed_angle_deg", 90.0}}}
+        });
+    }, &diag_tl);
+    require(rej_tl, "prepare_assembly_view must reject trajectory_limits.prescribed_angle_deg");
+
+    // 2. View must reject target.forced_output_angle_deg
+    std::string diag_tf;
+    const bool rej_tf = expect_throw([&]() {
+        (void)world::prepare_assembly_view(design, {
+            {"simulation", sim},
+            {"assembly_limits", limits},
+            {"target", {{"forced_output_angle_deg", 45.0}}}
+        });
+    }, &diag_tf);
+    require(rej_tf, "prepare_assembly_view must reject target.forced_output_angle_deg");
+
+    // 3. No target vs reachable target vs unreachable target via prepare_assembly_view + run_assembly_experiment(View)
+    auto v_none = world::prepare_assembly_view(design, {{"simulation", sim}, {"assembly_limits", limits}});
+    auto v_ok = world::prepare_assembly_view(design, {
+        {"simulation", sim},
+        {"assembly_limits", limits},
+        {"target", {{"min_load_work_j", 0.05}, {"min_input_rotation_deg", 30.0}}}
+    });
+    auto v_miss = world::prepare_assembly_view(design, {
+        {"simulation", sim},
+        {"assembly_limits", limits},
+        {"target", {{"min_output_swing_deg", 250.0}}}
+    });
+
+    const json r_none = world::run_assembly_experiment(v_none);
+    const json r_ok = world::run_assembly_experiment(v_ok);
+    const json r_miss = world::run_assembly_experiment(v_miss);
+
+    const std::string s_none = r_none.at("records").at(0).at("snapshots").dump();
+    const std::string s_ok = r_ok.at("records").at(0).at("snapshots").dump();
+    const std::string s_miss = r_miss.at("records").at(0).at("snapshots").dump();
+    const bool bit_identical = (s_none == s_ok) && (s_none == s_miss);
+
+    return {
+        {"ok", true},
+        {"view_rejected_trajectory_limits_prescribed", rej_tl},
+        {"view_rejected_target_forced_output", rej_tf},
+        {"no_target_outcome", r_none.at("evaluation").at("outcome")},
+        {"no_target_status", r_none.at("evaluation").at("target_status")},
+        {"reachable_target_outcome", r_ok.at("evaluation").at("outcome")},
+        {"reachable_target_status", r_ok.at("evaluation").at("target_status")},
+        {"unreachable_target_outcome", r_miss.at("evaluation").at("outcome")},
+        {"unreachable_target_status", r_miss.at("evaluation").at("target_status")},
+        {"snapshots_bit_identical", bit_identical}
+    };
+}
+
 }  // namespace
 
 int main() {
@@ -584,6 +709,8 @@ int main() {
         else if (op == "load_archive_raw") res = op_load_archive_raw(payload);
         else if (op == "inspect_archive") res = op_inspect_archive(payload);
         else if (op == "save_v4_archive") res = op_save_v4_archive(payload);
+        else if (op == "r1_u64_direction_and_history_protection") res = op_r1_u64_direction_and_history_protection();
+        else if (op == "r2_view_target_and_limits_parity") res = op_r2_view_target_and_limits_parity(payload);
         else throw std::invalid_argument("unknown op: " + op);
         std::cout << res.dump(-1, ' ', true, json::error_handler_t::replace) << '\n';
         return 0;

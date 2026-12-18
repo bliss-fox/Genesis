@@ -289,11 +289,25 @@ double number(const json& value, const char* key) {
     return value.get<double>();
 }
 
+std::int64_t strict_int64(const json& value, const char* key) {
+    if (value.is_boolean() || !value.is_number_integer()) {
+        throw std::invalid_argument(std::string(key) + " must be a signed integer");
+    }
+    if (value.is_number_unsigned()) {
+        const auto u = value.get<std::uint64_t>();
+        if (u > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+            throw std::invalid_argument(std::string(key) + " exceeds signed 64-bit integer range");
+        }
+        return static_cast<std::int64_t>(u);
+    }
+    return value.get<std::int64_t>();
+}
+
 int count(const json& object, const char* key, int maximum) {
-    const auto& value = object.at(key);
-    if (!value.is_number_integer() || value < 1 || value > maximum)
+    const auto v = strict_int64(object.at(key), key);
+    if (v < 1 || v > maximum)
         throw std::invalid_argument(std::format("{} must be an integer in [1, {}]", key, maximum));
-    return value.get<int>();
+    return static_cast<int>(v);
 }
 
 template<std::size_t N>
@@ -382,9 +396,7 @@ BomSpec parse_bom_spec(const json& bom_doc) {
             item.category = text(raw, "category");
         if (raw.contains("planned_qty") && !raw.at("planned_qty").is_null()) {
             const auto& pq = raw.at("planned_qty");
-            if (!pq.is_number_integer() || pq.is_boolean())
-                throw std::invalid_argument("bom item planned_qty must be a non-negative integer or null");
-            const auto v = pq.get<std::int64_t>();
+            const auto v = strict_int64(pq, "bom item planned_qty");
             if (v < 0 || v > 1'000'000)
                 throw std::invalid_argument("bom item planned_qty out of valid range");
             item.planned_qty = static_cast<int>(v);
@@ -747,6 +759,13 @@ json evaluate(const json& input, const json& current) {
     return evaluation;
 }
 
+void validate_trajectory_limits_json(const json& limits) {
+    fields(limits, {"radius_mm", "pin_mm", "angle_deg", "energy_fraction"});
+    for (const auto* key : {"radius_mm", "pin_mm", "angle_deg", "energy_fraction"})
+        if (number(limits.at(key), key) <= 0)
+            throw std::invalid_argument(std::string(key) + " limit must be positive");
+}
+
 Simulation validate_request(const json& input) {
     fields(input, {"design", "simulation", "edits", "target_alpha_rad_s2",
                    "observation_hz", "trajectory_limits"});
@@ -758,11 +777,7 @@ Simulation validate_request(const json& input) {
     if (input.contains("target_alpha_rad_s2"))
         number(input.at("target_alpha_rad_s2"), "target_alpha_rad_s2");
     if (input.contains("trajectory_limits")) {
-        const auto& limits = input.at("trajectory_limits");
-        fields(limits, {"radius_mm", "pin_mm", "angle_deg", "energy_fraction"});
-        for (const auto* key : {"radius_mm", "pin_mm", "angle_deg", "energy_fraction"})
-            if (number(limits.at(key), key) <= 0)
-                throw std::invalid_argument(std::string(key) + " limit must be positive");
+        validate_trajectory_limits_json(input.at("trajectory_limits"));
     }
     if (input.contains("edits") && !input.at("edits").is_array())
         throw std::invalid_argument("edits must be an array");
@@ -933,12 +948,12 @@ DriveSpec parse_drive_json(const json& doc,
         throw std::invalid_argument(std::format(
             "design.drive.torque_nm 超出合法范围 [0, {:.0e}] N*m：{}", max_drive_torque_nm, d.torque_nm));
     }
-    if (!doc.contains("direction") || !doc.at("direction").is_number_integer() || doc.at("direction").is_boolean()) {
+    if (!doc.contains("direction")) {
         throw std::invalid_argument("design.drive.direction 必须为整数 +1 或 -1");
     }
-    const auto dir_val = doc.at("direction").get<std::int64_t>();
+    const auto dir_val = strict_int64(doc.at("direction"), "design.drive.direction");
     if (dir_val != 1 && dir_val != -1) {
-        throw std::invalid_argument("design.drive.direction 仅允许 +1 或 -1");
+        throw std::invalid_argument("design.drive.direction 仅允许整数 +1 或 -1");
     }
     d.direction = static_cast<int>(dir_val);
     if (doc.contains("enabled")) {
@@ -1453,7 +1468,11 @@ json normalize_sim_wrapper(const json& simulation_config) {
     json wrapper = json::object();
     json saved_assembly_limits;
     bool has_assembly_limits = false;
+    json saved_target;
+    bool has_target = false;
     if (simulation_config.contains("simulation")) {
+        fields(simulation_config, {"design", "simulation", "trajectory_limits", "target_alpha_rad_s2",
+                                   "observation_hz", "assembly_limits", "target"});
         wrapper["simulation"] = simulation_config.at("simulation");
         if (simulation_config.contains("trajectory_limits"))
             wrapper["trajectory_limits"] = simulation_config.at("trajectory_limits");
@@ -1466,6 +1485,11 @@ json normalize_sim_wrapper(const json& simulation_config) {
             saved_assembly_limits = simulation_config.at("assembly_limits");
             has_assembly_limits = true;
         }
+        if (simulation_config.contains("target") && !simulation_config.at("target").is_null()) {
+            validate_assembly_target_json(simulation_config.at("target"));
+            saved_target = simulation_config.at("target");
+            has_target = true;
+        }
     } else {
         wrapper["simulation"] = simulation_config;
     }
@@ -1474,6 +1498,9 @@ json normalize_sim_wrapper(const json& simulation_config) {
     validate_request(probe);
     if (has_assembly_limits) {
         wrapper["assembly_limits"] = std::move(saved_assembly_limits);
+    }
+    if (has_target) {
+        wrapper["target"] = std::move(saved_target);
     }
     return wrapper;
 }
@@ -3813,6 +3840,9 @@ json run_assembly_impl(
             const int hz = count(input, "observation_hz", 1'000'000);
             observation_count(simulation.step_ns * simulation.steps, hz);
         }
+        if (input.contains("trajectory_limits")) {
+            validate_trajectory_limits_json(input.at("trajectory_limits"));
+        }
         json limits = default_assembly_limits();
         if (input.contains("assembly_limits")) {
             validate_assembly_limits_json(input.at("assembly_limits"));
@@ -4001,10 +4031,20 @@ json run_assembly_impl(
         }
 
         // Strict P5 mutually-exclusive outcome classification.
+        // Priority: computation_failed > not_checked (unchecked required checks) >
+        //           tolerance_exceeded > insufficient_power > target_not_met > passed.
+        const bool traj_comp_failed = traj.value("computation_failed", false);
+        const bool traj_has_unchecked = traj.contains("unchecked_required_checks") &&
+                                        traj.at("unchecked_required_checks").is_array() &&
+                                        !traj.at("unchecked_required_checks").empty();
         std::string physics_status = "passed";
         std::string outcome = "passed";
         std::string eval_status = "passed";
-        if (traj_status == "incomplete") {
+        if (traj_comp_failed) {
+            physics_status = "computation_failed";
+            outcome = "computation_failed";
+            eval_status = "incomplete";
+        } else if (traj_has_unchecked || traj_status == "incomplete") {
             physics_status = "not_checked";
             outcome = "not_checked";
             eval_status = "incomplete";
@@ -4490,9 +4530,9 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (text(doc, "format") != "genesis.work")
         throw std::invalid_argument("未知存档格式，需要 genesis.work");
 
-    if (!doc.contains("format_version") || !doc.at("format_version").is_number_integer())
+    if (!doc.contains("format_version"))
         throw std::invalid_argument("缺少或非法的存档格式版本 format_version");
-    const auto fmt_ver = doc.at("format_version").get<std::int64_t>();
+    const auto fmt_ver = strict_int64(doc.at("format_version"), "format_version");
     if (fmt_ver != 1 && fmt_ver != 2 && fmt_ver != 3 && fmt_ver != 4)
         throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（当前仅支持 v1 / v2 / v3 / v4）", fmt_ver));
 
@@ -4501,14 +4541,18 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (doc.contains("saved_from_session_id"))
         saved_session = text(doc, "saved_from_session_id");
 
-    if (!doc.contains("saved_revision") || !doc.at("saved_revision").is_number_integer() ||
-        doc.at("saved_revision").get<std::int64_t>() < 1)
+    if (!doc.contains("saved_revision"))
         throw std::invalid_argument("缺少或非法的 saved_revision");
-    if (!doc.contains("saved_geometry_revision") || !doc.at("saved_geometry_revision").is_number_integer() ||
-        doc.at("saved_geometry_revision").get<std::int64_t>() < 1)
+    const auto saved_rev_i64 = strict_int64(doc.at("saved_revision"), "saved_revision");
+    if (saved_rev_i64 < 1)
+        throw std::invalid_argument("缺少或非法的 saved_revision");
+    if (!doc.contains("saved_geometry_revision"))
         throw std::invalid_argument("缺少或非法的 saved_geometry_revision");
-    const auto saved_rev = doc.at("saved_revision").get<std::size_t>();
-    const auto saved_geom_rev = doc.at("saved_geometry_revision").get<std::size_t>();
+    const auto saved_geom_rev_i64 = strict_int64(doc.at("saved_geometry_revision"), "saved_geometry_revision");
+    if (saved_geom_rev_i64 < 1)
+        throw std::invalid_argument("缺少或非法的 saved_geometry_revision");
+    const auto saved_rev = static_cast<std::size_t>(saved_rev_i64);
+    const auto saved_geom_rev = static_cast<std::size_t>(saved_geom_rev_i64);
     if (saved_geom_rev > saved_rev)
         throw std::invalid_argument("saved_geometry_revision 不能大于 saved_revision");
 
@@ -4627,9 +4671,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         std::unordered_map<std::string, std::size_t> part_revs;
         for (const auto& [pid, rv] : pr.items()) {
             validate_utf8_text(pid, "saved_part_geometry_revisions");
-            if (!rv.is_number_integer() || rv.is_boolean())
-                throw std::invalid_argument("saved_part_geometry_revisions 必须为正整数");
-            const auto v = rv.get<std::int64_t>();
+            const auto v = strict_int64(rv, "saved_part_geometry_revisions");
             if (v < 1 || static_cast<std::size_t>(v) > saved_geom_rev)
                 throw std::invalid_argument("saved_part_geometry_revisions 超出范围");
             part_revs.emplace(pid, static_cast<std::size_t>(v));

@@ -1,7 +1,7 @@
 #include "client.hpp"
+#include "numeric_edit.hpp"
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <format>
 
 namespace genesis {
@@ -20,51 +20,9 @@ std::vector<std::string> valid_revolute_connection_ids(const world::View& view) 
     return out;
 }
 
-bool parse_pl_number(const std::string& text, bool unconfirmed, double& value,
+bool parse_pl_number(const std::string& text, bool unconfirmed, bool overflowed, double& value,
                      const std::string& label, double max_val, std::string& error) {
-    if (unconfirmed) {
-        error = label + " 仍有未确认输入法候选";
-        return false;
-    }
-    if (text.empty() || text == "-" || text == "+" || text == "." || text == "-." || text == "+.") {
-        error = "请输入有限非负数值：" + label;
-        return false;
-    }
-    char* end = nullptr;
-    errno = 0;
-    const double v = std::strtod(text.c_str(), &end);
-    if (errno == ERANGE || !end || *end != '\0' || !std::isfinite(v)) {
-        error = label + " 数值无效或溢出";
-        return false;
-    }
-    if (v < 0.0 || v > max_val) {
-        error = std::format("{} 必须位于 [0, {:.0e}] 范围内", label, max_val);
-        return false;
-    }
-    value = v;
-    return true;
-}
-
-void edit_pl_utf8(std::string& text, bool& replace, bool& unconfirmed, wchar_t c, unsigned count) {
-    if (c == L'\r' || c == L'\n' || c == L'\t' || c == 0x1b) return;
-    if (c == L'\b') {
-        unconfirmed = false;
-        if (replace) { text.clear(); replace = false; return; }
-        for (unsigned i = 0; i < count && !text.empty(); ++i) {
-            while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80) text.pop_back();
-            if (!text.empty()) text.pop_back();
-        }
-        return;
-    }
-    if (c < 0x20) return;
-    if (c == L'－' || c == L'—') c = L'-';
-    if (c == L'＋') c = L'+';
-    if (c == L'。' || c == L'．') c = L'.';
-    if (c >= L'０' && c <= L'９') c = static_cast<wchar_t>(L'0' + (c - L'０'));
-    if (c > 0x7F) return;
-    if (replace) { text.clear(); replace = false; }
-    unconfirmed = false;
-    for (unsigned i = 0; i < count && text.size() < 32; ++i) text.push_back(static_cast<char>(c));
+    return num_edit::parse_finite(text, unconfirmed, overflowed, value, label, 0.0, max_val, error);
 }
 
 } // namespace
@@ -197,6 +155,7 @@ void Client::power_load_open_numeric(int field) {
     ui.replace = true;
     ui.composing = false;
     ui.unconfirmed = false;
+    ui.overflowed = false;
     edit_error.clear();
     if (field == 1) ui.buffer = std::format("{:.6g}", ui.drive_torque_nm);
     else if (field == 2) ui.buffer = std::format("{:.6g}", ui.drive_cutoff_s);
@@ -211,7 +170,7 @@ bool Client::power_load_parse_entry(bool confirming) {
     const std::string lbl = ui.numeric_field == 1 ? "驱动转矩 (N*m)"
                           : ui.numeric_field == 2 ? "断能时刻 (s)"
                           : "负载阻尼 (N*m*s/rad)";
-    if (!parse_pl_number(ui.buffer, ui.unconfirmed, val, lbl, 1e6, err)) {
+    if (!parse_pl_number(ui.buffer, ui.unconfirmed, ui.overflowed, val, lbl, 1e6, err)) {
         if (confirming) edit_error = err;
         return false;
     }
@@ -222,7 +181,8 @@ bool Client::power_load_parse_entry(bool confirming) {
 void Client::power_load_edit_char(wchar_t c, unsigned count) {
     if (!power_load_numeric_active()) return;
     auto& ui = *power_load_ui;
-    edit_pl_utf8(ui.buffer, ui.replace, ui.unconfirmed, c, count);
+    if (ui.composing) return;
+    num_edit::edit_char(ui.buffer, ui.replace, ui.unconfirmed, ui.overflowed, c, count);
     power_load_parse_entry(false);
 }
 
@@ -243,9 +203,11 @@ void Client::power_load_confirm_numeric() {
     const std::string lbl = ui.numeric_field == 1 ? "驱动转矩 (N*m)"
                           : ui.numeric_field == 2 ? "断能时刻 (s)"
                           : "负载阻尼 (N*m*s/rad)";
-    if (!parse_pl_number(ui.buffer, ui.unconfirmed, val, lbl, 1e6, err)) {
+    if (!parse_pl_number(ui.buffer, ui.unconfirmed, ui.overflowed, val, lbl, 1e6, err)) {
         edit_error = err;
-        record("power_load_numeric_rejected", {{"field", ui.numeric_field}, {"text", ui.buffer}, {"error", err}});
+        record("power_load_numeric_rejected", {
+            {"field", ui.numeric_field}, {"text", ui.buffer}, {"overflowed", ui.overflowed}, {"error", err}
+        });
         return;
     }
     if (ui.numeric_field == 1) { ui.drive_torque_nm = val; ui.drive_configured = true; }
@@ -253,6 +215,7 @@ void Client::power_load_confirm_numeric() {
     else if (ui.numeric_field == 3) { ui.load_damping = val; ui.load_configured = true; }
     ui.numeric_field = 0;
     ui.buffer.clear();
+    ui.overflowed = false;
     edit_error.clear();
 }
 

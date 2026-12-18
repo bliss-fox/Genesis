@@ -315,7 +315,7 @@ AssemblyMeasureResult measure_assembly(
     double final_potential_j = 0.0;
     double final_residual_j = 0.0;
 
-    double prev_p_in = 0.0, prev_p_load = 0.0;
+    double prev_time_s = 0.0, prev_drive_w = 0.0, prev_p_load = 0.0;
     double cum_w_in = 0.0, cum_w_load = 0.0;
     bool has_prev = false;
 
@@ -390,8 +390,10 @@ AssemblyMeasureResult measure_assembly(
             const double w_rel = cg.axis.dot(omegas_world[cg.ib] - omegas_world[cg.ia]);
             const double tau = eval_drive_torque_ref(drive, time_s);
             const double p_in = tau * w_rel;
-            if (has_prev) cum_w_in += 0.5 * (prev_p_in + p_in) * dt_s;
-            prev_p_in = p_in;
+            if (has_prev) {
+                cum_w_in += integrate_drive_step_work_j(drive, prev_time_s, prev_drive_w, time_s, w_rel);
+            }
+            prev_drive_w = w_rel;
 
             const double dir_s = static_cast<double>(drive->direction);
             const double al_deg = dir_s * th_deg;
@@ -460,6 +462,7 @@ AssemblyMeasureResult measure_assembly(
             l_final_p = p_load;
             l_peak_p = std::max(l_peak_p, p_load);
         }
+        prev_time_s = time_s;
         has_prev = true;
 
         max_kinetic_j = std::max(max_kinetic_j, kinetic_j);
@@ -574,9 +577,12 @@ AssemblyMeasureResult measure_assembly(
         const bool is_powered = drive->enabled && drive->torque_nm > 0.0 &&
             (!drive->cutoff_time_s.has_value() || *drive->cutoff_time_s > 0.0);
         if (is_powered) {
+            // Strictly enforce frozen M2.6 reversal & stall criteria (docs/M2_6.md §1):
+            // reversed: active-phase backward dip > 0.5 deg OR negative net angle (< -1e-6 deg noise floor) with non-positive input work;
+            // stalled: active-phase peak forward progress < 0.5 deg AND terminal forward velocity < 1e-3 rad/s.
             const bool reversed = (d_active_min_deg < -0.5) ||
-                                  (d_active_final_deg < -0.1 && d_active_work_j <= 0.0);
-            const bool stalled = (d_active_max_deg < 0.5) && (std::abs(d_active_final_w) < 1e-3);
+                                  (d_active_final_deg < -1e-6 && d_active_work_j <= 0.0);
+            const bool stalled = (d_active_max_deg < 0.5) && (d_active_final_w < 1e-3);
             if (reversed) {
                 drive_behavior = "reversed";
                 drive_status = "insufficient_power";
@@ -682,10 +688,23 @@ json check_assembly_trajectory(
         const bool want_half = limits.value("verify_half_step", true);
         const bool can_half = (simulation.step_ns >= 2) &&
                               (static_cast<std::int64_t>(simulation.steps) * 2 <= 200000);
+        bool has_unchecked_required = false;
         if (want_half && can_half) {
             Simulation refined{simulation.gravity_m_s2, simulation.step_ns / 2, simulation.steps * 2};
             std::vector<AssemblySnapshot> fine;
-            release_assembly(bodies, connections, drive, load, refined, fine, stop);
+            try {
+                release_assembly(bodies, connections, drive, load, refined, fine, stop);
+            } catch (const Cancelled&) {
+                throw;
+            } catch (const std::exception& error) {
+                result["status"] = "incomplete";
+                result["computation_failed"] = true;
+                result["half_step"] = {{"status", "computation_failed"}, {"diagnostic", error.what()}};
+                result["convergence"] = {{"status", "not_checked"}, {"reason", "半步求解失败，无法完成主半步收敛校核"}};
+                result["limits"] = limits;
+                result["diagnostic"] = error.what();
+                return result;
+            }
             const auto half_m = measure_assembly(bodies, connections, drive, load, topology, refined, fine, limits, stop);
 
             json half_obj{
@@ -765,15 +784,19 @@ json check_assembly_trajectory(
             result["convergence"] = {{"status", "not_checked"}, {"reason", skip_reason}};
             result["unchecked_required_checks"] = json::array({"half_step", "convergence"});
             result["diagnostic"] = skip_reason;
-            if (result.value("status", "incomplete") == "passed") {
-                result["status"] = "incomplete";
-            }
+            has_unchecked_required = true;
+            // Missing required checks ALWAYS force status="incomplete" while preserving any
+            // discovered main-step violations in result["violations"] and result["metrics"].
+            result["status"] = "incomplete";
         }
-        if (!result["violations"].empty()) result["status"] = "failed";
+        if (!has_unchecked_required && !result["violations"].empty()) {
+            result["status"] = "failed";
+        }
     } catch (const Cancelled&) {
         throw;
     } catch (const std::exception& error) {
         result["status"] = "incomplete";
+        result["computation_failed"] = true;
         result["limits"] = limits;
         result["diagnostic"] = error.what();
     }

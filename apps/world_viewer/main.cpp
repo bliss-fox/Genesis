@@ -565,6 +565,8 @@ void Client::render_frame() {
               {"connection_editing", connection_editing_active()},
               {"selected_connection_id", conn_ui ? conn_ui->selected_conn_id : ""},
               {"power_load_panel_open", power_load_ui_active()},
+              {"power_load_numeric", power_load_numeric_active()},
+              {"power_load_buffer", power_load_numeric_active() ? power_load_ui->buffer : ""},
               {"assembly_paused", bool(active_assembly && active_assembly->paused)},
               {"assembly_stopped", bool(active_assembly && active_assembly->stopped)},
               {"assembly_latched", bool(active_assembly && !active_assembly->hold_space_mode)},

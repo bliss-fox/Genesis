@@ -503,7 +503,8 @@ void release_assembly(
     }
     const Eigen::Vector3d g_vec(simulation.gravity_m_s2[0], simulation.gravity_m_s2[1], simulation.gravity_m_s2[2]);
     std::vector<double> unwrapped_rad(bodies.size(), 0.0);
-    double prev_p_in = 0.0;
+    double prev_time_s = 0.0;
+    double prev_drive_w = 0.0;
     double prev_p_load = 0.0;
     double cum_w_in = 0.0;
     double cum_w_load = 0.0;
@@ -570,9 +571,9 @@ void release_assembly(
             const double tau = eval_drive_torque_nm(drive, time_s);
             const double p_in = tau * w_rel;
             if (has_prev_step) {
-                cum_w_in += 0.5 * (prev_p_in + p_in) * dt;
+                cum_w_in += integrate_drive_step_work_j(drive, prev_time_s, prev_drive_w, time_s, w_rel);
             }
-            prev_p_in = p_in;
+            prev_drive_w = w_rel;
             JointPowerSnapshot js{};
             js.connection_id = drive->connection_id;
             js.angle_deg = th_rad * rad_to_deg;
@@ -609,6 +610,7 @@ void release_assembly(
             }
             snap.load = js;
         }
+        prev_time_s = time_s;
         has_prev_step = true;
         snap.kinetic_energy_j = kinetic_j;
         snap.potential_energy_j = potential_j;

@@ -29,6 +29,7 @@ struct PowerLoadUi {
     bool replace = false;
     bool composing = false;
     bool unconfirmed = false;
+    bool overflowed = false;
 };
 
 } // namespace genesis

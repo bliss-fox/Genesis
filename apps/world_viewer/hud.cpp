@@ -1356,7 +1356,9 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             panel(Overlay::pl_num_field, nx + 14.f, fv, nw - 28.f, 32.f,
                   ui.replace ? Color(40, 87, 93) : Color(32, 53, 69), 4);
             box(nx + 16.f, fv + 30.f, nw - 32.f, 2.f, edit_error.empty() ? mint : danger);
-            text(nx + nw - 20.f, fv + 16.f, wide(ui.buffer), 14, white, mono, wi::font::WIFALIGN_RIGHT);
+            auto disp_val = wide(ui.buffer);
+            if (disp_val.size() > 18) disp_val = L"…" + disp_val.substr(disp_val.size() - 17);
+            text(nx + nw - 20.f, fv + 16.f, disp_val, 14, white, mono, wi::font::WIFALIGN_RIGHT);
             panel(Overlay::pl_num_cancel, nx + 14.f, ny + 88.f, 98.f, 28.f, key, 4);
             text(nx + 63.f, ny + 102.f, L"取消 Esc", 12, white, chinese, wi::font::WIFALIGN_CENTER);
             panel(Overlay::pl_num_apply, nx + 122.f, ny + 88.f, 104.f, 28.f, mint, 4);

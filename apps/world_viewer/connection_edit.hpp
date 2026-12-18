@@ -31,6 +31,7 @@ struct ConnectionUi {
     int numeric_field = 0;  // 0 = X, 1 = Y
     std::array<std::string, 2> buffer;
     std::array<bool, 2> unconfirmed{false, false};
+    std::array<bool, 2> overflowed{false, false};
     bool replace = false;
     bool composing = false;
     std::string error;
