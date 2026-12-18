@@ -123,7 +123,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     const bool show_notice = !show_edit_error && notice_active();
     std::vector<hud::Rect> extra_fixed_rects;
     std::vector<hud::Rect> transient_rects;
-    if (has_part && !sample_mode && !draft && !creation && !active && !comparison_active() && !part_edit_active()) {
+    if (has_part && !sample_mode && !draft && !creation && !any_trial_active() && !comparison_active() && !part_edit_active()) {
         const float card_h = (last_alpha ? 278.f : 250.f) + (hinge_outside_part ? 24.f : 0.f);
         extra_fixed_rects.push_back({22.f, 80.f, 266.f, card_h});
     }
@@ -267,6 +267,105 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                 box(rx, ry, 226, 44, ink, 5);
                 text(rx + 10, ry + 14, L"点下第一点  (或按 E 输入)", 14, mint);
                 text(rx + 10, ry + 32, std::format(L"X {:.2f}  Y {:.2f} mm", (*hit)[0], (*hit)[1]), 13, white, mono);
+            }
+        }
+    }
+
+    // 2c. M2.5 Free Connections live 2D/3D markers (tracks active AssemblyTrial live!)
+    if (design && world::view_is_assembly(design) && !creation && !comparison_active()) {
+        const auto& vdata = world::view_data(design);
+        const auto& d = vdata.at("design");
+        auto live_world_anchor_mm = [&](const std::string& pid, const XYZ& local_mm) -> XYZ {
+            const auto pose = world::view_part_pose(design, pid);
+            const XYZ w0 = world::local_to_world_mm(pose, local_mm);
+            if (!active_assembly) return w0;
+            // Transform anchor strictly by Chrono's current AssemblyFrame pose!
+            XYZ com0_m{};
+            bool found_g = false;
+            for (const auto& pg : vdata.at("parts_geometry")) {
+                if (pg.at("part_id") == pid) {
+                    com0_m = pg.at("com_m").get<XYZ>();
+                    found_g = true;
+                    break;
+                }
+            }
+            if (!found_g) return w0;
+            for (const auto& bf : assembly_frame.bodies) {
+                if (bf.part_id != pid) continue;
+                const double rx = w0[0] * 1e-3 - com0_m[0];
+                const double ry = w0[1] * 1e-3 - com0_m[1];
+                const double rz = w0[2] * 1e-3 - com0_m[2];
+                const double qw = bf.rotation_wxyz[0], qx = bf.rotation_wxyz[1],
+                             qy = bf.rotation_wxyz[2], qz = bf.rotation_wxyz[3];
+                const double tx = 2.0 * (qy * rz - qz * ry);
+                const double ty = 2.0 * (qz * rx - qx * rz);
+                const double tz = 2.0 * (qx * ry - qy * rx);
+                const double rot_x = rx + qw * tx + (qy * tz - qz * ty);
+                const double rot_y = ry + qw * ty + (qz * tx - qx * tz);
+                const double rot_z = rz + qw * tz + (qx * ty - qy * tx);
+                return {(bf.com_m[0] + rot_x) * 1000.0,
+                        (bf.com_m[1] + rot_y) * 1000.0,
+                        (bf.com_m[2] + rot_z) * 1000.0};
+            }
+            return w0;
+        };
+
+        if (d.contains("connections") && d.at("connections").is_array()) {
+            for (const auto& c : d.at("connections")) {
+                const std::string cid = c.at("id").get<std::string>();
+                const std::string ctype = c.at("type").get<std::string>();
+                const std::string paid = c.at("part_a_id").get<std::string>();
+                const std::string pbid = c.at("part_b_id").get<std::string>();
+                const bool is_invalid = c.value("status", "valid") != "valid";
+                const bool is_sel = conn_ui && conn_ui->selected_conn_id == cid;
+                const XYZ wa = live_world_anchor_mm(paid, c.at("local_anchor_a_mm").get<XYZ>());
+                const XYZ wb = live_world_anchor_mm(pbid, c.at("local_anchor_b_mm").get<XYZ>());
+                const auto sa = proj_ui(wa);
+                const auto sb = proj_ui(wb);
+                const Color col = is_invalid ? danger : (is_sel ? amber : (ctype == "fixed" ? blue : mint));
+                if (visible(sa)) {
+                    if (ctype == "revolute") {
+                        circle(sa.x, sa.y, is_sel ? 9.f : 7.f, ink);
+                        circle(sa.x, sa.y, is_sel ? 6.f : 4.5f, col);
+                        line({sa.x - 10.f, sa.y}, {sa.x + 10.f, sa.y}, col, 1.5f);
+                        line({sa.x, sa.y - 10.f}, {sa.x, sa.y + 10.f}, col, 1.5f);
+                    } else {
+                        const float r = is_sel ? 7.f : 5.5f;
+                        box(sa.x - r, sa.y - r, 2.f * r, 2.f * r, ink, 2.f);
+                        box(sa.x - r + 1.5f, sa.y - r + 1.5f, 2.f * r - 3.f, 2.f * r - 3.f, col, 1.f);
+                        line({sa.x - r - 2.f, sa.y - r - 2.f}, {sa.x + r + 2.f, sa.y + r + 2.f}, col, 1.6f);
+                        line({sa.x - r - 2.f, sa.y + r + 2.f}, {sa.x + r + 2.f, sa.y - r - 2.f}, col, 1.6f);
+                    }
+                    const std::wstring tag = wide(cid) + (is_invalid ? L" [失效]" : (ctype == "fixed" ? L" 固定" : L" 旋转"));
+                    box(sa.x + 10.f, sa.y - 11.f, 76.f, 20.f, ink, 4.f);
+                    text(sa.x + 14.f, sa.y - 1.f, tag, 11.f, col);
+                }
+                if (is_invalid && visible(sa) && visible(sb)) {
+                    line(sa, sb, danger, 2.f);
+                    circle(sb.x, sb.y, 5.f, danger);
+                }
+            }
+        }
+        // Draft connection preview markers
+        if (connection_editing_active()) {
+            const auto& ui = *conn_ui;
+            const auto wa = world::local_to_world_mm(world::view_part_pose(design, ui.part_a_id), ui.local_anchor_a_mm);
+            const auto wb = world::local_to_world_mm(world::view_part_pose(design, ui.part_b_id), ui.local_anchor_b_mm);
+            const auto sa = proj_ui(wa);
+            const auto sb = proj_ui(wb);
+            if (visible(sa)) {
+                circle(sa.x, sa.y, 8.f, ink);
+                circle(sa.x, sa.y, 5.f, mint);
+                text(sa.x + 10.f, sa.y - 12.f, L"A", 13.f, mint, mono);
+            }
+            if (visible(sb)) {
+                circle(sb.x, sb.y, 8.f, ink);
+                circle(sb.x, sb.y, 5.f, amber);
+                text(sb.x + 10.f, sb.y + 8.f, L"B", 13.f, amber, mono);
+            }
+            if (visible(sa) && visible(sb)) {
+                const double gap = std::hypot(wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]);
+                if (gap > 1e-3) line(sa, sb, amber, 1.8f);
             }
         }
     }
@@ -641,8 +740,8 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             }
         }
     }
-    if (has_part && !sample_mode && !active && !draft && !creation && !part_edit_active() &&
-        !comparison_active() && !unsaved_prompt_active() &&
+    if (has_part && !sample_mode && !any_trial_active() && !draft && !creation && !part_edit_active() &&
+        !connection_editing_active() && !comparison_active() && !unsaved_prompt_active() &&
         !viewport.selected.empty() && world::view_has_part_id(design, viewport.selected)) {
         if (auto com_mm = viewport.part_com_mm(viewport.selected)) {
             const auto p = proj_ui(*com_mm);
@@ -684,39 +783,51 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                  chinese, wi::font::WIFALIGN_CENTER);
         }
         auto history_button = [&](Overlay area, float x, const wchar_t* label, bool enabled) {
-            const bool available = enabled && !active && !draft && !creation && !part_edit_active() &&
-                                   !comparison_active() && !unsaved_prompt_active();
+            const bool available = enabled && !any_trial_active() && !draft && !creation && !part_edit_active() &&
+                                   !connection_editing_active() && !comparison_active() && !unsaved_prompt_active();
             panel(area, x, 14, 76, 32, available && hot(x, 14, 76, 32) ? key : Color(31, 49, 64), 5);
             text(x + 38, 30, label, 16, available ? white : dim, chinese, wi::font::WIFALIGN_CENTER);
         };
         history_button(Overlay::undo, W - 478, L"撤销  Z", history.can_undo());
         history_button(Overlay::redo, W - 394, L"重做  Y", history.can_redo());
     }
-    text(W - 286, 30, L"起步", 17, muted);
-    text(W - 238, 30, (draft || creation || part_edit_active()) ? L"待提交" : (is_assembly ? L"待M2.5" : (!has_hinge && design ? L"未放轴" : verdict(evaluation))),
-         17, (draft || creation || part_edit_active() || !has_hinge) ? muted : tone(evaluation));
+    const size_t conn_count = design ? world::view_connection_count(design) : 0;
+    const size_t invalid_conn_count = design ? world::view_invalid_connection_ids(design).size() : 0;
+    const bool asm_runnable = is_assembly && conn_count > 0 && invalid_conn_count == 0;
+    text(W - 286, 30, is_assembly ? L"评估" : L"起步", 17, muted);
+    text(W - 238, 30, (draft || creation || part_edit_active() || connection_editing_active()) ? L"待提交" :
+         (is_assembly ? (conn_count == 0 ? L"未连接" : invalid_conn_count > 0 ? L"已失效" : verdict(evaluation))
+                      : (!has_hinge && design ? L"未放轴" : verdict(evaluation))),
+         17, (draft || creation || part_edit_active() || connection_editing_active() || (!has_hinge && !asm_runnable))
+             ? (invalid_conn_count > 0 ? danger : muted) : tone(evaluation));
     box(W - 158, 20, 1, 20, {75, 99, 117});
     text(W - 132, 30, L"整段", 17, muted);
-    text(W - 84, 30, (draft || creation || part_edit_active()) ? L"待提交" : (is_assembly ? L"待M2.5" : (!has_hinge && design ? L"未放轴" : verdict(trajectory))),
-         17, (draft || creation || part_edit_active() || !has_hinge) ? muted : tone(trajectory));
+    text(W - 84, 30, (draft || creation || part_edit_active() || connection_editing_active()) ? L"待提交" :
+         (is_assembly ? (conn_count == 0 ? L"未连接" : invalid_conn_count > 0 ? L"已失效" : verdict(trajectory))
+                      : (!has_hinge && design ? L"未放轴" : verdict(trajectory))),
+         17, (draft || creation || part_edit_active() || connection_editing_active() || (!has_hinge && !asm_runnable))
+             ? (invalid_conn_count > 0 ? danger : muted) : tone(trajectory));
 
     // 5. Left Status Card (fixed[2] when sample/idle, expanded with active part mass properties)
     bool error = state == "invalid" || state == "computation_failed" || state == "error";
+    const bool any_running = any_trial_active();
+    const bool prim_done = (active && active->primary_finished) || (active_assembly && active_assembly->primary_finished);
     auto mode = part_edit_active() ? (part_edit->building ? L"OCCT 重建中" : L"编辑零件 · 预览") :
+                connection_editing_active() ? L"自由连接 · 编辑" :
                 comparison_active() ? L"支点比较 · 只读" :
                 creation ? (creation->stage == CreationStage::sketch ? (creation->add_to_world ? L"添加新零件 · 画轮廓" : L"绘制轮廓") :
                             creation->stage == CreationStage::extrude ? L"厚度与物性" :
                             creation->stage == CreationStage::building ? L"OCCT 建形中" : L"放置试摆轴") :
                 draft ? L"支点预览" : state == "invalid" ? L"输入无效" : error ? L"运行失败" :
                 state == "stopping" ? L"停止中" : state == "cancelled" ? L"已取消" :
-                active ? (state == "completed" ? L"步进完成" : active->primary_finished ? L"校核中" : L"试摆中") :
-                is_empty ? L"空白试验台" : is_assembly ? std::format(L"多零件装配 · {} 件", world::view_part_count(design)) :
+                any_running ? (state == "completed" ? L"步进完成" : prim_done ? L"校核中" : L"重力试动中") :
+                is_empty ? L"空白试验台" : is_assembly ? std::format(L"装配 · {}件 {}连", world::view_part_count(design), conn_count) :
                 (!has_hinge && has_part) ? L"实体待放轴" :
                 state == "design" ? L"设计初态" : L"已复位";
-    Color accent = (draft || creation || part_edit_active() || comparison_active()) ? mint : error ? danger : active ? mint : white;
+    Color accent = (draft || creation || part_edit_active() || connection_editing_active() || comparison_active()) ? mint : error ? danger : any_running ? mint : white;
 
     float left_card_bottom = 186.f;
-    if (!sample_mode && has_part && !draft && !creation && !part_edit_active() && !active && !comparison_active()) {
+    if (!sample_mode && has_part && !draft && !creation && !part_edit_active() && !any_running && !comparison_active()) {
         // Show deterministic OCCT mass properties + pose + frame + archive status for active part!
         const auto& vdata = world::view_data(design);
         const json* geo_ptr = nullptr;
@@ -801,12 +912,14 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         else panel(Overlay::block, sx0, sy0, sc.w, sc.h, ink, 8);
         circle(sx0 + 20, sy0 + 23, 4, accent);
         text(sx0 + 32, sy0 + 23, mode, 19, accent);
-        text(sx0 + sc.w - 20, sy0 + 23, (draft || creation || part_edit_active()) ? L"DRAFT" : serial && state != "design" ? std::format(L"RUN {:02}", serial) : L"OCCT",
+        const int64_t show_time_ns = active_assembly ? assembly_frame.time_ns : frame.time_ns;
+        const int64_t show_step_us = active_assembly ? (world::default_assembly_limits().at("step_ns").get<int64_t>() / 1000) : step_us;
+        text(sx0 + sc.w - 20, sy0 + 23, (draft || creation || part_edit_active() || connection_editing_active()) ? L"DRAFT" : serial && state != "design" ? std::format(L"RUN {:02}", serial) : L"OCCT",
              16, muted, mono, wi::font::WIFALIGN_RIGHT);
-        text(sx0 + 16, sy0 + 56, std::format(L"{:.5f}", frame.time_ns * 1e-9), 30, white, mono);
+        text(sx0 + 16, sy0 + 56, std::format(L"{:.5f}", show_time_ns * 1e-9), 30, white, mono);
         text(sx0 + 139, sy0 + 56, std::format(L"/ {:.2f} s", end_s), 16, muted, mono);
-        text(sx0 + 17, sy0 + 81, (draft || creation || part_edit_active()) ? L"确认后进入正式设计" : active ? std::format(L"Chrono  /  {} μs", step_us) :
-             (state == "completed" ? L"上次试摆已完成" : L"Wicked Engine  /  DX12"), 16, muted, active ? mono : chinese);
+        text(sx0 + 17, sy0 + 81, (draft || creation || part_edit_active() || connection_editing_active()) ? L"确认后进入正式设计" : any_running ? std::format(L"Chrono  /  {} μs", show_step_us) :
+             (state == "completed" ? (is_assembly ? L"上次试动已完成" : L"上次试摆已完成") : L"Wicked Engine  /  DX12"), 16, muted, any_running ? mono : chinese);
         if (last_alpha && !draft && !part_edit_active() && !comparison_active()) {
             box(sx0 + 17, sy0 + 96, 189, 1, key);
             text(sx0 + 17, sy0 + 112, L"起转", 15, muted);
@@ -816,7 +929,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
 
     // 6. On-demand contextual action strip & creation panels (never shown on sample_mode idle!)
     float left_action_bottom = left_card_bottom;
-    if (!active && !draft && !creation && !part_edit_active() && !comparison_active() && !unsaved_prompt_active() && design && !sample_mode) {
+    if (!any_running && !draft && !creation && !part_edit_active() && !comparison_active() && !unsaved_prompt_active() && design && !sample_mode) {
         if (is_empty) {
             panel(Overlay::enter_coords, 22, 192, 128, 34, hot(22, 192, 128, 34) ? key : ink, 6);
             text(86, 209, L"精确落点  E", 15, mint, chinese, wi::font::WIFALIGN_CENTER);
@@ -871,18 +984,206 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             text(246, ay + 15, L"打开", 14, white, chinese, wi::font::WIFALIGN_CENTER);
 
             const float ry = ay + 36.f;
-            panel(Overlay::new_part, 22, ry, 129, 28, hot(22, ry, 129, 28) ? key : ink, 5);
-            text(86.5f, ry + 14, L"清空重画  N", 13, muted, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::fit_view, 159, ry, 129, 28, hot(159, ry, 129, 28) ? key : ink, 5);
-            text(223.5f, ry + 14, L"适配视野  F", 13, muted, chinese, wi::font::WIFALIGN_CENTER);
-            left_action_bottom = ry + 28.f;
+            if (is_assembly) {
+                const bool conn_open_now = connection_ui_active();
+                panel(Overlay::conn_open, 22, ry, 266, 32,
+                      hot(22, ry, 266, 32) ? key : (invalid_conn_count > 0 ? Color(92, 34, 38) : (conn_open_now ? Color(34, 86, 82) : Color(34, 62, 82))), 5);
+                std::wstring clbl = invalid_conn_count > 0
+                    ? std::format(L"连接管理 ({}·{}失效)  J", conn_count, invalid_conn_count)
+                    : std::format(L"连接管理 ({})  J", conn_count);
+                text(155.f, ry + 16, clbl, 14, invalid_conn_count > 0 ? amber : mint, chinese, wi::font::WIFALIGN_CENTER);
+                const float ry2 = ry + 38.f;
+                panel(Overlay::new_part, 22, ry2, 129, 28, hot(22, ry2, 129, 28) ? key : ink, 5);
+                text(86.5f, ry2 + 14, L"清空重画  N", 13, muted, chinese, wi::font::WIFALIGN_CENTER);
+                panel(Overlay::fit_view, 159, ry2, 129, 28, hot(159, ry2, 129, 28) ? key : ink, 5);
+                text(223.5f, ry2 + 14, L"适配视野  F", 13, muted, chinese, wi::font::WIFALIGN_CENTER);
+                left_action_bottom = ry2 + 28.f;
+            } else {
+                panel(Overlay::new_part, 22, ry, 129, 28, hot(22, ry, 129, 28) ? key : ink, 5);
+                text(86.5f, ry + 14, L"清空重画  N", 13, muted, chinese, wi::font::WIFALIGN_CENTER);
+                panel(Overlay::fit_view, 159, ry, 129, 28, hot(159, ry, 129, 28) ? key : ink, 5);
+                text(223.5f, ry + 14, L"适配视野  F", 13, muted, chinese, wi::font::WIFALIGN_CENTER);
+                left_action_bottom = ry + 28.f;
+            }
+        }
+    }
+
+    // 6-M2.5 Right-Side Free Connections Manager & Transactional Editor Panel
+    if (connection_ui_active() && design && world::view_is_assembly(design) &&
+        !any_running && !draft && !creation && !part_edit_active() &&
+        !comparison_active() && !unsaved_prompt_active()) {
+        const auto& ui = *conn_ui;
+        const auto topo = world::view_assembly_topology(design);
+        const auto& d = world::view_input(design).at("design");
+        const float pw = 344.f;
+        const float px0 = W - pw - 22.f;
+        const float py0 = 68.f;
+        const float ph = std::min(H - 134.f, ui.editing ? 540.f : 430.f);
+        panel(Overlay::block, px0, py0, pw, ph, ink, 8);
+        text(px0 + 14.f, py0 + 18.f, L"自由连接管理（M2.5）", 15, mint);
+        panel(Overlay::conn_close, px0 + pw - 62.f, py0 + 8.f, 50.f, 22.f,
+              hot(px0 + pw - 62.f, py0 + 8.f, 50.f, 22.f) ? key : Color(31, 49, 64), 4);
+        text(px0 + pw - 37.f, py0 + 19.f, L"收起 J", 11, muted, chinese, wi::font::WIFALIGN_CENTER);
+
+        const int dof = topo.value("instantaneous_dof", 0);
+        const bool closed = topo.value("has_closed_loop", false);
+        text(px0 + 14.f, py0 + 40.f,
+             std::format(L"DOF = {}  ·  {}  ·  固定 {} / 旋转 {}",
+                         dof, closed ? L"闭环" : L"开链",
+                         topo.value("fixed_count", 0), topo.value("revolute_count", 0)),
+             12, closed ? amber : white, mono);
+
+        float cy = py0 + 58.f;
+        if (invalid_conn_count > 0) {
+            box(px0 + 12.f, cy, pw - 24.f, 26.f, Color(92, 34, 38), 4);
+            text(px0 + 20.f, cy + 13.f,
+                 std::format(L"存在 {} 条失效连接，请重选或删除后再试动", invalid_conn_count), 11, amber);
+            cy += 32.f;
+        }
+
+        if (!ui.editing) {
+            // Action bar: + 新建, 修改/重选, 删除
+            const float bw = (pw - 36.f) / 3.f;
+            panel(Overlay::conn_new, px0 + 12.f, cy, bw, 28.f,
+                  hot(px0 + 12.f, cy, bw, 28.f) ? Color(65, 195, 168) : mint, 5);
+            text(px0 + 12.f + bw * 0.5f, cy + 14.f, L"+ 新建连接", 12, ink, chinese, wi::font::WIFALIGN_CENTER);
+            const bool has_sel = !ui.selected_conn_id.empty();
+            panel(Overlay::conn_edit, px0 + 18.f + bw, cy, bw, 28.f,
+                  has_sel && hot(px0 + 18.f + bw, cy, bw, 28.f) ? key : Color(34, 62, 82), 5);
+            text(px0 + 18.f + bw * 1.5f, cy + 14.f, L"修改 / 重选", 12, has_sel ? white : dim, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::conn_delete, px0 + 24.f + bw * 2.f, cy, bw, 28.f,
+                  has_sel && hot(px0 + 24.f + bw * 2.f, cy, bw, 28.f) ? danger : Color(66, 36, 40), 5);
+            text(px0 + 24.f + bw * 2.5f, cy + 14.f, L"拆除连接", 12, has_sel ? white : dim, chinese, wi::font::WIFALIGN_CENTER);
+            cy += 36.f;
+
+            if (!d.contains("connections") || d.at("connections").empty()) {
+                text(px0 + 14.f, cy + 14.f, L"尚无连接：点击「+ 新建连接」选择两件与局部点", 12, muted);
+            } else {
+                for (const auto& c : d.at("connections")) {
+                    if (cy + 38.f > py0 + ph - 12.f) break;
+                    const std::string cid = c.at("id").get<std::string>();
+                    const std::string ctype = c.at("type").get<std::string>();
+                    const std::string pa = c.at("part_a_id").get<std::string>();
+                    const std::string pb = c.at("part_b_id").get<std::string>();
+                    const bool inv = c.value("status", "valid") != "valid";
+                    const bool sel = (ui.selected_conn_id == cid);
+                    panel(Overlay::conn_row_select, px0 + 12.f, cy, pw - 24.f, 34.f,
+                          sel ? Color(40, 74, 92) : (inv ? Color(68, 32, 36) : Color(25, 38, 50)), 4, cid);
+                    text(px0 + 20.f, cy + 11.f,
+                         wide(cid) + (ctype == "fixed" ? L"  [固定]" : L"  [旋转]") + (inv ? L"  已失效!" : L""),
+                         12, inv ? danger : (sel ? amber : white));
+                    text(px0 + 20.f, cy + 25.f, wide(pa + " <-> " + pb), 11, muted, mono);
+                    cy += 38.f;
+                }
+            }
+        } else {
+            // Transactional connection create / edit / reselect wizard
+            text(px0 + 14.f, cy + 8.f, ui.is_new ? L"新建连接（草稿 · Esc 取消）" : (L"修改/重选 " + wide(ui.editing_conn_id)),
+                 13, amber);
+            cy += 24.f;
+            // Type buttons
+            const float halfw = (pw - 30.f) * 0.5f;
+            panel(Overlay::conn_type_revolute, px0 + 12.f, cy, halfw, 26.f,
+                  ui.type == "revolute" ? mint : Color(31, 49, 64), 4);
+            text(px0 + 12.f + halfw * 0.5f, cy + 13.f, L"旋转副 (R)", 12,
+                 ui.type == "revolute" ? ink : white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::conn_type_fixed, px0 + 18.f + halfw, cy, halfw, 26.f,
+                  ui.type == "fixed" ? blue : Color(31, 49, 64), 4);
+            text(px0 + 18.f + halfw * 1.5f, cy + 13.f, L"固定连接 (X)", 12,
+                 ui.type == "fixed" ? ink : white, chinese, wi::font::WIFALIGN_CENTER);
+            cy += 34.f;
+
+            // Part A + Anchor A
+            panel(Overlay::conn_cycle_part_a, px0 + 12.f, cy, pw - 24.f, 26.f, Color(31, 49, 64), 4);
+            text(px0 + 20.f, cy + 13.f, L"零件 A：" + wide(ui.part_a_id) + L"（点击切换）", 12, mint);
+            cy += 30.f;
+            text(px0 + 14.f, cy + 10.f,
+                 std::format(L"A 局部点：({:.2f}, {:.2f}) mm", ui.local_anchor_a_mm[0], ui.local_anchor_a_mm[1]),
+                 12, white, mono);
+            cy += 22.f;
+            panel(Overlay::conn_pick_anchor_a, px0 + 12.f, cy, halfw, 24.f,
+                  ui.pick_target == 1 ? mint : Color(31, 49, 64), 4);
+            text(px0 + 12.f + halfw * 0.5f, cy + 12.f, ui.pick_target == 1 ? L"正在点选 A..." : L"画面点选 A",
+                 11, ui.pick_target == 1 ? ink : white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::conn_edit_anchor_a, px0 + 18.f + halfw, cy, halfw, 24.f, Color(31, 49, 64), 4);
+            text(px0 + 18.f + halfw * 1.5f, cy + 12.f, L"输入 A 坐标", 11, white, chinese, wi::font::WIFALIGN_CENTER);
+            cy += 32.f;
+
+            // Part B + Anchor B
+            panel(Overlay::conn_cycle_part_b, px0 + 12.f, cy, pw - 24.f, 26.f, Color(31, 49, 64), 4);
+            text(px0 + 20.f, cy + 13.f, L"零件 B：" + wide(ui.part_b_id) + L"（点击切换）", 12, amber);
+            cy += 30.f;
+            text(px0 + 14.f, cy + 10.f,
+                 std::format(L"B 局部点：({:.2f}, {:.2f}) mm", ui.local_anchor_b_mm[0], ui.local_anchor_b_mm[1]),
+                 12, white, mono);
+            cy += 22.f;
+            panel(Overlay::conn_pick_anchor_b, px0 + 12.f, cy, halfw, 24.f,
+                  ui.pick_target == 2 ? amber : Color(31, 49, 64), 4);
+            text(px0 + 12.f + halfw * 0.5f, cy + 12.f, ui.pick_target == 2 ? L"正在点选 B..." : L"画面点选 B",
+                 11, ui.pick_target == 2 ? ink : white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::conn_edit_anchor_b, px0 + 18.f + halfw, cy, halfw, 24.f, Color(31, 49, 64), 4);
+            text(px0 + 18.f + halfw * 1.5f, cy + 12.f, L"输入 B 坐标", 11, white, chinese, wi::font::WIFALIGN_CENTER);
+            cy += 32.f;
+
+            // Live world coincidence gap readout + explicit Align B toggle
+            const bool have_ab = world::view_has_part_id(design, ui.part_a_id) &&
+                                 world::view_has_part_id(design, ui.part_b_id);
+            const auto wa = have_ab ? world::local_to_world_mm(world::view_part_pose(design, ui.part_a_id), ui.local_anchor_a_mm) : XYZ{0, 0, 0};
+            const auto wb = have_ab ? world::local_to_world_mm(world::view_part_pose(design, ui.part_b_id), ui.local_anchor_b_mm) : XYZ{0, 0, 0};
+            const double gap = have_ab ? std::hypot(wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]) : 0.0;
+            text(px0 + 14.f, cy + 8.f,
+                 std::format(L"世界重合偏差：{:.4f} mm ({})", gap, gap <= 1e-3 ? L"已重合" : L"未重合"),
+                 12, gap <= 1e-3 ? mint : amber, mono);
+            cy += 22.f;
+            panel(Overlay::conn_toggle_align_b, px0 + 12.f, cy, pw - 24.f, 26.f,
+                  ui.align_part_b ? Color(42, 82, 74) : Color(31, 49, 64), 4);
+            text(px0 + 20.f, cy + 13.f,
+                 ui.align_part_b ? L"[✓] 确认时平移件 B 对齐连接点 (L)" : L"[ ] 确认时平移件 B 对齐连接点 (L)",
+                 11, ui.align_part_b ? mint : muted);
+            cy += 34.f;
+
+            if (!ui.error.empty()) {
+                box(px0 + 12.f, cy, pw - 24.f, 44.f, Color(92, 34, 38), 4);
+                text(px0 + 18.f, cy + 14.f, wide(ui.error).substr(0, 34), 11, amber);
+                if (wide(ui.error).size() > 34)
+                    text(px0 + 18.f, cy + 31.f, wide(ui.error).substr(34, 36), 11, amber);
+                cy += 50.f;
+            }
+
+            // Confirm / Cancel buttons
+            panel(Overlay::conn_cancel, px0 + 12.f, cy, halfw, 30.f, Color(52, 46, 52), 5);
+            text(px0 + 12.f + halfw * 0.5f, cy + 15.f, L"取消  Esc", 13, white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::conn_confirm, px0 + 18.f + halfw, cy, halfw, 30.f, mint, 5);
+            text(px0 + 18.f + halfw * 1.5f, cy + 15.f, L"确认  Enter", 13, ink, chinese, wi::font::WIFALIGN_CENTER);
+
+            // Numeric local (lx, ly) modal popup
+            if (ui.numeric_target != 0) {
+                const float nx = px0 - 252.f, ny = py0 + 80.f, nw = 240.f, nh = 166.f;
+                panel(Overlay::block, nx, ny, nw, nh, ink, 8);
+                text(nx + 14.f, ny + 18.f, ui.numeric_target == 1 ? L"输入零件 A 局部坐标 (mm)" : L"输入零件 B 局部坐标 (mm)",
+                     13, mint);
+                for (int i = 0; i < 2; ++i) {
+                    const bool focus = (ui.numeric_field == i);
+                    const float fv = ny + 38.f + 40.f * i;
+                    text(nx + 14.f, fv + 15.f, i ? L"Y" : L"X", 15, focus ? mint : muted, mono);
+                    panel(i ? Overlay::conn_num_field_1 : Overlay::conn_num_field_0,
+                          nx + 36.f, fv, nw - 50.f, 30.f,
+                          focus && ui.replace ? Color(40, 87, 93) : Color(32, 53, 69), 4);
+                    if (focus) box(nx + 38.f, fv + 28.f, nw - 54.f, 2.f, ui.error.empty() ? mint : danger);
+                    text(nx + nw - 20.f, fv + 15.f, wide(ui.buffer[i]), 14, white, mono, wi::font::WIFALIGN_RIGHT);
+                }
+                panel(Overlay::conn_num_cancel, nx + 14.f, ny + 124.f, 98.f, 28.f, key, 4);
+                text(nx + 63.f, ny + 138.f, L"取消 Esc", 12, white, chinese, wi::font::WIFALIGN_CENTER);
+                panel(Overlay::conn_num_apply, nx + 122.f, ny + 124.f, 104.f, 28.f, mint, 4);
+                text(nx + 174.f, ny + 138.f, L"确定 Enter", 12, ink, chinese, wi::font::WIFALIGN_CENTER);
+            }
         }
     }
 
     // 6-M2.4 Right-Side Assembly & Same-Version BOM Panel (shared deterministic layout solver)
     bom_layout = {};
     bool bom_panel_drawn = false;
-    if (has_part && !active && !draft && !creation && !part_edit_active() &&
+    if (has_part && !any_running && !draft && !creation && !part_edit_active() && !connection_ui_active() &&
         !comparison_active() && !unsaved_prompt_active() && (is_assembly || (!sample_mode && bom_panel_open) || (sample_mode && bom_panel_open && W >= 1120.f))) {
         const float py0 = 68.f;
         if (!bom_panel_open) {
@@ -1513,7 +1814,10 @@ void Client::Compose(wi::graphics::CommandList cmd) {
 
     // 8. Bottom Bar (fixed[1])
     fixed_panel(1, Overlay::block, ink, 0);
-    if (active) box(0, H - 52, W * float(frame.time_ns * 1e-9 / end_s), 2, mint);
+    if (any_running) {
+        const int64_t bar_ns = active_assembly ? assembly_frame.time_ns : frame.time_ns;
+        box(0, H - 52, W * float(bar_ns * 1e-9 / end_s), 2, mint);
+    }
     if (part_edit_active()) {
         text(24, H - 25, part_edit_numeric_active() ? L"零件参数精确输入" : L"编辑零件（实时预览）", 18, mint);
         text(220, H - 25, part_edit_numeric_active()
@@ -1521,6 +1825,13 @@ void Client::Compose(wi::graphics::CommandList cmd) {
              : L"拖顶点改形   拖内部平移   E 坐标   W 尺寸   D 调厚   R 旋转   H 扶住点   Enter 确认   Esc 取消",
              14, muted);
         text(W - 22, H - 25, L"确认后一次提交历史", 15, white, chinese, wi::font::WIFALIGN_RIGHT);
+    } else if (connection_editing_active()) {
+        text(24, H - 25, connection_numeric_active() ? L"输入局部连接点坐标" : L"自由连接编辑（草稿）", 18, mint);
+        text(220, H - 25, connection_numeric_active()
+             ? L"Tab 切换 X/Y     Enter 确认坐标     Esc 返回"
+             : L"点击零件选局部点     R 旋转副     X 固定连接     L 对齐件B     Enter 确认     Esc 取消",
+             14, muted);
+        text(W - 22, H - 25, L"原子提交 · 失败不破坏原作品", 15, amber, chinese, wi::font::WIFALIGN_RIGHT);
     } else if (comparison_active()) {
         text(24, H - 25, comparison->numeric ? L"输入候选坐标" : L"支点比较（隔离只读）", 18, mint);
         text(220, H - 25, comparison->numeric
@@ -1554,15 +1865,18 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         text(W - 22, H - 25, std::format(L"世界 XY 平面   /   Z = {:.6g} mm", pivot[2]),
              17, white, chinese, wi::font::WIFALIGN_RIGHT);
     } else {
-        box(22, H - 38, 70, 26, active ? mint : (has_hinge ? key : Color(30, 44, 56)), 4);
-        text(57, H - 25, L"SPACE", 17, active ? ink : (has_hinge ? white : dim), mono, wi::font::WIFALIGN_CENTER);
-        text(103, H - 25, active ? L"松开复位" : (is_assembly ? L"多件待M2.5" : (has_hinge ? L"按住试摆" : L"先放试摆轴")),
-             17, has_hinge ? white : muted);
+        const bool can_space = has_hinge || asm_runnable;
+        box(22, H - 38, 70, 26, any_running ? mint : (can_space ? key : Color(30, 44, 56)), 4);
+        text(57, H - 25, L"SPACE", 17, any_running ? ink : (can_space ? white : dim), mono, wi::font::WIFALIGN_CENTER);
+        text(103, H - 25, any_running ? L"松开复位" :
+             (is_assembly ? (invalid_conn_count > 0 ? L"连接已失效" : conn_count > 0 ? L"按住试动" : L"请先建连接")
+                          : (has_hinge ? L"按住试摆" : L"先放试摆轴")),
+             17, can_space ? white : (invalid_conn_count > 0 ? danger : muted));
         text(208, H - 25, L"右键旋转    滚轮缩放    1 正视    Home 复原视角", 15, muted);
         std::wstring hint;
-        if (active) hint = L"试摆时支点锁定";
+        if (any_running) hint = is_assembly ? L"Chrono 多体动力学试动中（松开 Space 复位）" : L"试摆时支点锁定";
         else if (is_empty) hint = L"左键在 XY 创作面点下第一点   /   E 精确输入   /   Ctrl+O 打开";
-        else if (is_assembly) hint = L"A 添加零件  K 复制  G 编辑  M 机架  Del 删除  Tab 切件  B BOM  Ctrl+S 保存";
+        else if (is_assembly) hint = L"J 连接  A 添加  K 复制  G 编辑  M 机架  Del 删除  Tab 切件  B BOM  Ctrl+S 保存";
         else if (has_part && !has_hinge) hint = L"G 编辑  A 添加  K 复制  M 机架  P 放试摆轴  Ctrl+S 保存";
         else if (selected) hint = std::format(L"X {:.7g}    Y {:.7g} mm     /     E 编辑轴     G 编辑零件", pivot[0], pivot[1]);
         else if (hover) hint = wide(viewport.hinge_id) + L"   /   拖动转轴    E 输入坐标";

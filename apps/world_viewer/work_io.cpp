@@ -105,8 +105,9 @@ bool Client::save_work_to_path(const fs::path& path) {
         }
         return false;
     }
-    if (active || draft || creation || part_edit || active_build || comparison_active()) {
-        show_notice("请先确认或取消当前编辑/试摆后再保存");
+    if (any_trial_active() || draft || creation || part_edit || active_build ||
+        connection_editing_active() || comparison_active()) {
+        show_notice("请先确认或取消当前编辑/试动后再保存");
         return false;
     }
     const auto& vdata = world::view_data(design);
@@ -191,8 +192,9 @@ bool Client::save_work(HWND h, bool save_as) {
         }
         return false;
     }
-    if (active || draft || creation || part_edit || active_build || comparison_active()) {
-        show_notice("请先确认或取消当前编辑/试摆后再保存");
+    if (any_trial_active() || draft || creation || part_edit || active_build ||
+        connection_editing_active() || comparison_active()) {
+        show_notice("请先确认或取消当前编辑/试动后再保存");
         return false;
     }
     if (!save_as && !current_work_path.empty()) {
@@ -330,6 +332,16 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
         pivot = {};
         hinge_outside_part = false;
         state = "assembly";
+        assembly_initial = {};
+        assembly_initial.time_ns = 0;
+        for (const auto& pg : data.at("parts_geometry")) {
+            assembly_initial.bodies.push_back({
+                pg.at("part_id").get<std::string>(),
+                pg.at("com_m").get<XYZ>(),
+                {1.0, 0.0, 0.0, 0.0}
+            });
+        }
+        assembly_frame = assembly_initial;
         initial = {0, data.at("parts_geometry").at(0).at("com_m").get<XYZ>(), {1, 0, 0, 0}};
     } else if (dstate == world::DesignState::hinged) {
         pivot = data.at("design").at("hinge").at("pivot_mm").get<XYZ>();
@@ -348,6 +360,7 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
     end_s = step_us * 1e-6 * data.at("simulation").at("steps").get<int>();
 
     // Strict P5 reset: old trials, evaluations, trajectories, and authorizations NEVER revive!
+    conn_ui.reset();
     last_alpha.reset();
     evaluation.clear();
     trajectory.clear();
@@ -395,8 +408,9 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
 }
 
 bool Client::open_work_dialog(HWND h) {
-    if (active || draft || creation || part_edit || active_build || comparison_active()) {
-        show_notice("请先确认或取消当前编辑/试摆后再打开作品");
+    if (any_trial_active() || draft || creation || part_edit || active_build ||
+        connection_editing_active() || comparison_active()) {
+        show_notice("请先确认或取消当前编辑/试动后再打开作品");
         return false;
     }
     const fs::path default_dir = exe_dir / "works";
@@ -422,9 +436,10 @@ bool Client::open_work_dialog(HWND h) {
 void Client::request_guarded_action(HWND h, GuardAction action, const char* trigger) {
     if (closing_state) return;
     if (action != GuardAction::close_window && !unsaved_guard.active() && !unsaved_guard.saving) {
-        if (active || draft || creation || part_edit || active_build || comparison_active()) {
+        if (any_trial_active() || draft || creation || part_edit || active_build ||
+            connection_editing_active() || comparison_active()) {
             if (action == GuardAction::open_work)
-                show_notice("请先确认或取消当前编辑/试摆后再打开作品");
+                show_notice("请先确认或取消当前编辑/试动后再打开作品");
             return;
         }
     }
@@ -569,8 +584,8 @@ void Client::duplicate_selected_part() {
         show_notice("当前无可复制的自创零件");
         return;
     }
-    if (active || draft || creation || part_edit || active_build || orbiting ||
-        comparison_active() || unsaved_prompt_active()) return;
+    if (any_trial_active() || draft || creation || part_edit || active_build || orbiting ||
+        connection_editing_active() || comparison_active() || unsaved_prompt_active()) return;
     const std::string src_id = resolved_active_part_id();
     if (src_id.empty()) return;
 
@@ -631,12 +646,13 @@ void Client::delete_selected_part() {
         show_notice("当前无可删除的自创零件");
         return;
     }
-    if (active || draft || creation || part_edit || active_build || orbiting ||
-        comparison_active() || unsaved_prompt_active()) return;
+    if (any_trial_active() || draft || creation || part_edit || active_build || orbiting ||
+        connection_editing_active() || comparison_active() || unsaved_prompt_active()) return;
     const std::string target_id = resolved_active_part_id();
     if (target_id.empty()) return;
 
     const bool was_frame = (target_id == world::view_frame_part_id(design));
+    const auto incident_conns = world::view_connections_for_part(design, target_id);
     world::PreparedPartCommit prepared;
     try {
         prepared = history.prepare_delete_part(design, target_id);
@@ -652,13 +668,20 @@ void Client::delete_selected_part() {
     record("part_deleted", {
         {"deleted_part_id", target_id},
         {"was_frame", was_frame},
+        {"removed_connection_ids", incident_conns},
         {"remaining_part_count", ids.size()},
         {"frame_part_id", world::view_frame_part_id(design)},
         {"revision", world::view_data(design).at("revision")}
     });
-    show_notice(was_frame
-        ? ("已删除机架零件 " + target_id + "（机架引用已清除，按 Z 可撤销）")
-        : ("已删除零件 " + target_id + "（按 Z 可撤销）"), 3000);
+    std::string note = was_frame
+        ? ("已删除机架零件 " + target_id + "（机架引用已清除")
+        : ("已删除零件 " + target_id + "（");
+    if (!incident_conns.empty()) {
+        if (was_frame) note += "，";
+        note += "同步拆除 " + std::to_string(incident_conns.size()) + " 条关联连接，";
+    }
+    note += "按 Z 可撤销）";
+    show_notice(note, 3400);
 }
 
 void Client::toggle_selected_frame() {
@@ -666,8 +689,8 @@ void Client::toggle_selected_frame() {
         show_notice("当前无可指定机架的自创零件");
         return;
     }
-    if (active || draft || creation || part_edit || active_build || orbiting ||
-        comparison_active() || unsaved_prompt_active()) return;
+    if (any_trial_active() || draft || creation || part_edit || active_build || orbiting ||
+        connection_editing_active() || comparison_active() || unsaved_prompt_active()) return;
     const std::string target_id = resolved_active_part_id();
     if (target_id.empty()) return;
 

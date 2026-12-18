@@ -31,7 +31,13 @@ enum class Overlay {
     // M2.4 multi-part world controls & assembly/BOM panel
     add_part, duplicate_part, delete_part, toggle_frame, toggle_bom_panel,
     part_row_select, bom_scroll_up, bom_scroll_down,
-    edit_cat_machined, edit_cat_standard, edit_cat_purchased, edit_cat_internal, edit_cat_pending
+    edit_cat_machined, edit_cat_standard, edit_cat_purchased, edit_cat_internal, edit_cat_pending,
+    // M2.5 free connections panel & interactive connection editor
+    conn_open, conn_close, conn_new, conn_edit, conn_delete, conn_row_select,
+    conn_type_revolute, conn_type_fixed, conn_cycle_part_a, conn_cycle_part_b,
+    conn_pick_anchor_a, conn_pick_anchor_b, conn_edit_anchor_a, conn_edit_anchor_b,
+    conn_toggle_align_b, conn_confirm, conn_cancel,
+    conn_num_field_0, conn_num_field_1, conn_num_apply, conn_num_cancel
 };
 
 struct FaceHit {
@@ -186,6 +192,8 @@ public:
     void orbit(float dx, float dy);
     void dolly(float delta);
     void pose(const world::Frame& frame);
+    void pose_assembly(const world::AssemblyFrame& frame);
+    void reset_assembly_poses();
     std::string pick(float x, float y, float scale) const;
     void highlight();
     void projections(json& event) const;

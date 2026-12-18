@@ -6,6 +6,7 @@
 #include "creation.hpp"
 #include "comparison.hpp"
 #include "part_edit.hpp"
+#include "connection_edit.hpp"
 #include "event_journal.hpp"
 #include <map>
 #include <unordered_map>
@@ -48,6 +49,7 @@ class Client final : public wi::Application {
     std::optional<Edit> draft;
     std::optional<CreationDraft> creation;
     std::optional<PartEditDraft> part_edit;
+    std::optional<ConnectionUi> conn_ui;
     UnsavedGuard unsaved_guard;
     std::unique_ptr<ComparisonUi> comparison;
     std::unique_ptr<BuildJob> active_build;
@@ -109,6 +111,10 @@ class Client final : public wi::Application {
     world::Frame initial{}, frame{};
     std::unique_ptr<Trial> active;
     std::vector<std::unique_ptr<Trial>> retired;
+    world::AssemblyFrame assembly_initial{}, assembly_frame{};
+    std::unique_ptr<AssemblyTrial> active_assembly;
+    std::vector<std::unique_ptr<AssemblyTrial>> retired_assembly;
+    bool any_trial_active() const { return static_cast<bool>(active) || static_cast<bool>(active_assembly); }
     fs::path out, verify;
     Clock::time_point epoch;
     EventJournal log;
@@ -132,6 +138,7 @@ class Client final : public wi::Application {
     void load_empty();
     void save_design_artifact(size_t revision, const world::View& view, const json* raw_override = nullptr);
     void start();
+    void start_assembly_trial();
     void begin_close(const char* reason);
     void release(const char* reason);
     void harvest(bool closing);
@@ -229,6 +236,24 @@ class Client final : public wi::Application {
     void delete_selected_part();
     void toggle_selected_frame();
     void cycle_selected_part();
+    // M2.5 free connections UI & editing (apps/world_viewer/connection_edit.cpp)
+    bool connection_ui_active() const;
+    bool connection_editing_active() const;
+    bool connection_numeric_active() const;
+    void toggle_connection_panel();
+    void close_connection_panel(const char* reason);
+    void begin_new_connection();
+    void begin_edit_connection(const std::string& conn_id);
+    void cancel_connection_edit(const char* reason);
+    void confirm_connection_edit();
+    void delete_selected_connection();
+    void connection_open_numeric(int target, int field = 0);
+    bool connection_parse_entry(bool confirming = false);
+    void connection_edit_char(wchar_t c, unsigned count = 1);
+    void connection_composition(bool start);
+    void connection_confirm_numeric();
+    bool connection_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_point input);
+    bool connection_key_down(HWND h, WPARAM key, bool repeat);
     void part_edit_open_numeric(PartEditNumeric kind, int field = 0);
     bool part_edit_parse_entry(bool confirming = false);
     void part_edit_edit_char(wchar_t c, unsigned count = 1);

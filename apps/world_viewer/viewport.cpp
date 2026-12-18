@@ -1049,6 +1049,36 @@ void Viewport::pose(const world::Frame& frame) {
     t.UpdateTransform();
 }
 
+void Viewport::pose_assembly(const world::AssemblyFrame& frame) {
+    if (!has_part_entity || parts.empty()) return;
+    auto& scene = GetScene();
+    for (const auto& bf : frame.bodies) {
+        const PartVisual* pv = find_visual(bf.part_id);
+        if (!pv || pv->entity == wi::ecs::INVALID_ENTITY) continue;
+        auto* t = scene.transforms.GetComponent(pv->entity);
+        if (!t) continue;
+        t->translation_local = render(bf.com_m, 1.0, scene_origin);
+        const auto& q = bf.rotation_wxyz;
+        t->rotation_local = {-float(q[1]), -float(q[2]), float(q[3]), float(q[0])};
+        t->SetDirty();
+        t->UpdateTransform();
+    }
+}
+
+void Viewport::reset_assembly_poses() {
+    if (!has_part_entity || parts.empty()) return;
+    auto& scene = GetScene();
+    for (const auto& pv : parts) {
+        if (pv.entity == wi::ecs::INVALID_ENTITY) continue;
+        auto* t = scene.transforms.GetComponent(pv.entity);
+        if (!t) continue;
+        t->translation_local = pv.rest_com;
+        t->rotation_local = {0.f, 0.f, 0.f, 1.f};
+        t->SetDirty();
+        t->UpdateTransform();
+    }
+}
+
 XMFLOAT2 Viewport::screen(Point p) const {
     const auto& c = GetCamera();
     XMFLOAT2 pixel;
@@ -1260,15 +1290,22 @@ void Viewport::camera_info(json& event) const {
         "guard_save_proceed", "guard_discard_proceed", "guard_cancel",
         "add_part", "duplicate_part", "delete_part", "toggle_frame", "toggle_bom_panel",
         "part_row_select", "bom_scroll_up", "bom_scroll_down",
-        "edit_cat_machined", "edit_cat_standard", "edit_cat_purchased", "edit_cat_internal", "edit_cat_pending"
+        "edit_cat_machined", "edit_cat_standard", "edit_cat_purchased", "edit_cat_internal", "edit_cat_pending",
+        "conn_open", "conn_close", "conn_new", "conn_edit", "conn_delete", "conn_row_select",
+        "conn_type_revolute", "conn_type_fixed", "conn_cycle_part_a", "conn_cycle_part_b",
+        "conn_pick_anchor_a", "conn_pick_anchor_b", "conn_edit_anchor_a", "conn_edit_anchor_b",
+        "conn_toggle_align_b", "conn_confirm", "conn_cancel",
+        "conn_num_field_0", "conn_num_field_1", "conn_num_apply", "conn_num_cancel"
     };
-    static_assert(std::size(names) == static_cast<size_t>(Overlay::edit_cat_pending) + 1,
+    static_assert(std::size(names) == static_cast<size_t>(Overlay::conn_num_cancel) + 1,
                   "Overlay enum and camera_info names[] must stay in sync");
     auto& layout = event["overlays"] = json::object();
     for (const auto& rect : overlays) {
         const auto idx = static_cast<size_t>(rect.area);
         if (rect.area == Overlay::part_row_select && !rect.tag.empty()) {
             layout["part_row:" + rect.tag] = {rect.x, rect.y, rect.w, rect.h};
+        } else if (rect.area == Overlay::conn_row_select && !rect.tag.empty()) {
+            layout["conn_row:" + rect.tag] = {rect.x, rect.y, rect.w, rect.h};
         } else if (idx < std::size(names) && *names[idx]) {
             layout[names[idx]] = {rect.x, rect.y, rect.w, rect.h};
         }

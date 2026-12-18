@@ -262,8 +262,9 @@ void Client::revoke_active_build(const char* reason, bool return_to_extrude) {
 }
 
 void Client::begin_sketch(bool open_numeric, bool add_to_world) {
-    if (!design || active || draft || orbiting) return;
+    if (!design || any_trial_active() || draft || orbiting || connection_editing_active()) return;
     if (creation && creation->stage == CreationStage::building) return;
+    if (connection_ui_active()) close_connection_panel("begin_sketch");
     clear_notice();
     invalidate("sketch");
     viewport.clear_preview(graphicsDevice.get());
@@ -282,7 +283,8 @@ void Client::begin_sketch(bool open_numeric, bool add_to_world) {
 }
 
 void Client::begin_add_part(bool open_numeric) {
-    if (!design || active || draft || orbiting || part_edit || comparison_active() || unsaved_prompt_active())
+    if (!design || any_trial_active() || draft || orbiting || part_edit ||
+        connection_editing_active() || comparison_active() || unsaved_prompt_active())
         return;
     if (sample_mode) {
         show_notice("示例模式不支持添加项目零件，请先从空白试验台创作或打开作品");
@@ -293,7 +295,7 @@ void Client::begin_add_part(bool open_numeric) {
 }
 
 void Client::begin_place_hinge(bool open_numeric) {
-    if (!design || active || draft || orbiting) return;
+    if (!design || any_trial_active() || draft || orbiting || connection_editing_active()) return;
     if (world::view_state(design) != world::DesignState::part_only) return;
     if (creation && creation->stage == CreationStage::building) return;
     clear_notice();
@@ -1033,6 +1035,9 @@ void Client::harvest_builds(bool closing) {
         bool hinge_preserved = false;
         bool hinge_invalidated = false;
         std::string hinge_diag;
+        std::vector<std::string> preserved_conns;
+        std::vector<std::string> invalidated_conns;
+        std::string conn_diag;
         try {
             if (job.is_edit) {
                 auto er = history.prepare_part_edit(
@@ -1041,6 +1046,9 @@ void Client::harvest_builds(bool closing) {
                 hinge_preserved = er.hinge_preserved;
                 hinge_invalidated = er.hinge_invalidated;
                 hinge_diag = std::move(er.hinge_diagnostic);
+                preserved_conns = std::move(er.preserved_connection_ids);
+                invalidated_conns = std::move(er.invalidated_connection_ids);
+                conn_diag = std::move(er.connection_diagnostic);
             } else if (job.is_add) {
                 prepared_commit = history.prepare_add_part(job.base, job.candidate);
             } else {
@@ -1094,8 +1102,19 @@ void Client::harvest_builds(bool closing) {
             res_ev["hinge_preserved"] = hinge_preserved;
             res_ev["hinge_invalidated"] = hinge_invalidated;
             if (!hinge_diag.empty()) res_ev["hinge_diagnostic"] = hinge_diag;
+            if (!preserved_conns.empty()) res_ev["preserved_connection_ids"] = preserved_conns;
+            if (!invalidated_conns.empty()) res_ev["invalidated_connection_ids"] = invalidated_conns;
+            if (!conn_diag.empty()) res_ev["connection_diagnostic"] = conn_diag;
         }
         record("build_result", std::move(res_ev));
+        if (job.is_edit && !invalidated_conns.empty()) {
+            record("connections_invalidated", {
+                {"part_id", committed_part_id},
+                {"invalidated_connection_ids", invalidated_conns},
+                {"diagnostic", conn_diag},
+                {"revision", rev}
+            });
+        }
         pending_pickable = PendingPickableTiming{
             job.id, rev, cold, job.submitted_at,
             job.timings.occt_build_ms, job.timings.occt_mesh_ms, gpu_upload_ms, commit_ms
@@ -1104,6 +1123,8 @@ void Client::harvest_builds(bool closing) {
             part_edit.reset();
             if (hinge_invalidated) {
                 show_notice("改形后原试摆轴已落出轮廓并失效，请按 P 重新放置试摆轴", 5000);
+            } else if (!invalidated_conns.empty()) {
+                show_notice("零件改形/移位导致连接失效，请按 J 重选连接点或按 Z 撤销：" + conn_diag, 5500);
             } else {
                 show_notice("已重建实体并提交至历史", 2400);
             }

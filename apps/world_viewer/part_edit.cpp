@@ -113,8 +113,10 @@ void Client::begin_part_edit() {
         show_notice("当前无可编辑的自创零件");
         return;
     }
-    if (active || draft || creation || orbiting || comparison_active() || unsaved_prompt_active()) return;
+    if (any_trial_active() || draft || creation || orbiting || connection_editing_active() ||
+        comparison_active() || unsaved_prompt_active()) return;
     if (part_edit) return;
+    if (connection_ui_active()) close_connection_panel("begin_part_edit");
 
     const std::string target_id = resolved_active_part_id();
     if (target_id.empty()) {

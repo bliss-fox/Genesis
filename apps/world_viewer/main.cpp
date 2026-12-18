@@ -39,7 +39,7 @@ double Client::elapsed_ms(Clock::time_point time) const {
 void Client::record(const char* kind, json data, Clock::time_point time) {
     data["event_number"] = ++event_number;
     data["event"] = kind;
-    data["run"] = active ? active->id : 0;
+    data["run"] = active ? active->id : (active_assembly ? active_assembly->id : 0);
     data["generation"] = generation;
     data["wall_ms"] = elapsed_ms(time);
     data["revision"] = design ? world::view_data(design).at("revision").get<size_t>() : 0;
@@ -171,8 +171,8 @@ void Client::load(fs::path file) {
 }
 
 void Client::start() {
-    if (active || !design || !world::view_has_hinge(design) || draft || creation || part_edit ||
-        unsaved_prompt_active() || orbiting || comparison_active()) return;
+    if (any_trial_active() || !design || !world::view_has_hinge(design) || draft || creation || part_edit ||
+        connection_editing_active() || unsaved_prompt_active() || orbiting || comparison_active()) return;
     clear_notice();
     invalidate("start");
     ++generation;
@@ -185,6 +185,62 @@ void Client::start() {
     state = "running";
     active = std::make_unique<Trial>(serial, generation, design, out / std::format("run-{}.json", serial));
     record("start", {{"source", "Chrono"}, {"run_id", session + "-" + std::to_string(serial)}});
+}
+
+void Client::start_assembly_trial() {
+    if (any_trial_active() || !design || !world::view_is_assembly(design) || draft || creation || part_edit ||
+        connection_editing_active() || unsaved_prompt_active() || orbiting || comparison_active()) return;
+    if (world::view_connection_count(design) == 0) {
+        const std::string msg = "多零件装配尚未建立连接（请按 J 建立固定连接或旋转副后再重力试动；严禁静默只算第一件）";
+        show_notice(msg, 3600);
+        record("trial_rejected", {{"reason", "multi_part_unsupported"},
+                                  {"part_count", world::view_part_count(design)},
+                                  {"message", msg}});
+        return;
+    }
+    const auto inv_ids = world::view_invalid_connection_ids(design);
+    if (!inv_ids.empty()) {
+        std::string list;
+        for (size_t i = 0; i < inv_ids.size(); ++i) { if (i) list += ", "; list += inv_ids[i]; }
+        const std::string msg = "存在失效连接（" + list + "），请按 J 重选连接点或删除后再试动";
+        show_notice(msg, 4200);
+        record("trial_rejected", {{"reason", "invalid_connections"},
+                                  {"invalid_connection_ids", inv_ids},
+                                  {"message", msg}});
+        return;
+    }
+    clear_notice();
+    invalidate("start");
+    ++generation;
+    ++serial;
+    assembly_initial = {};
+    assembly_initial.time_ns = 0;
+    const auto& vdata = world::view_data(design);
+    for (const auto& pg : vdata.at("parts_geometry")) {
+        assembly_initial.bodies.push_back({
+            pg.at("part_id").get<std::string>(),
+            pg.at("com_m").get<XYZ>(),
+            {1.0, 0.0, 0.0, 0.0}
+        });
+    }
+    assembly_frame = assembly_initial;
+    frame = initial;
+    diagnostic.clear();
+    edit_error.clear();
+    last_alpha.reset();
+    evaluation = trajectory = "incomplete";
+    state = "running";
+    active_assembly = std::make_unique<AssemblyTrial>(
+        serial, generation, design, out / std::format("run-{}.json", serial));
+    const auto topo = world::view_assembly_topology(design);
+    record("start", {
+        {"mode", "assembly"},
+        {"source", "Chrono"},
+        {"run_id", session + "-" + std::to_string(serial)},
+        {"dof", topo.at("instantaneous_dof")},
+        {"connection_count", world::view_connection_count(design)},
+        {"has_closed_loop", topo.at("has_closed_loop")}
+    });
 }
 
 void Client::begin_close(const char* reason) {
@@ -202,21 +258,45 @@ void Client::release(const char* reason) {
         record("result_revoke", {{"result_run", run.id}, {"result_generation", run.generation}, {"reason", reason}});
         state = "design";
     };
+    auto revoke_asm = [&](AssemblyTrial& run) {
+        if (run.reported || !run.revoked.empty() || run.id != serial || run.source != design) return;
+        run.revoked = reason;
+        record("result_revoke", {{"mode", "assembly"}, {"result_run", run.id},
+                                 {"result_generation", run.generation}, {"reason", reason}});
+        state = "assembly";
+    };
     if (abnormal) {
         for (auto& run : retired) revoke(*run);
         if (active) revoke(*active);
+        for (auto& run : retired_assembly) revoke_asm(*run);
+        if (active_assembly) revoke_asm(*active_assembly);
     }
-    if (!active) return;
-    record("release", {{"reason", reason}, {"done", active->done.load()},
-                       {"time_us", frame.time_ns / 1000}, {"skipped", active->skipped}});
-    ++generation;
-    active->deliver_after = Clock::now() + std::chrono::milliseconds(delay_result_ms);
-    if (!active->done) {
-        active->worker.request_stop();
-        if (!abnormal) state = "stopping";
+    if (active) {
+        record("release", {{"reason", reason}, {"done", active->done.load()},
+                           {"time_us", frame.time_ns / 1000}, {"skipped", active->skipped}});
+        ++generation;
+        active->deliver_after = Clock::now() + std::chrono::milliseconds(delay_result_ms);
+        if (!active->done) {
+            active->worker.request_stop();
+            if (!abnormal) state = "stopping";
+        }
+        retired.push_back(std::move(active));
+        frame = initial;
     }
-    retired.push_back(std::move(active));
-    frame = initial;
+    if (active_assembly) {
+        record("release", {{"mode", "assembly"}, {"reason", reason}, {"done", active_assembly->done.load()},
+                           {"time_us", assembly_frame.time_ns / 1000}, {"skipped", active_assembly->skipped}});
+        ++generation;
+        active_assembly->deliver_after = Clock::now() + std::chrono::milliseconds(delay_result_ms);
+        if (!active_assembly->done) {
+            active_assembly->worker.request_stop();
+            if (!abnormal) state = "stopping";
+        }
+        retired_assembly.push_back(std::move(active_assembly));
+        assembly_frame = assembly_initial;
+        frame = initial;
+        viewport.reset_assembly_poses();
+    }
 }
 
 void Client::harvest(bool closing) {
@@ -263,6 +343,46 @@ void Client::harvest(bool closing) {
         finish(*run);
         return true;
     });
+
+    auto finish_asm = [&](AssemblyTrial& run) {
+        if (run.reported) return;
+        run.reported = true;
+        const bool applicable = !closing && !closing_state && run.revoked.empty() &&
+            run.source == design && run.id == serial &&
+            generation == run.generation + (active_assembly.get() == &run ? 0 : 1);
+        const auto& source = world::view_data(run.source);
+        json ev{{"mode", "assembly"}, {"result_run", run.id}, {"status", run.status}, {"diagnostic", run.diagnostic},
+                {"run_id", session + "-" + std::to_string(run.id)}, {"work_id", work_id},
+                {"result_geometry_revision", source.at("geometry_revision")},
+                {"result_assembly_geometry_key", source.at("assembly_geometry_key")},
+                {"result_experiment_fingerprint", source.at("experiment_fingerprint")},
+                {"result_revision", source.at("revision")},
+                {"result_generation", run.generation}, {"applied", applicable},
+                {"evaluation", run.evaluation}, {"trajectory", run.trajectory},
+                {"dof", run.dof}, {"has_closed_loop", run.has_closed_loop},
+                {"max_joint_residual_mm", run.max_joint_residual_mm},
+                {"max_loop_residual_mm", run.max_loop_residual_mm},
+                {"max_fixed_pos_error_mm", run.max_fixed_pos_error_mm},
+                {"max_fixed_angle_error_deg", run.max_fixed_angle_error_deg}};
+        if (!applicable) {
+            ev["reason"] = (closing || closing_state) ? "close" : run.revoked.empty() ? "stale" : run.revoked;
+        }
+        record("result", std::move(ev));
+        if (applicable) {
+            state = run.status;
+            evaluation = run.evaluation;
+            trajectory = run.trajectory;
+            diagnostic = run.diagnostic;
+        }
+    };
+    if (active_assembly && active_assembly->done && !delay_result_ms)
+        finish_asm(*active_assembly);
+    std::erase_if(retired_assembly, [&](auto& run) {
+        if (closing) run->worker.join();
+        if (!run->done || (!closing && Clock::now() < run->deliver_after)) return false;
+        finish_asm(*run);
+        return true;
+    });
 }
 
 void Client::render_frame() {
@@ -275,8 +395,18 @@ void Client::render_frame() {
     layout_request = 0;
     layout_ms = 0;
     if (active) active->read_latest(frame);
+    if (active_assembly) {
+        active_assembly->read_latest(assembly_frame);
+        frame.time_ns = assembly_frame.time_ns;
+    }
     if (design && world::view_has_part(design)) {
-        viewport.pose(frame);
+        if (active_assembly) {
+            viewport.pose_assembly(assembly_frame);
+        } else if (world::view_is_assembly(design)) {
+            viewport.reset_assembly_poses();
+        } else {
+            viewport.pose(frame);
+        }
         viewport.hover = (draft || creation || part_edit || unsaved_prompt_active() || comparison_active()) ? "" :
             viewport.pick(float(mouse.x), float(mouse.y), canvas.GetDPIScaling() * ui_scale());
         viewport.highlight();
@@ -304,10 +434,10 @@ void Client::render_frame() {
         pending_pickable.reset();
     }
     if (!trace) return;
-    bool primary_done = active && active->primary_finished;
-    json data{{"time_us", frame.time_ns / 1000}, {"done", bool(active && active->done)},
-              {"primary_finished", primary_done}, {"published", active ? active->published() : 0},
-              {"skipped", active ? active->skipped : 0},
+    bool primary_done = (active && active->primary_finished) || (active_assembly && active_assembly->primary_finished);
+    json data{{"time_us", frame.time_ns / 1000}, {"done", bool((active && active->done) || (active_assembly && active_assembly->done))},
+              {"primary_finished", primary_done}, {"published", active ? active->published() : (active_assembly ? active_assembly->published() : 0)},
+              {"skipped", active ? active->skipped : (active_assembly ? active_assembly->skipped : 0)},
               {"target_hz", hz}, {"width", canvas.GetPhysicalWidth()}, {"height", canvas.GetPhysicalHeight()},
               {"dpi", canvas.GetDPI()}, {"state", state}, {"design_state", design_state_name()},
               {"sample_mode", sample_mode}, {"mouse_px", {mouse.x, mouse.y}},
@@ -315,6 +445,11 @@ void Client::render_frame() {
               {"part_id", viewport.part_id}, {"hinge_id", viewport.hinge_id},
               {"formal_part_count", viewport.formal_part_count()},
               {"scene_object_count", viewport.scene_object_count()},
+              {"connection_count", design ? world::view_connection_count(design) : 0},
+              {"invalid_connection_count", design ? world::view_invalid_connection_ids(design).size() : 0},
+              {"connection_panel_open", connection_ui_active()},
+              {"connection_editing", connection_editing_active()},
+              {"selected_connection_id", conn_ui ? conn_ui->selected_conn_id : ""},
               {"can_undo", history.can_undo()}, {"can_redo", history.can_redo()},
               {"evaluation", evaluation}, {"trajectory", trajectory},
               {"edit_error", edit_error},
@@ -608,9 +743,10 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         break;
     case WM_RBUTTONDOWN:
         if ((draft && draft->numeric) || creation_numeric_active() || comparison_numeric_active() ||
-            part_edit_numeric_active() || unsaved_prompt_active()) break;
+            part_edit_numeric_active() || connection_numeric_active() || unsaved_prompt_active()) break;
         if (comparison_active() && viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
         if (part_edit_active() && viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
+        if (connection_ui_active() && viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
         invalidate("orbit");
         mouse = pos;
         orbiting = true;
@@ -629,7 +765,8 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     case WM_MOUSEWHEEL:
         invalidate("zoom");
         if (ready && (!draft || !draft->numeric) && !creation_numeric_active() &&
-            !comparison_numeric_active() && !part_edit_numeric_active() && !unsaved_prompt_active()) {
+            !comparison_numeric_active() && !part_edit_numeric_active() &&
+            !connection_numeric_active() && !unsaved_prompt_active()) {
             const float wheel = float(GET_WHEEL_DELTA_WPARAM(w));
             const float px = canvas.GetDPIScaling() * ui_scale();
             const float mx = mouse.x / std::max(0.1f, px);
@@ -669,6 +806,8 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
             comparison_composition(true);
         } else if (part_edit_numeric_active()) {
             part_edit_composition(true);
+        } else if (connection_numeric_active()) {
+            connection_composition(true);
         }
         return 0;
     case WM_IME_ENDCOMPOSITION:
@@ -676,12 +815,14 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         if (creation) creation_composition(false);
         if (comparison) comparison_composition(false);
         if (part_edit) part_edit_composition(false);
+        if (conn_ui) connection_composition(false);
         return 0;
     case WM_IME_CHAR: case WM_CHAR:
         if (draft && draft->numeric) edit_char(wchar_t(w), LOWORD(p));
         else if (creation_numeric_active()) creation_edit_char(wchar_t(w), LOWORD(p));
         else if (comparison_numeric_active()) comparison_edit_char(wchar_t(w), LOWORD(p));
         else if (part_edit_numeric_active()) part_edit_edit_char(wchar_t(w), LOWORD(p));
+        else if (connection_numeric_active()) connection_edit_char(wchar_t(w), LOWORD(p));
         return 0;
     case WM_KEYDOWN:
         if (ready) input_key(h, w, p);
@@ -824,7 +965,7 @@ int Client::run(HINSTANCE instance) {
             // are translated synchronously, in input order, by input_key.
             if (msg.hwnd == h && msg.message == WM_KEYDOWN && msg.wParam == VK_PACKET &&
                 ((draft && draft->numeric) || creation_numeric_active() || comparison_numeric_active() ||
-                 part_edit_numeric_active()))
+                 part_edit_numeric_active() || connection_numeric_active()))
                 TranslateMessage(&msg);
             const auto previous = preview_serial;
             // MSG.time uses the 32-bit system tick clock (coarse, wrap-safe).
@@ -857,7 +998,7 @@ int Client::run(HINSTANCE instance) {
                              {"slow_ms", slow_ms}, {"delay_result_ms", delay_result_ms},
                              {"input_error", diagnostic}});
         }
-        if (slow_ms && active) Sleep(slow_ms);
+        if (slow_ms && any_trial_active()) Sleep(slow_ms);
         auto period = std::chrono::nanoseconds(1000000000LL / hz);
         next = std::max(next + period, Clock::now() - period);
         wait_until(next);
@@ -866,6 +1007,7 @@ int Client::run(HINSTANCE instance) {
     cancel_edit(h, "close");
     cancel_creation("close");
     cancel_part_edit("close");
+    close_connection_panel("close");
     close_comparison("close");
     inference->shutdown();
     update_assist(); // drain replies for the archive only
