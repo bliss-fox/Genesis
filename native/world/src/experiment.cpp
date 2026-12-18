@@ -2499,10 +2499,23 @@ void validate_archive_v2_provenance(const json& prov, const std::vector<Part>& p
     }
 }
 
-std::set<std::string> parse_and_validate_issued_part_ids(
-    const json& doc, const std::set<std::string>& current_ids) {
-    if (!doc.contains("issued_part_ids")) {
-        return current_ids;
+std::optional<std::set<std::string>> validate_archive_issued_part_ids_precheck(
+    const json& doc,
+    const json& integrity,
+    bool require_ledger) {
+    const bool has_ids = doc.contains("issued_part_ids");
+    const bool has_fp = integrity.contains("issued_part_ids_fingerprint");
+    if (!require_ledger && !has_ids && !has_fp) {
+        // Legacy M2.3 v1 single-part archive without multi-part issue history.
+        return std::nullopt;
+    }
+    if (!has_ids) {
+        throw std::invalid_argument(
+            "存档缺少必需的已发放零件身份表 issued_part_ids（禁止静默回退至现存零件 ID）");
+    }
+    if (!has_fp) {
+        throw std::invalid_argument(
+            "存档 integrity 缺少必需的 issued_part_ids_fingerprint（禁止跳过发号记录完整性校验）");
     }
     const auto& raw = doc.at("issued_part_ids");
     if (!raw.is_array() || raw.empty()) {
@@ -2519,12 +2532,26 @@ std::set<std::string> parse_and_validate_issued_part_ids(
             throw std::invalid_argument("issued_part_ids 包含重复零件 ID：" + id);
         }
     }
+    const std::string expected_ifp = text(integrity, "issued_part_ids_fingerprint");
+    if (expected_ifp != fingerprint(raw)) {
+        throw std::invalid_argument(
+            "存档 issued_part_ids 指纹校验失败，已发放零件身份记录可能已损坏或被篡改");
+    }
+    return issued;
+}
+
+std::set<std::string> finalize_archive_issued_part_ids(
+    const std::optional<std::set<std::string>>& prechecked,
+    const std::set<std::string>& current_ids) {
+    if (!prechecked.has_value()) {
+        return current_ids;
+    }
     for (const auto& cid : current_ids) {
-        if (!issued.contains(cid)) {
+        if (!prechecked->contains(cid)) {
             throw std::invalid_argument("issued_part_ids 缺少现存零件 ID：" + cid);
         }
     }
-    return issued;
+    return *prechecked;
 }
 }  // namespace
 
@@ -2582,6 +2609,7 @@ json serialize_work_archive(const View& view, const std::string& work_id,
         }
         validate_archive_v2_provenance(prov, parsed_parts, /*require_all=*/true);
 
+        const json issued_arr = std::vector<std::string>(all_issued.begin(), all_issued.end());
         json doc{
             {"format", "genesis.work"},
             {"format_version", 2},
@@ -2590,7 +2618,7 @@ json serialize_work_archive(const View& view, const std::string& work_id,
             {"saved_revision", data.at("revision").get<std::size_t>()},
             {"saved_geometry_revision", data.at("geometry_revision").get<std::size_t>()},
             {"saved_part_geometry_revisions", std::move(part_geom_revs)},
-            {"issued_part_ids", json(std::vector<std::string>(all_issued.begin(), all_issued.end()))},
+            {"issued_part_ids", issued_arr},
             {"units", {{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"}}},
             {"design_state", "assembly"},
             {"design", archive_design},
@@ -2598,7 +2626,8 @@ json serialize_work_archive(const View& view, const std::string& work_id,
             {"provenance", prov},
             {"integrity", {
                 {"design_fingerprint", fingerprint(archive_design)},
-                {"simulation_fingerprint", fingerprint(sim)}
+                {"simulation_fingerprint", fingerprint(sim)},
+                {"issued_part_ids_fingerprint", fingerprint(issued_arr)}
             }}
         };
         if (view->input.contains("trajectory_limits"))
@@ -2641,7 +2670,9 @@ json serialize_work_archive(const View& view, const std::string& work_id,
         }}
     };
     if (all_issued.size() > 1 || (all_issued.size() == 1 && *all_issued.begin() != cp.part.id)) {
-        doc["issued_part_ids"] = std::vector<std::string>(all_issued.begin(), all_issued.end());
+        const json issued_arr = std::vector<std::string>(all_issued.begin(), all_issued.end());
+        doc["issued_part_ids"] = issued_arr;
+        doc["integrity"]["issued_part_ids_fingerprint"] = fingerprint(issued_arr);
     }
     if (view->input.contains("trajectory_limits"))
         doc["trajectory_limits"] = view->input.at("trajectory_limits");
@@ -2783,7 +2814,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (!doc.contains("integrity") || !doc.at("integrity").is_object())
         throw std::invalid_argument("存档缺少完整性校验 integrity");
     const auto& integrity = doc.at("integrity");
-    fields(integrity, {"design_fingerprint", "simulation_fingerprint"});
+    fields(integrity, {"design_fingerprint", "simulation_fingerprint", "issued_part_ids_fingerprint"});
     const std::string expected_dfp = text(integrity, "design_fingerprint");
     const std::string expected_sfp = text(integrity, "simulation_fingerprint");
     if (expected_dfp != fingerprint(design_doc))
@@ -2817,6 +2848,8 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         const auto& pr = doc.at("saved_part_geometry_revisions");
         if (!pr.is_object() || pr.empty())
             throw std::invalid_argument("v2 存档 saved_part_geometry_revisions 必须为非空对象");
+        const auto prechecked_issued = validate_archive_issued_part_ids_precheck(
+            doc, integrity, /*require_ledger=*/true);
 
         std::unordered_map<std::string, std::size_t> part_revs;
         for (const auto& [pid, rv] : pr.items()) {
@@ -2853,7 +2886,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         if (part_revs.size() != seen_ids.size())
             throw std::invalid_argument("saved_part_geometry_revisions 包含多余的零件 ID");
         validate_parts_bom_refs(parsed_parts, bom);
-        const auto parsed_issued = parse_and_validate_issued_part_ids(doc, seen_ids);
+        const auto parsed_issued = finalize_archive_issued_part_ids(prechecked_issued, seen_ids);
 
         std::string frame_id;
         if (!design_doc.contains("frame_part_id"))
@@ -2911,6 +2944,8 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     const auto& part_doc = design_doc.at("part");
     if (!part_doc.contains("pose") || !part_doc.at("pose").is_object())
         throw std::invalid_argument("存档缺少零件位姿 design.part.pose");
+    const auto prechecked_issued = validate_archive_issued_part_ids_precheck(
+        doc, integrity, /*require_ledger=*/false);
 
     if (timings) *timings = CompileTimings{};
     const auto cp = compile_part_artifact(part_doc, saved_geom_rev, timings);
@@ -2920,7 +2955,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     const std::string origin_val = text(prov_doc, "origin");
     const std::string thickness_src_val = text(prov_doc, "thickness_source");
     cp->thickness_source = thickness_src_val;
-    const auto parsed_issued = parse_and_validate_issued_part_ids(doc, {cp->part.id});
+    const auto parsed_issued = finalize_archive_issued_part_ids(prechecked_issued, {cp->part.id});
 
     auto view = std::make_shared<PreparedView>();
     view->state = expect_hinge ? DesignState::hinged : DesignState::part_only;
