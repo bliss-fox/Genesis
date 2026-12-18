@@ -663,3 +663,171 @@ def test_m24_p4_single_part_trial_and_comparison_reject_multipart_explicitly():
     assert rc2 != 0
     assert report2.get("diagnostic")
     assert report2["records"] == []
+
+
+# =============================================================================
+# 4. M2.4 Independent Review Blocker Regressions (R1, R2, R3, R4)
+# =============================================================================
+
+
+def test_m24_r1_part_id_permanence_across_delete_undo_branch_and_reopen(tmp_path: Path):
+    """R1 (P1): Issued part IDs persist across delete, undo/redo, history branch,
+    empty-stage recreation, and cross-process reopen; explicit reuse is rejected."""
+    res = _run_contract({
+        "op": "r1_identity_permanence",
+        "work_dir": str(tmp_path),
+    })
+    assert res["undo_delete_kept_original_id"] is True
+    assert res["reopen_next_part_id"] == "part-04"
+    assert res["reopen_duplicate_id"] == "part-04"
+    assert res["reopen_explicit_add_old_id_rejected"] is True
+    assert res["reopen_explicit_dup_old_id_rejected"] is True
+    assert res["reopen_rejection_preserved_work_and_history"] is True
+    assert res["second_reopen_still_blocks_old_id"] is True
+    assert res["undo_highest_v1_reopen_next_id"] == "part-03"
+    assert res["undo_highest_v1_old_id_rejected"] is True
+    assert res["history_branch_reopen_blocks_abandoned_id"] is True
+    assert res["delete_all_to_empty_recreate_next_id"] == "part-03"
+    assert res["delete_all_to_empty_old_id_rejected"] is True
+    assert res["corrupt_issued_ids_empty_rejected"] is True
+    assert res["corrupt_issued_ids_missing_existing_rejected"] is True
+    assert res["corrupt_issued_ids_duplicate_rejected"] is True
+
+
+def test_m24_r2_duplicate_category_only_change_and_bom_layout():
+    """R2 (C5, P6): Category-only change on a duplicate separates BOM groups immediately;
+    selected-part category matches BOM; 1440x900 & 2100x1470 layout shows full names,
+    full part numbers, planned/instance counts, and example item details without truncation."""
+    # Exact independent-review counterexample: duplicate part-01 -> part-03, change ONLY category!
+    part_a = _sample_part_a("part-01")
+    part_b = _sample_part_b_concave("part-02")
+    part_b["category"] = "内部件"
+    cw = _run_contract({
+        "op": "creation_workflow",
+        "part_a": part_a,
+        "part_b": part_b,
+        "duplicate_offset_mm": [0, 90, 0],
+        "edited_copy": {"category": "标准件"},
+        "large_translation_pose": {"position_mm": [100000, -50, 0], "rotation_deg": 37.5},
+    })
+    dup_groups = {g["category"]: g for g in cw["after_duplicate"]["assembly_bom"]["project"]["groups"]}
+    assert dup_groups["加工件"]["kind_count"] == 1
+    assert dup_groups["加工件"]["instance_count"] == 2
+    assert dup_groups["标准件"]["kind_count"] == 0
+    assert dup_groups["标准件"]["instance_count"] == 0
+
+    edit_groups = {g["category"]: g for g in cw["after_edit_copy"]["assembly_bom"]["project"]["groups"]}
+    assert edit_groups["加工件"]["kind_count"] == 1
+    assert edit_groups["加工件"]["instance_count"] == 1
+    assert edit_groups["加工件"]["rows"][0]["part_ids"] == ["part-01"]
+    assert edit_groups["标准件"]["kind_count"] == 1
+    assert edit_groups["标准件"]["instance_count"] == 1
+    assert edit_groups["标准件"]["rows"][0]["part_ids"] == ["part-03"]
+    assert edit_groups["内部件"]["kind_count"] == 1
+    assert edit_groups["内部件"]["instance_count"] == 1
+
+    # Extended lifecycle + undo/reopen + direct prepare_assembly_view + 1440x900 & 2100x1470 BOM layout
+    r2 = _run_contract({"op": "r2_category_and_bom_layout"})
+    assert r2["translate_only_merged"] is True
+    assert r2["category_only_split_accurate"] is True
+    assert r2["original_untouched_on_category_change"] is True
+    assert r2["shape_change_stays_split"] is True
+    assert r2["undo_back_to_translate_merges"] is True
+    assert r2["reopen_preserves_category_split"] is True
+    assert r2["edit_original_category_splits_without_mutating_copy"] is True
+    assert r2["direct_assembly_different_categories_split"] is True
+    assert r2["selected_bom_category_resolved_machined"] is True
+    assert r2["selected_bom_category_resolved_pending"] is True
+    assert r2["selected_bom_category_resolved_example"] is True
+    for size_key in ("1440x900_96", "1440x900_144", "1440x900_168", "2100x1470_96", "2100x1470_144", "2100x1470_168"):
+        chk = r2["layout_checks"][size_key]
+        assert chk["inside_viewport"] is True, f"{size_key}: {chk}"
+        assert chk["no_overlap_with_scale_bar"] is True, f"{size_key}: {chk}"
+        assert chk["no_overlap_with_left_card"] is True, f"{size_key}: {chk}"
+        assert chk["all_project_groups_visible"] is True, f"{size_key}: {chk}"
+        assert chk["all_project_rows_visible"] is True, f"{size_key}: {chk}"
+        assert chk["example_section_visible"] is True, f"{size_key}: {chk}"
+        assert chk["all_example_rows_visible"] is True, f"{size_key}: {chk}"
+        assert chk["full_part_number_untruncated"] is True, f"{size_key}: {chk}"
+        assert chk["full_bom_version_untruncated"] is True, f"{size_key}: {chk}"
+        assert chk["full_example_row_fields_present"] is True, f"{size_key}: {chk}"
+
+
+def test_m24_r3_v2_geometry_revisions_strict_and_thickness_source_preserved(tmp_path: Path):
+    """R3 (C6, P3): saved_part_geometry_revisions must be a strict 1-to-1 map with existing
+    part IDs (missing, empty, null, missing-item, extra-item all rejected); per-part
+    thickness_source and geometry revisions are preserved when toggling frame or editing another part."""
+    v2_path = tmp_path / "r3_three_parts.genesis.json"
+    _run_contract({
+        "op": "save_v2_scenario",
+        "work_id": "work-r3-strict-01",
+        "session_id": "sess-r3-1",
+        "archive_path": str(v2_path),
+        "part_a": _sample_part_a("part-01"),
+        "part_b": _sample_part_b_concave("part-02"),
+        "frame_part_id": "part-01",
+    })
+    base_doc = json.loads(v2_path.read_text(encoding="utf-8"))
+    assert "saved_part_geometry_revisions" in base_doc
+
+    # Tamper ONLY saved_part_geometry_revisions (design_fingerprint stays 100% valid!)
+    bad_rev_tables = []
+    d_rm = json.loads(json.dumps(base_doc))
+    del d_rm["saved_part_geometry_revisions"]
+    bad_rev_tables.append(("remove_table", d_rm))
+
+    d_empty = json.loads(json.dumps(base_doc))
+    d_empty["saved_part_geometry_revisions"] = {}
+    bad_rev_tables.append(("empty_table", d_empty))
+
+    d_null = json.loads(json.dumps(base_doc))
+    d_null["saved_part_geometry_revisions"] = None
+    bad_rev_tables.append(("null_table", d_null))
+
+    d_missing = json.loads(json.dumps(base_doc))
+    del d_missing["saved_part_geometry_revisions"]["part-01"]
+    bad_rev_tables.append(("missing_one", d_missing))
+
+    d_extra = json.loads(json.dumps(base_doc))
+    d_extra["saved_part_geometry_revisions"]["part-99"] = 1
+    bad_rev_tables.append(("extra_one", d_extra))
+
+    for name, doc_obj in bad_rev_tables:
+        p = tmp_path / f"bad_rev_{name}.genesis.json"
+        p.write_text(json.dumps(doc_obj, ensure_ascii=False), encoding="utf-8")
+        r = _run_contract({"op": "load_archive_expect_fail", "archive_path": str(p)}, expect_ok=False)
+        assert r["diagnostic"], f"Missing diagnostic for {name}"
+        assert "saved_part_geometry_revisions" in r["diagnostic"], f"Unexpected diagnostic for {name}: {r['diagnostic']}"
+
+    # Per-part thickness_source preservation across reopen -> frame toggle / partial edit -> resave,
+    # plus active work preservation on corrupt load & v1 compatibility
+    r3 = _run_contract({
+        "op": "r3_provenance_and_archive_roundtrip",
+        "work_dir": str(tmp_path),
+    })
+    assert r3["frame_toggle_preserved_all_thickness_sources"] is True
+    assert r3["frame_toggle_preserved_all_part_revisions"] is True
+    assert r3["frame_toggle_preserved_all_geometry_keys"] is True
+    assert r3["partial_edit_preserved_untouched_thickness_source"] is True
+    assert r3["delete_copy_preserved_remaining_thickness_source"] is True
+    assert r3["corrupt_rev_table_preserved_active_work_and_history"] is True
+    assert r3["v1_compat_preserved_thickness_source"] is True
+
+
+def test_m24_r4_delete_to_empty_unsaved_guard():
+    """R4 (P5): Deleting the last part of a saved work marks unsaved_changes=True;
+    Close/Open/New all trigger UnsavedGuard, duplicate triggers are blocked, empty save fails
+    explicitly while preserving state/undo, cancel + undo recovers original part & clean state,
+    and fresh blank stage still closes cleanly."""
+    r4 = _run_contract({"op": "r4_delete_to_empty_unsaved_guard"})
+    assert r4["fresh_empty_is_clean"] is True
+    assert r4["fresh_empty_close_proceeds"] is True
+    assert r4["saved_work_is_clean"] is True
+    assert r4["deleted_to_empty_is_dirty"] is True
+    assert r4["deleted_to_empty_close_prompts"] is True
+    assert r4["deleted_to_empty_duplicate_triggers_blocked"] is True
+    assert r4["deleted_to_empty_save_rejected_and_preserved"] is True
+    assert r4["deleted_to_empty_open_prompts"] is True
+    assert r4["deleted_to_empty_new_prompts"] is True
+    assert r4["cancel_then_undo_restores_part_and_clean"] is True
+    assert r4["explicit_discard_proceeds"] is True

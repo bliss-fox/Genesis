@@ -387,15 +387,82 @@ def run_all_checks() -> dict:
         checks_c["C6_v2_roundtrip_and_v1_compat"] = {"passed": c6_ok}
 
         rc_tamp, tamp = run_contract({"op": "tampered_valid_fingerprint_archives", "work_dir": str(tmp)})
+        rc_r1, r1 = run_contract({"op": "r1_identity_permanence", "work_dir": str(tmp)})
+        rc_r2, r2 = run_contract({"op": "r2_category_and_bom_layout"})
+        rc_r3, r3 = run_contract({"op": "r3_provenance_and_archive_roundtrip", "work_dir": str(tmp)})
+        rc_r4, r4 = run_contract({"op": "r4_delete_to_empty_unsaved_guard"})
+
+        r1_ok = (
+            rc_r1 == 0
+            and r1.get("undo_delete_kept_original_id") is True
+            and r1.get("reopen_next_part_id") == "part-04"
+            and r1.get("reopen_duplicate_id") == "part-04"
+            and r1.get("reopen_explicit_add_old_id_rejected") is True
+            and r1.get("reopen_explicit_dup_old_id_rejected") is True
+            and r1.get("reopen_rejection_preserved_work_and_history") is True
+            and r1.get("second_reopen_still_blocks_old_id") is True
+            and r1.get("undo_highest_v1_reopen_next_id") == "part-03"
+            and r1.get("undo_highest_v1_old_id_rejected") is True
+            and r1.get("history_branch_reopen_blocks_abandoned_id") is True
+            and r1.get("delete_all_to_empty_recreate_next_id") == "part-03"
+            and r1.get("delete_all_to_empty_old_id_rejected") is True
+            and r1.get("corrupt_issued_ids_empty_rejected") is True
+            and r1.get("corrupt_issued_ids_missing_existing_rejected") is True
+            and r1.get("corrupt_issued_ids_duplicate_rejected") is True
+        )
+        r2_layout_ok = (
+            rc_r2 == 0
+            and all(
+                r2.get(k) is True
+                for k in (
+                    "translate_only_merged",
+                    "category_only_split_accurate",
+                    "original_untouched_on_category_change",
+                    "shape_change_stays_split",
+                    "undo_back_to_translate_merges",
+                    "reopen_preserves_category_split",
+                    "edit_original_category_splits_without_mutating_copy",
+                    "direct_assembly_different_categories_split",
+                    "selected_bom_category_resolved_machined",
+                    "selected_bom_category_resolved_pending",
+                    "selected_bom_category_resolved_example",
+                )
+            )
+            and all(
+                all(
+                    chk.get(field) is True
+                    for field in (
+                        "inside_viewport",
+                        "no_overlap_with_scale_bar",
+                        "no_overlap_with_left_card",
+                        "all_project_groups_visible",
+                        "all_project_rows_visible",
+                        "example_section_visible",
+                        "all_example_rows_visible",
+                        "full_part_number_untruncated",
+                        "full_bom_version_untruncated",
+                        "full_example_row_fields_present",
+                    )
+                )
+                for chk in r2.get("layout_checks", {}).values()
+            )
+        )
+        r3_ok = rc_r3 == 0 and all(v is True for k, v in r3.items() if k != "ok")
+        r4_ok = rc_r4 == 0 and all(v is True for k, v in r4.items() if k != "ok")
+
         checks_p["P3_save_fail_and_archive_integrity"] = {
-            "passed": save_fail_protected and rc_tamp == 0 and all(tamp[k] is True for k in (
+            "passed": save_fail_protected and r3_ok and rc_tamp == 0 and all(tamp[k] is True for k in (
                 "duplicate_id_rejected", "dangling_frame_rejected",
                 "provenance_auth_write_rejected", "provenance_auth_read_rejected",
                 "existing_work_preserved_on_open_failure",
             )),
             "save_fail_protected": save_fail_protected,
             "tamper_checks": tamp,
+            "r3_provenance_and_revisions": r3,
         }
+        checks_p["R1_cross_session_part_id_permanence"] = {"passed": r1_ok, "details": r1}
+        checks_c["R2_category_split_and_bom_layout"] = {"passed": r2_layout_ok, "details": r2}
+        checks_p["R4_delete_to_empty_unsaved_guard"] = {"passed": r4_ok, "details": r4}
 
     # 5. P1 & P2: Protection integrity cases
     rc_pi, pi = run_contract({"op": "protection_integrity_cases"})
