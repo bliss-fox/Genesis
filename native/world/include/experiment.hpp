@@ -7,9 +7,11 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace world {
 
@@ -21,8 +23,9 @@ namespace world {
 WORLD_API nlohmann::json parse_strict_json(std::string_view raw);
 WORLD_API nlohmann::json run_experiment(const nlohmann::json& input);
 
-// Three formal design states, explicitly distinct from a null/failed View.
-enum class DesignState { empty, part_only, hinged };
+// Four formal design states, explicitly distinct from a null/failed View.
+// M2.4 adds `assembly` for unified multi-part designs and fixed-frame worlds.
+enum class DesignState { empty, part_only, hinged, assembly };
 
 struct GeometryLimits {
     std::size_t max_outline_vertices;
@@ -50,17 +53,32 @@ WORLD_API View prepare_part_view(const nlohmann::json& part_design,
 WORLD_API View prepare_part_view(const nlohmann::json& part_design,
                                  const nlohmann::json& simulation_config,
                                  CompileTimings* timings = nullptr);
+WORLD_API View prepare_assembly_view(const nlohmann::json& assembly_design,
+                                     CompileTimings* timings = nullptr);
+WORLD_API View prepare_assembly_view(const nlohmann::json& assembly_design,
+                                     const nlohmann::json& simulation_config,
+                                     CompileTimings* timings = nullptr);
 WORLD_API DesignState view_state(const View& view);
 WORLD_API bool view_has_part(const View& view);
 WORLD_API bool view_has_hinge(const View& view);
+WORLD_API bool view_is_assembly(const View& view);
+WORLD_API std::size_t view_part_count(const View& view);
+WORLD_API std::vector<std::string> view_part_ids(const View& view);
+WORLD_API bool view_has_part_id(const View& view, const std::string& part_id);
+WORLD_API std::string view_frame_part_id(const View& view);
+WORLD_API nlohmann::json view_assembly_bom(const View& view, bool sample_mode = false);
 WORLD_API const nlohmann::json& view_data(const View& view);
 WORLD_API const nlohmann::json& view_input(const View& view);
 WORLD_API void validate_outline(const nlohmann::json& outline_mm);
 WORLD_API bool point_in_part_interior(const View& view, double x_mm, double y_mm);
 WORLD_API bool point_in_part_local_interior(const View& view, double local_x_mm, double local_y_mm);
+WORLD_API bool point_in_part_interior(const View& view, const std::string& part_id,
+                                      double x_mm, double y_mm);
+WORLD_API bool point_in_part_local_interior(const View& view, const std::string& part_id,
+                                            double local_x_mm, double local_y_mm);
 WORLD_API void validate_pivot(const View& base, std::array<double, 3> pivot_mm);
 
-// M2.3: Part pose in world XY midplane (mm) and rotation about +Z (degrees).
+// M2.3/M2.4: Part pose in world XY midplane (mm) and rotation about +Z (degrees).
 struct PartPose {
     std::array<double, 3> position_mm{0.0, 0.0, 0.0};
     double rotation_deg = 0.0;
@@ -68,6 +86,7 @@ struct PartPose {
 WORLD_API std::array<double, 3> local_to_world_mm(const PartPose& pose, std::array<double, 3> local_mm);
 WORLD_API std::array<double, 3> world_to_local_mm(const PartPose& pose, std::array<double, 3> world_mm);
 WORLD_API PartPose view_part_pose(const View& view);
+WORLD_API PartPose view_part_pose(const View& view, const std::string& part_id);
 // Validate both points and compare the ideal lines for this design's axis.
 WORLD_API bool different_axis(const View& base, std::array<double, 3> from_mm,
                               std::array<double, 3> to_mm);
@@ -98,6 +117,12 @@ struct PartEditResult {
     bool hinge_preserved = false;
     bool hinge_invalidated = false;
     std::string hinge_diagnostic;
+};
+
+struct DuplicatePartOptions {
+    std::string new_part_id;
+    std::array<double, 3> offset_mm{30.0, 0.0, 0.0};
+    std::optional<std::string> new_name;
 };
 
 struct WorkArchiveMeta {
@@ -152,6 +177,16 @@ public:
     WORLD_API std::string next_part_id() const;
     WORLD_API std::string next_hinge_id() const;
     WORLD_API PreparedPartCommit prepare_part_commit(const View& base, const View& candidate) const;
+    WORLD_API PreparedPartCommit prepare_add_part(const View& base, const View& candidate) const;
+    WORLD_API PreparedPartCommit prepare_duplicate_part(
+        const View& base, const std::string& source_part_id,
+        const DuplicatePartOptions& options = {}, CompileTimings* timings = nullptr) const;
+    WORLD_API PreparedPartCommit prepare_delete_part(
+        const View& base, const std::string& part_id) const;
+    WORLD_API PreparedPartCommit prepare_set_frame(
+        const View& base, const std::string& part_id) const;
+    WORLD_API PreparedPartCommit prepare_set_bom(
+        const View& base, const nlohmann::json& bom_doc) const;
     WORLD_API PartEditResult prepare_part_edit(
         const View& base, const View& candidate,
         HingeEditPolicy hinge_policy = HingeEditPolicy::reject_if_invalid) const;
@@ -163,6 +198,14 @@ public:
     WORLD_API void commit_part(const View& base, const View& candidate);
     WORLD_API void create_part(const View& base, const nlohmann::json& part_design,
                                CompileTimings* timings = nullptr);
+    WORLD_API void add_part(const View& base, const nlohmann::json& part_design,
+                            CompileTimings* timings = nullptr);
+    WORLD_API std::string duplicate_part(
+        const View& base, const std::string& source_part_id,
+        const DuplicatePartOptions& options = {}, CompileTimings* timings = nullptr);
+    WORLD_API void delete_part(const View& base, const std::string& part_id);
+    WORLD_API void set_frame(const View& base, const std::string& part_id);
+    WORLD_API void set_bom(const View& base, const nlohmann::json& bom_doc);
     WORLD_API PartEditResult edit_part(
         const View& base, const nlohmann::json& part_design,
         HingeEditPolicy hinge_policy = HingeEditPolicy::reject_if_invalid,

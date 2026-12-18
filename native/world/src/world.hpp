@@ -6,6 +6,7 @@
 #include <functional>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
@@ -76,6 +77,13 @@ struct Part {
     double density_kg_m3;
     std::string density_source;
     Pose pose{};
+    std::optional<std::string> name;
+    std::optional<std::string> part_number;
+    std::optional<std::string> category;
+    std::optional<std::string> bom_id;
+    std::optional<std::string> definition_id;
+    std::optional<bool> is_example;
+    std::optional<std::string> copied_from_id;
 };
 
 constexpr std::size_t max_outline_vertices = 4096;

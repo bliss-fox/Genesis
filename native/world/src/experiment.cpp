@@ -18,17 +18,40 @@
 #include <cmath>
 #include <format>
 #include <limits>
+#include <optional>
 #include <set>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
 namespace world {
+struct CompiledPart {
+    Part part;
+    MassProperties props{};
+    nlohmann::json part_json;
+    nlohmann::json geometry; // core geometry object (without "part_id")
+    nlohmann::json mesh;     // {"part_id", "vertices_mm", "indices", "geometry_key"}
+    std::size_t geometry_revision = 0;
+};
+
 struct PreparedView {
     DesignState state = DesignState::hinged;
     nlohmann::json input;
     nlohmann::json data;
-    Part part;
-    MassProperties props{};
+    std::vector<std::shared_ptr<const CompiledPart>> parts;
+    std::string frame_part_id;
+
+    const CompiledPart& single_part() const {
+        if (state == DesignState::assembly || parts.size() != 1)
+            throw std::invalid_argument("单件接口不支持多零件或空台视图，严禁静默只读取第一件");
+        return *parts.front();
+    }
+    const CompiledPart* find_part(std::string_view id) const {
+        for (const auto& cp : parts) {
+            if (cp && cp->part.id == id) return cp.get();
+        }
+        return nullptr;
+    }
 };
 
 namespace {
@@ -285,7 +308,8 @@ Pose parse_pose(const json& pose_obj) {
 }
 
 Part parse_part(const json& p) {
-    fields(p, {"id", "outline_mm", "cuts_mm", "thickness_mm", "density_kg_m3", "density_source", "pose"});
+    fields(p, {"id", "outline_mm", "cuts_mm", "thickness_mm", "density_kg_m3", "density_source", "pose",
+               "name", "part_number", "category", "bom_id", "definition_id", "is_example", "copied_from_id"});
     Part part{text(p, "id"), outline(p.at("outline_mm"), "outline_mm"), {},
               number(p.at("thickness_mm"), "thickness_mm"),
               number(p.at("density_kg_m3"), "density_kg_m3"), text(p, "density_source"), Pose{}};
@@ -294,7 +318,266 @@ Part parse_part(const json& p) {
     if (!p.at("cuts_mm").is_array()) throw std::invalid_argument("cuts_mm must be an array");
     for (const auto& cut : p.at("cuts_mm")) part.cuts_mm.push_back(outline(cut, "cuts_mm"));
     if (p.contains("pose")) part.pose = parse_pose(p.at("pose"));
+    if (p.contains("name")) part.name = text(p, "name");
+    if (p.contains("part_number")) part.part_number = text(p, "part_number");
+    if (p.contains("category")) part.category = text(p, "category");
+    if (p.contains("bom_id")) part.bom_id = text(p, "bom_id");
+    if (p.contains("definition_id")) part.definition_id = text(p, "definition_id");
+    if (p.contains("copied_from_id")) part.copied_from_id = text(p, "copied_from_id");
+    if (p.contains("is_example")) {
+        if (!p.at("is_example").is_boolean())
+            throw std::invalid_argument("part.is_example must be a boolean");
+        part.is_example = p.at("is_example").get<bool>();
+    }
     return part;
+}
+
+struct BomItemSpec {
+    std::string bom_id;
+    std::string name;
+    std::optional<std::string> part_number;
+    std::optional<std::string> category;
+    std::optional<int> planned_qty;
+    bool is_example = false;
+};
+
+struct BomSpec {
+    std::optional<std::string> version;
+    std::vector<BomItemSpec> items;
+    std::unordered_map<std::string, std::size_t> by_id;
+};
+
+BomSpec parse_bom_spec(const json& bom_doc) {
+    fields(bom_doc, {"version", "items"});
+    BomSpec spec{};
+    if (bom_doc.contains("version") && !bom_doc.at("version").is_null()) {
+        spec.version = text(bom_doc, "version");
+    }
+    if (!bom_doc.contains("items") || !bom_doc.at("items").is_array())
+        throw std::invalid_argument("design.bom.items must be an array");
+    for (const auto& raw : bom_doc.at("items")) {
+        fields(raw, {"bom_id", "name", "part_number", "category", "planned_qty", "is_example"});
+        BomItemSpec item{};
+        item.bom_id = text(raw, "bom_id");
+        if (spec.by_id.contains(item.bom_id))
+            throw std::invalid_argument("duplicate bom_id: " + item.bom_id);
+        item.name = text(raw, "name");
+        if (raw.contains("part_number") && !raw.at("part_number").is_null())
+            item.part_number = text(raw, "part_number");
+        if (raw.contains("category") && !raw.at("category").is_null())
+            item.category = text(raw, "category");
+        if (raw.contains("planned_qty") && !raw.at("planned_qty").is_null()) {
+            const auto& pq = raw.at("planned_qty");
+            if (!pq.is_number_integer() || pq.is_boolean())
+                throw std::invalid_argument("bom item planned_qty must be a non-negative integer or null");
+            const auto v = pq.get<std::int64_t>();
+            if (v < 0 || v > 1'000'000)
+                throw std::invalid_argument("bom item planned_qty out of valid range");
+            item.planned_qty = static_cast<int>(v);
+        }
+        if (raw.contains("is_example")) {
+            if (!raw.at("is_example").is_boolean())
+                throw std::invalid_argument("bom item is_example must be a boolean");
+            item.is_example = raw.at("is_example").get<bool>();
+        }
+        spec.by_id.emplace(item.bom_id, spec.items.size());
+        spec.items.push_back(std::move(item));
+    }
+    return spec;
+}
+
+void validate_parts_bom_refs(const std::vector<Part>& parts, const std::optional<BomSpec>& bom) {
+    for (const auto& part : parts) {
+        if (!part.bom_id.has_value()) continue;
+        if (!bom.has_value())
+            throw std::invalid_argument("part.bom_id references missing design.bom: " + *part.bom_id);
+        const auto it = bom->by_id.find(*part.bom_id);
+        if (it == bom->by_id.end())
+            throw std::invalid_argument("dangling part.bom_id reference: " + *part.bom_id);
+        const auto& item = bom->items[it->second];
+        if (part.is_example.has_value() && *part.is_example != item.is_example)
+            throw std::invalid_argument("part.is_example contradicts BOM item " + item.bom_id);
+        if (part.category.has_value() && item.category.has_value() && *part.category != *item.category)
+            throw std::invalid_argument("part.category contradicts BOM item " + item.bom_id);
+        if (part.part_number.has_value() && item.part_number.has_value() && *part.part_number != *item.part_number)
+            throw std::invalid_argument("part.part_number contradicts BOM item " + item.bom_id);
+    }
+}
+
+json compute_assembly_bom(const json& design, std::size_t revision, const std::string& design_fp,
+                          const std::vector<std::shared_ptr<const CompiledPart>>& parts,
+                          bool sample_mode) {
+    std::optional<BomSpec> bom;
+    if (design.is_object() && design.contains("bom") && !design.at("bom").is_null()) {
+        bom = parse_bom_spec(design.at("bom"));
+    }
+    std::vector<Part> parsed_parts;
+    parsed_parts.reserve(parts.size());
+    for (const auto& cp : parts) parsed_parts.push_back(cp->part);
+    validate_parts_bom_refs(parsed_parts, bom);
+
+    struct RowAcc {
+        std::string row_key;
+        std::optional<std::string> bom_id;
+        std::optional<std::string> definition_id;
+        std::string name;
+        std::string part_number;
+        std::string category;
+        std::optional<int> planned_qty;
+        int instance_count = 0;
+        std::vector<std::string> part_ids;
+        bool is_example = false;
+    };
+
+    std::vector<RowAcc> rows;
+    std::unordered_map<std::string, std::size_t> row_index;
+    const std::string kPending = "待确认";
+
+    if (bom) {
+        for (const auto& item : bom->items) {
+            const std::string key = "bom:" + item.bom_id;
+            RowAcc r{};
+            r.row_key = key;
+            r.bom_id = item.bom_id;
+            r.name = item.name;
+            r.part_number = item.part_number.value_or(kPending);
+            r.category = item.category.value_or(kPending);
+            if (r.category.empty()) r.category = kPending;
+            r.planned_qty = item.planned_qty;
+            r.is_example = sample_mode || item.is_example;
+            row_index.emplace(key, rows.size());
+            rows.push_back(std::move(r));
+        }
+    }
+
+    for (const auto& cp : parts) {
+        const auto& p = cp->part;
+        const bool is_ex = sample_mode || p.is_example.value_or(false);
+        if (p.bom_id.has_value()) {
+            const std::string key = "bom:" + *p.bom_id;
+            auto& row = rows.at(row_index.at(key));
+            ++row.instance_count;
+            row.part_ids.push_back(p.id);
+            continue;
+        }
+        const std::string def_key = p.definition_id.value_or(p.id);
+        const std::string key = std::string(is_ex ? "ex:" : "prj:") + def_key;
+        auto it = row_index.find(key);
+        if (it == row_index.end()) {
+            RowAcc r{};
+            r.row_key = key;
+            r.definition_id = def_key;
+            r.name = p.name.value_or(p.id);
+            r.part_number = p.part_number.value_or(kPending);
+            r.category = p.category.value_or(kPending);
+            if (r.category.empty()) r.category = kPending;
+            r.planned_qty = std::nullopt;
+            r.is_example = is_ex;
+            row_index.emplace(key, rows.size());
+            rows.push_back(std::move(r));
+            it = row_index.find(key);
+        }
+        auto& row = rows.at(it->second);
+        ++row.instance_count;
+        row.part_ids.push_back(p.id);
+    }
+
+    auto build_section = [&](bool is_ex, bool always_base_groups) -> json {
+        std::vector<const RowAcc*> sec_rows;
+        for (const auto& r : rows) {
+            if (r.is_example == is_ex) sec_rows.push_back(&r);
+        }
+        if (sec_rows.empty() && !always_base_groups) {
+            return {
+                {"groups", json::array()},
+                {"total_kind_count", 0},
+                {"total_instance_count", 0},
+                {"total_planned_qty", 0},
+                {"has_unknown_planned_qty", false}
+            };
+        }
+
+        std::vector<std::string> group_order{"加工件", "标准件"};
+        std::set<std::string> seen{"加工件", "标准件", kPending};
+        bool has_pending = false;
+        for (const auto* r : sec_rows) {
+            if (r->category == kPending) {
+                has_pending = true;
+            } else if (!seen.contains(r->category)) {
+                seen.insert(r->category);
+                group_order.push_back(r->category);
+            }
+        }
+        if (has_pending) group_order.push_back(kPending);
+
+        json groups = json::array();
+        int total_kinds = 0;
+        int total_instances = 0;
+        std::int64_t total_planned = 0;
+        bool section_unknown_planned = false;
+
+        for (const auto& cat : group_order) {
+            json g_rows = json::array();
+            int g_instances = 0;
+            std::int64_t g_planned = 0;
+            bool g_unknown_planned = false;
+            for (const auto* r : sec_rows) {
+                if (r->category != cat) continue;
+                g_instances += r->instance_count;
+                if (r->planned_qty.has_value()) {
+                    g_planned += *r->planned_qty;
+                } else {
+                    g_unknown_planned = true;
+                }
+                g_rows.push_back({
+                    {"row_key", r->row_key},
+                    {"bom_id", r->bom_id ? json(*r->bom_id) : json(nullptr)},
+                    {"definition_id", r->definition_id ? json(*r->definition_id) : json(nullptr)},
+                    {"name", r->name},
+                    {"part_number", r->part_number},
+                    {"category", r->category},
+                    {"planned_qty", r->planned_qty ? json(*r->planned_qty) : json(nullptr)},
+                    {"planned_qty_display", r->planned_qty ? std::to_string(*r->planned_qty) : kPending},
+                    {"instance_count", r->instance_count},
+                    {"part_ids", r->part_ids},
+                    {"is_example", r->is_example}
+                });
+            }
+            const int g_kinds = static_cast<int>(g_rows.size());
+            total_kinds += g_kinds;
+            total_instances += g_instances;
+            if (g_unknown_planned) section_unknown_planned = true;
+            else total_planned += g_planned;
+
+            groups.push_back({
+                {"category", cat},
+                {"is_example", is_ex},
+                {"kind_count", g_kinds},
+                {"instance_count", g_instances},
+                {"planned_qty_total", g_unknown_planned ? json(nullptr) : json(g_planned)},
+                {"planned_qty_display", g_unknown_planned ? kPending : std::to_string(g_planned)},
+                {"has_unknown_planned_qty", g_unknown_planned},
+                {"rows", std::move(g_rows)}
+            });
+        }
+
+        return {
+            {"groups", std::move(groups)},
+            {"total_kind_count", total_kinds},
+            {"total_instance_count", total_instances},
+            {"total_planned_qty", section_unknown_planned ? json(nullptr) : json(total_planned)},
+            {"total_planned_qty_display", section_unknown_planned ? kPending : std::to_string(total_planned)},
+            {"has_unknown_planned_qty", section_unknown_planned}
+        };
+    };
+
+    return {
+        {"bom_version", (bom && bom->version) ? *bom->version : kPending},
+        {"design_revision", revision},
+        {"design_fingerprint", design_fp},
+        {"project", build_section(/*is_ex=*/false, /*always_base_groups=*/true)},
+        {"example", build_section(/*is_ex=*/true, /*always_base_groups=*/false)}
+    };
 }
 
 Hinge parse_hinge(const json& h, const Part& part, const Vec3& origin_mm) {
@@ -503,10 +786,100 @@ json normalize_sim_wrapper(const json& simulation_config) {
     return wrapper;
 }
 
+std::string compute_part_geometry_key(const json& part_doc, const json& geom_core,
+                                      const json& mesh_doc) {
+    return fingerprint({part_doc, geom_core, mesh_doc.at("vertices_mm"), mesh_doc.at("indices")});
+}
+
 std::string geometry_key(const json& data) {
-    const auto& mesh = data.at("mesh");
-    return fingerprint({data.at("design").at("part"), data.at("geometry"),
-                        mesh.at("vertices_mm"), mesh.at("indices")});
+    return compute_part_geometry_key(data.at("design").at("part"), data.at("geometry"), data.at("mesh"));
+}
+
+json part_geometry_core(const MassProperties& props, std::size_t geometry_revision) {
+    return {{"revision", geometry_revision},
+            {"backend", "OCCT " OCC_VERSION_COMPLETE},
+            {"volume_mm3", props.volume_mm3},
+            {"solid_count", props.solid_count},
+            {"brep_valid", props.brep_valid},
+            {"origin_mm", props.origin_mm},
+            {"local_com_m", props.com_m},
+            {"mass_kg", props.mass_kg},
+            {"com_m", world_position(props.com_m, props.origin_mm)},
+            {"inertia_kg_m2", props.inertia_kg_m2}};
+}
+
+std::shared_ptr<CompiledPart> compile_part_artifact(const json& part_doc, std::size_t geom_rev,
+                                                    CompileTimings* timings = nullptr) {
+    const auto part = parse_part(part_doc);
+    Mesh mesh;
+    GeometryTimings g_timings{};
+    auto cp = std::make_shared<CompiledPart>();
+    cp->part = part;
+    cp->part_json = part_doc;
+    cp->props = compile_geometry(part, &mesh, timings ? &g_timings : nullptr);
+    if (timings) {
+        timings->occt_build_ms += g_timings.occt_build_ms;
+        timings->occt_mesh_ms += g_timings.occt_mesh_ms;
+    }
+    cp->geometry_revision = geom_rev;
+    cp->geometry = part_geometry_core(cp->props, geom_rev);
+    cp->mesh = {{"part_id", part.id}, {"vertices_mm", mesh.vertices_mm}, {"indices", mesh.indices}};
+    cp->mesh["geometry_key"] = compute_part_geometry_key(part_doc, cp->geometry, cp->mesh);
+    return cp;
+}
+
+std::shared_ptr<CompiledPart> rekey_compiled_part(const CompiledPart& src, const json& part_doc,
+                                                  std::size_t new_geom_rev) {
+    auto cp = std::make_shared<CompiledPart>(src);
+    cp->part_json = part_doc;
+    cp->part = parse_part(part_doc);
+    cp->geometry_revision = new_geom_rev;
+    cp->geometry["revision"] = new_geom_rev;
+    cp->mesh["part_id"] = cp->part.id;
+    cp->mesh["geometry_key"] = compute_part_geometry_key(cp->part_json, cp->geometry, cp->mesh);
+    return cp;
+}
+
+json build_assembly_view_data(const json& input, std::size_t revision, std::size_t max_geom_rev,
+                              const std::vector<std::shared_ptr<const CompiledPart>>& parts) {
+    const auto& design = input.at("design");
+    const auto& sim = input.at("simulation");
+    const std::string dfp = fingerprint(design);
+    const std::string sfp = fingerprint(sim);
+    const std::string efp = fingerprint(input);
+
+    json parts_geom = json::array();
+    json parts_mesh = json::array();
+    json key_list = json::array();
+    std::size_t effective_geom_rev = max_geom_rev;
+    for (const auto& cp : parts) {
+        json pg = cp->geometry;
+        pg["part_id"] = cp->part.id;
+        parts_geom.push_back(std::move(pg));
+        parts_mesh.push_back(cp->mesh);
+        key_list.push_back(cp->mesh.at("geometry_key"));
+        effective_geom_rev = std::max(effective_geom_rev, cp->geometry_revision);
+    }
+
+    json data{
+        {"state", "assembly"},
+        {"revision", revision},
+        {"geometry_revision", effective_geom_rev},
+        {"design", design},
+        {"design_fingerprint", dfp},
+        {"simulation", sim},
+        {"simulation_fingerprint", sfp},
+        {"experiment_fingerprint", efp},
+        {"frame", "world_xy_midplane_z0"},
+        {"parts_geometry", std::move(parts_geom)},
+        {"parts_mesh", std::move(parts_mesh)},
+        {"assembly_geometry_key", fingerprint(key_list)},
+        {"assembly_bom", compute_assembly_bom(design, revision, dfp, parts, /*sample_mode=*/false)}
+    };
+    if (revision > 1) {
+        data["revision_fingerprint"] = fingerprint({revision, efp});
+    }
+    return data;
 }
 
 json run(const json& input, const PreparedView* view, const Publish& publish, std::stop_token stop) {
@@ -529,6 +902,11 @@ json run(const json& input, const PreparedView* view, const Publish& publish, st
                 fields(edit, {"part", "hinge"});
                 design.merge_patch(edit);
             }
+            if (design.is_object() &&
+                (design.contains("parts") || design.contains("frame_part_id") || design.contains("bom"))) {
+                throw std::invalid_argument(
+                    "单件重力试摆仅支持单个带轴零件，明确拒绝多零件/装配输入（严禁静默只计算第一件）");
+            }
             fields(design, {"part", "hinge"});
             const auto& part_data = design.at("part");
             const auto& hinge_data = design.at("hinge");
@@ -540,7 +918,7 @@ json run(const json& input, const PreparedView* view, const Publish& publish, st
                     throw std::invalid_argument("edit cannot replace stable id");
             }
             if (records.empty() || records.back().at("design").at("part") != part_data) {
-                props = view ? view->props : compile_geometry(part);
+                props = view ? view->single_part().props : compile_geometry(part);
                 geometry_revision = view ? view->data.at("geometry").at("revision").get<std::size_t>() : revision;
             }
             const auto hinge = parse_hinge(hinge_data, part, props.origin_mm);
@@ -655,21 +1033,25 @@ View prepare_view(const json& input) {
     if (input.contains("edits") && !input.at("edits").empty())
         throw std::invalid_argument("a live view requires a single design without edits");
     const auto& design = input.at("design");
+    if (design.is_object() &&
+        (design.contains("parts") || design.contains("frame_part_id") || design.contains("bom"))) {
+        throw std::invalid_argument(
+            "单件实时试摆视图仅支持单个带轴零件，明确拒绝多零件/装配输入（请改用 prepare_assembly_view）");
+    }
     fields(design, {"part", "hinge"});
-    const auto part = parse_part(design.at("part"));
-    Mesh mesh;
+    const auto cp = compile_part_artifact(design.at("part"), 1, nullptr);
+    if (cp->part.bom_id.has_value())
+        throw std::invalid_argument("part.bom_id references missing design.bom");
+    parse_hinge(design.at("hinge"), cp->part, cp->props.origin_mm);
     auto view = std::make_shared<PreparedView>();
     view->state = DesignState::hinged;
     view->input = input;
-    view->part = part;
-    view->props = compile_geometry(part, &mesh);
-    parse_hinge(design.at("hinge"), part, view->props.origin_mm);
+    view->parts.push_back(cp);
     auto& data = view->data;
-    data = metadata(design, input.at("simulation"), view->props, 1, 1);
+    data = metadata(design, input.at("simulation"), cp->props, 1, 1);
     data["state"] = "hinged";
     data["experiment_fingerprint"] = fingerprint(input);
-    data["mesh"] = {{"part_id", part.id}, {"vertices_mm", mesh.vertices_mm}, {"indices", mesh.indices}};
-    data["mesh"]["geometry_key"] = geometry_key(data);
+    data["mesh"] = cp->mesh;
     return view;
 }
 
@@ -702,25 +1084,72 @@ View prepare_part_view(const json& part_design, CompileTimings* timings) {
 
 View prepare_part_view(const json& part_design, const json& simulation_config, CompileTimings* timings) {
     json input = normalize_sim_wrapper(simulation_config);
-    const auto part = parse_part(part_design);
+    if (timings) *timings = CompileTimings{};
+    const auto cp = compile_part_artifact(part_design, 1, timings);
     input["design"] = {{"part", part_design}};
-    Mesh mesh;
-    GeometryTimings g_timings{};
     auto view = std::make_shared<PreparedView>();
     view->state = DesignState::part_only;
     view->input = input;
-    view->part = part;
-    view->props = compile_geometry(part, &mesh, timings ? &g_timings : nullptr);
-    if (timings) {
-        timings->occt_build_ms = g_timings.occt_build_ms;
-        timings->occt_mesh_ms = g_timings.occt_mesh_ms;
-    }
+    view->parts.push_back(cp);
     auto& data = view->data;
-    data = metadata(input.at("design"), input.at("simulation"), view->props, 1, 1);
+    data = metadata(input.at("design"), input.at("simulation"), cp->props, 1, 1);
     data["state"] = "part_only";
     data["experiment_fingerprint"] = fingerprint(input);
-    data["mesh"] = {{"part_id", part.id}, {"vertices_mm", mesh.vertices_mm}, {"indices", mesh.indices}};
-    data["mesh"]["geometry_key"] = geometry_key(data);
+    data["mesh"] = cp->mesh;
+    return view;
+}
+
+View prepare_assembly_view(const json& assembly_design, CompileTimings* timings) {
+    return prepare_assembly_view(assembly_design, default_simulation_config(), timings);
+}
+
+View prepare_assembly_view(const json& assembly_design, const json& simulation_config,
+                           CompileTimings* timings) {
+    json input = normalize_sim_wrapper(simulation_config);
+    fields(assembly_design, {"parts", "frame_part_id", "bom"});
+    if (!assembly_design.contains("parts") || !assembly_design.at("parts").is_array() ||
+        assembly_design.at("parts").empty())
+        throw std::invalid_argument("assembly design requires a non-empty parts array");
+
+    std::optional<BomSpec> bom;
+    if (assembly_design.contains("bom") && !assembly_design.at("bom").is_null())
+        bom = parse_bom_spec(assembly_design.at("bom"));
+
+    if (timings) *timings = CompileTimings{};
+    std::vector<std::shared_ptr<const CompiledPart>> compiled_parts;
+    std::vector<Part> parsed_parts;
+    std::set<std::string> seen_ids;
+    compiled_parts.reserve(assembly_design.at("parts").size());
+    parsed_parts.reserve(assembly_design.at("parts").size());
+
+    for (const auto& pjson : assembly_design.at("parts")) {
+        const auto cp = compile_part_artifact(pjson, 1, timings);
+        if (!seen_ids.insert(cp->part.id).second)
+            throw std::invalid_argument("duplicate part id in assembly: " + cp->part.id);
+        parsed_parts.push_back(cp->part);
+        compiled_parts.push_back(cp);
+    }
+    validate_parts_bom_refs(parsed_parts, bom);
+
+    std::string frame_id;
+    if (assembly_design.contains("frame_part_id") && !assembly_design.at("frame_part_id").is_null()) {
+        frame_id = text(assembly_design, "frame_part_id");
+        if (!seen_ids.contains(frame_id))
+            throw std::invalid_argument("illegal frame_part_id: part does not exist (" + frame_id + ")");
+    }
+
+    json normalized_design = assembly_design;
+    if (!normalized_design.contains("frame_part_id"))
+        normalized_design["frame_part_id"] = frame_id.empty() ? json(nullptr) : json(frame_id);
+
+    input["design"] = std::move(normalized_design);
+    auto view = std::make_shared<PreparedView>();
+    view->state = DesignState::assembly;
+    view->input = input;
+    view->parts = std::move(compiled_parts);
+    view->frame_part_id = std::move(frame_id);
+    view->data = build_assembly_view_data(view->input, 1, 1, view->parts);
+    validate_view(view->input, view->data);
     return view;
 }
 
@@ -731,12 +1160,47 @@ DesignState view_state(const View& view) {
 
 bool view_has_part(const View& view) {
     if (!view) throw std::invalid_argument("missing prepared view");
-    return view->state == DesignState::part_only || view->state == DesignState::hinged;
+    return !view->parts.empty();
 }
 
 bool view_has_hinge(const View& view) {
     if (!view) throw std::invalid_argument("missing prepared view");
     return view->state == DesignState::hinged;
+}
+
+bool view_is_assembly(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    return view->state == DesignState::assembly;
+}
+
+std::size_t view_part_count(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    return view->parts.size();
+}
+
+std::vector<std::string> view_part_ids(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    std::vector<std::string> ids;
+    ids.reserve(view->parts.size());
+    for (const auto& cp : view->parts) ids.push_back(cp->part.id);
+    return ids;
+}
+
+bool view_has_part_id(const View& view, const std::string& part_id) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    return view->find_part(part_id) != nullptr;
+}
+
+std::string view_frame_part_id(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    return view->frame_part_id;
+}
+
+json view_assembly_bom(const View& view, bool sample_mode) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    const auto rev = view->data.at("revision").get<std::size_t>();
+    const auto dfp = view->data.at("design_fingerprint").get<std::string>();
+    return compute_assembly_bom(view->input.at("design"), rev, dfp, view->parts, sample_mode);
 }
 
 void validate_outline(const json& outline_mm) {
@@ -754,14 +1218,33 @@ void validate_outline(const json& outline_mm) {
 
 bool point_in_part_interior(const View& view, double x_mm, double y_mm) {
     if (!view || !view_has_part(view)) return false;
+    const auto& cp = view->single_part();
     const auto local = pose_world_to_local_mm(
-        view->part.pose, {x_mm, y_mm, view->part.pose.position_mm[2]});
-    return point_in_part_strict(view->part, local[0], local[1]);
+        cp.part.pose, {x_mm, y_mm, cp.part.pose.position_mm[2]});
+    return point_in_part_strict(cp.part, local[0], local[1]);
 }
 
 bool point_in_part_local_interior(const View& view, double local_x_mm, double local_y_mm) {
     if (!view || !view_has_part(view)) return false;
-    return point_in_part_strict(view->part, local_x_mm, local_y_mm);
+    const auto& cp = view->single_part();
+    return point_in_part_strict(cp.part, local_x_mm, local_y_mm);
+}
+
+bool point_in_part_interior(const View& view, const std::string& part_id, double x_mm, double y_mm) {
+    if (!view) return false;
+    const auto* cp = view->find_part(part_id);
+    if (!cp) return false;
+    const auto local = pose_world_to_local_mm(
+        cp->part.pose, {x_mm, y_mm, cp->part.pose.position_mm[2]});
+    return point_in_part_strict(cp->part, local[0], local[1]);
+}
+
+bool point_in_part_local_interior(const View& view, const std::string& part_id,
+                                  double local_x_mm, double local_y_mm) {
+    if (!view) return false;
+    const auto* cp = view->find_part(part_id);
+    if (!cp) return false;
+    return point_in_part_strict(cp->part, local_x_mm, local_y_mm);
 }
 
 std::array<double, 3> local_to_world_mm(const PartPose& pose, std::array<double, 3> local_mm) {
@@ -774,7 +1257,15 @@ std::array<double, 3> world_to_local_mm(const PartPose& pose, std::array<double,
 
 PartPose view_part_pose(const View& view) {
     if (!view || !view_has_part(view)) return PartPose{};
-    return PartPose{view->part.pose.position_mm, view->part.pose.rotation_deg};
+    const auto& cp = view->single_part();
+    return PartPose{cp.part.pose.position_mm, cp.part.pose.rotation_deg};
+}
+
+PartPose view_part_pose(const View& view, const std::string& part_id) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    const auto* cp = view->find_part(part_id);
+    if (!cp) throw std::invalid_argument("unknown part_id: " + part_id);
+    return PartPose{cp->part.pose.position_mm, cp->part.pose.rotation_deg};
 }
 
 const json& view_data(const View& view) {
@@ -804,8 +1295,68 @@ void validate_view(const json& input, const json& data) {
         throw std::invalid_argument("mesh, design or experiment identity mismatch");
     if (state == "empty") {
         if (!input.at("design").is_object() || !input.at("design").empty() ||
-            data.contains("geometry") || data.contains("mesh"))
+            data.contains("geometry") || data.contains("mesh") ||
+            data.contains("parts_geometry") || data.contains("parts_mesh"))
             throw std::invalid_argument("empty view cannot carry part, hinge, geometry or mesh");
+        return;
+    }
+    if (state == "assembly") {
+        if (data.contains("geometry") || data.contains("mesh"))
+            throw std::invalid_argument("assembly view cannot expose single-part geometry or mesh");
+        const auto& design = input.at("design");
+        fields(design, {"parts", "frame_part_id", "bom"});
+        if (!design.contains("parts") || !design.at("parts").is_array() || design.at("parts").empty())
+            throw std::invalid_argument("assembly design requires non-empty parts array");
+        const auto& parts_arr = design.at("parts");
+        const auto& pg_arr = data.at("parts_geometry");
+        const auto& pm_arr = data.at("parts_mesh");
+        const auto& top_geom_rev = data.at("geometry_revision");
+        if (!pg_arr.is_array() || !pm_arr.is_array() ||
+            pg_arr.size() != parts_arr.size() || pm_arr.size() != parts_arr.size() ||
+            !top_geom_rev.is_number_integer() || top_geom_rev.get<std::int64_t>() < 1 ||
+            top_geom_rev.get<std::int64_t>() > revision.get<std::int64_t>())
+            throw std::invalid_argument("assembly geometry/mesh array mismatch");
+
+        std::set<std::string> seen_ids;
+        std::vector<Part> parsed_parts;
+        parsed_parts.reserve(parts_arr.size());
+        json key_list = json::array();
+        for (std::size_t i = 0; i < parts_arr.size(); ++i) {
+            const auto& pjson = parts_arr.at(i);
+            const auto parsed = parse_part(pjson);
+            if (!seen_ids.insert(parsed.id).second)
+                throw std::invalid_argument("duplicate part id in assembly view: " + parsed.id);
+            parsed_parts.push_back(parsed);
+
+            const auto& pg = pg_arr.at(i);
+            const auto& pm = pm_arr.at(i);
+            const auto& pg_rev = pg.at("revision");
+            if (!pg_rev.is_number_integer() || pg_rev.get<std::int64_t>() < 1 ||
+                pg_rev.get<std::int64_t>() > top_geom_rev.get<std::int64_t>() ||
+                pg.value("solid_count", 0) != 1 || !pg.value("brep_valid", false) ||
+                pg.at("part_id") != parsed.id || pm.at("part_id") != parsed.id)
+                throw std::invalid_argument("assembly part geometry/mesh identity mismatch");
+            json core = pg;
+            core.erase("part_id");
+            if (pm.at("geometry_key") != compute_part_geometry_key(pjson, core, pm))
+                throw std::invalid_argument("assembly part geometry_key mismatch");
+            key_list.push_back(pm.at("geometry_key"));
+        }
+        if (data.at("assembly_geometry_key") != fingerprint(key_list))
+            throw std::invalid_argument("assembly_geometry_key mismatch");
+        if (design.contains("frame_part_id") && !design.at("frame_part_id").is_null()) {
+            const std::string fid = text(design, "frame_part_id");
+            if (!seen_ids.contains(fid))
+                throw std::invalid_argument("assembly frame_part_id is dangling: " + fid);
+        }
+        std::optional<BomSpec> bom;
+        if (design.contains("bom") && !design.at("bom").is_null())
+            bom = parse_bom_spec(design.at("bom"));
+        validate_parts_bom_refs(parsed_parts, bom);
+        if (!data.contains("assembly_bom") || !data.at("assembly_bom").is_object() ||
+            data.at("assembly_bom").at("design_revision") != revision ||
+            data.at("assembly_bom").at("design_fingerprint") != data.at("design_fingerprint"))
+            throw std::invalid_argument("assembly_bom revision/fingerprint mismatch");
         return;
     }
     if (state != "part_only" && state != "hinged")
@@ -829,17 +1380,12 @@ void validate_view(const json& input, const json& data) {
 }
 
 struct History::State {
-    struct CompiledPart {
-        Part part;
-        MassProperties props;
-        json geometry;
-        json mesh;
-        std::size_t geometry_revision = 0;
-    };
     struct Entry {
         DesignState state = DesignState::empty;
         json input;
-        std::shared_ptr<const CompiledPart> compiled;
+        std::vector<std::shared_ptr<const CompiledPart>> parts;
+        std::string frame_part_id;
+        std::size_t geometry_revision = 0;
     };
 
     View current;
@@ -851,34 +1397,40 @@ struct History::State {
     std::size_t part_serial = 0;
     std::size_t hinge_serial = 0;
 
+    static std::size_t parse_serial(const std::string& id, std::string_view prefix) {
+        if (!id.starts_with(prefix)) return 0;
+        std::size_t val = 0;
+        const auto sv = std::string_view(id).substr(prefix.size());
+        if (sv.empty()) return 0;
+        const auto [end, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val);
+        return (ec == std::errc{} && end == sv.data() + sv.size()) ? val : 0;
+    }
+
     explicit State(View initial) {
         current = std::move(initial);
         current_entry.state = current->state;
         current_entry.input = current->input;
+        current_entry.parts = current->parts;
+        current_entry.frame_part_id = current->frame_part_id;
         revision_serial = current->data.at("revision").get<std::size_t>();
-        if (current->state != DesignState::empty) {
-            auto c = std::make_shared<CompiledPart>();
-            c->part = current->part;
-            c->props = current->props;
-            c->geometry = current->data.at("geometry");
-            c->mesh = current->data.at("mesh");
-            c->geometry_revision = c->geometry.at("revision").get<std::size_t>();
-            geom_serial = std::max(geom_serial, c->geometry_revision);
-            issued_part_ids.insert(c->part.id);
-            auto parse_serial = [](const std::string& id, std::string_view prefix) -> std::size_t {
-                if (!id.starts_with(prefix)) return 0;
-                std::size_t val = 0;
-                const auto sv = std::string_view(id).substr(prefix.size());
-                if (sv.empty()) return 0;
-                const auto [end, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val);
-                return (ec == std::errc{} && end == sv.data() + sv.size()) ? val : 0;
-            };
-            part_serial = std::max(part_serial, parse_serial(c->part.id, "part-"));
+        if (current->state == DesignState::assembly) {
+            current_entry.geometry_revision = current->data.at("geometry_revision").get<std::size_t>();
+            geom_serial = std::max(geom_serial, current_entry.geometry_revision);
+            for (const auto& cp : current->parts) {
+                geom_serial = std::max(geom_serial, cp->geometry_revision);
+                issued_part_ids.insert(cp->part.id);
+                part_serial = std::max(part_serial, parse_serial(cp->part.id, "part-"));
+            }
+        } else if (current->state != DesignState::empty) {
+            const auto& cp = current->single_part();
+            current_entry.geometry_revision = cp.geometry_revision;
+            geom_serial = std::max(geom_serial, cp.geometry_revision);
+            issued_part_ids.insert(cp.part.id);
+            part_serial = std::max(part_serial, parse_serial(cp.part.id, "part-"));
             if (current->state == DesignState::hinged && current->input.at("design").contains("hinge")) {
                 const auto hid = current->input.at("design").at("hinge").at("id").get<std::string>();
                 hinge_serial = std::max(hinge_serial, parse_serial(hid, "pin-"));
             }
-            current_entry.compiled = std::move(c);
         }
     }
 
@@ -886,6 +1438,8 @@ struct History::State {
         auto view = std::make_shared<PreparedView>();
         view->state = entry.state;
         view->input = entry.input;
+        view->parts = entry.parts;
+        view->frame_part_id = entry.frame_part_id;
         const auto& design = view->input.at("design");
         const auto& sim = view->input.at("simulation");
         if (entry.state == DesignState::empty) {
@@ -899,10 +1453,15 @@ struct History::State {
                 {"experiment_fingerprint", fingerprint(view->input)},
                 {"frame", "world_xy_midplane_z0"}
             };
+            if (next_revision > 1) {
+                view->data["revision_fingerprint"] =
+                    fingerprint({next_revision, view->data.at("experiment_fingerprint")});
+            }
+        } else if (entry.state == DesignState::assembly) {
+            view->data = build_assembly_view_data(view->input, next_revision,
+                                                  entry.geometry_revision, entry.parts);
         } else {
-            const auto& c = *entry.compiled;
-            view->part = c.part;
-            view->props = c.props;
+            const auto& c = *entry.parts.at(0);
             view->data = {
                 {"state", entry.state == DesignState::part_only ? "part_only" : "hinged"},
                 {"revision", next_revision},
@@ -915,10 +1474,10 @@ struct History::State {
                 {"frame", "world_xy_midplane_z0"},
                 {"mesh", c.mesh}
             };
-        }
-        if (next_revision > 1) {
-            view->data["revision_fingerprint"] =
-                fingerprint({next_revision, view->data.at("experiment_fingerprint")});
+            if (next_revision > 1) {
+                view->data["revision_fingerprint"] =
+                    fingerprint({next_revision, view->data.at("experiment_fingerprint")});
+            }
         }
         validate_view(view->input, view->data);
         return view;
@@ -975,30 +1534,22 @@ PreparedPartCommit History::prepare_part_commit(const View& base, const View& ca
         throw std::invalid_argument("stale design base");
     if (!candidate || candidate->state != DesignState::part_only)
         throw std::invalid_argument("candidate must be a compiled part without hinge");
-    const std::string part_id = candidate->part.id;
+    const auto& src_cp = candidate->single_part();
+    const std::string part_id = src_cp.part.id;
     if (state->issued_part_ids.contains(part_id))
         throw std::invalid_argument("new creation must use a fresh part id");
+    if (src_cp.part.bom_id.has_value())
+        throw std::invalid_argument("part.bom_id references missing design.bom");
 
     const auto next_geom_rev = state->geom_serial + 1;
-    auto compiled = std::make_shared<State::CompiledPart>();
-    compiled->part = candidate->part;
-    compiled->props = candidate->props;
-    compiled->geometry = candidate->data.at("geometry");
-    compiled->geometry["revision"] = next_geom_rev;
-    compiled->geometry_revision = next_geom_rev;
-    compiled->mesh = candidate->data.at("mesh");
+    auto compiled = rekey_compiled_part(src_cp, candidate->input.at("design").at("part"), next_geom_rev);
 
     State::Entry next;
     next.state = DesignState::part_only;
     next.input = state->current_entry.input;
-    next.input["design"] = {{"part", candidate->input.at("design").at("part")}};
-    json key_probe{
-        {"design", next.input.at("design")},
-        {"geometry", compiled->geometry},
-        {"mesh", compiled->mesh}
-    };
-    compiled->mesh["geometry_key"] = geometry_key(key_probe);
-    next.compiled = std::move(compiled);
+    next.input["design"] = {{"part", compiled->part_json}};
+    next.parts = {std::move(compiled)};
+    next.geometry_revision = next_geom_rev;
 
     auto impl = std::make_shared<PreparedPartCommit::Impl>();
     impl->owner = state;
@@ -1009,9 +1560,288 @@ PreparedPartCommit History::prepare_part_commit(const View& base, const View& ca
     after.future.clear();
     after.commit_entry(std::move(next), after.past);
     after.geom_serial = next_geom_rev;
-    ++after.part_serial;
+    after.part_serial = std::max(after.part_serial + 1, State::parse_serial(part_id, "part-"));
     impl->view = after.current;
     return PreparedPartCommit{std::move(impl)};
+}
+
+PreparedPartCommit History::prepare_add_part(const View& base, const View& candidate) const {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    if (!candidate || candidate->state != DesignState::part_only)
+        throw std::invalid_argument("candidate must be a compiled part without hinge");
+    if (base->state == DesignState::empty) {
+        return prepare_part_commit(base, candidate);
+    }
+
+    const auto& src_cp = candidate->single_part();
+    const std::string part_id = src_cp.part.id;
+    if (state->issued_part_ids.contains(part_id) || base->find_part(part_id) != nullptr)
+        throw std::invalid_argument("duplicate or reused part id: " + part_id);
+
+    const auto next_geom_rev = state->geom_serial + 1;
+    auto compiled = rekey_compiled_part(src_cp, candidate->input.at("design").at("part"), next_geom_rev);
+
+    State::Entry next;
+    next.state = DesignState::assembly;
+    next.input = state->current_entry.input;
+    next.parts = state->current_entry.parts;
+    next.parts.push_back(compiled);
+    next.frame_part_id = state->current_entry.frame_part_id;
+    next.geometry_revision = next_geom_rev;
+
+    json parts_arr = json::array();
+    for (const auto& cp : next.parts) parts_arr.push_back(cp->part_json);
+    json next_design{
+        {"parts", std::move(parts_arr)},
+        {"frame_part_id", next.frame_part_id.empty() ? json(nullptr) : json(next.frame_part_id)}
+    };
+    if (state->current_entry.state == DesignState::assembly &&
+        state->current_entry.input.at("design").contains("bom")) {
+        next_design["bom"] = state->current_entry.input.at("design").at("bom");
+    }
+    next.input["design"] = std::move(next_design);
+
+    auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->owner = state;
+    impl->base = base;
+    impl->successor = std::make_shared<State>(*state);
+    auto& after = *impl->successor;
+    after.issued_part_ids.insert(part_id);
+    after.future.clear();
+    after.commit_entry(std::move(next), after.past);
+    after.geom_serial = next_geom_rev;
+    after.part_serial = std::max(after.part_serial + 1, State::parse_serial(part_id, "part-"));
+    impl->view = after.current;
+    return PreparedPartCommit{std::move(impl)};
+}
+
+PreparedPartCommit History::prepare_duplicate_part(const View& base, const std::string& source_part_id,
+                                                   const DuplicatePartOptions& options,
+                                                   CompileTimings* timings) const {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    if (!view_has_part(base))
+        throw std::invalid_argument("cannot duplicate part on empty stage");
+    const auto* src = base->find_part(source_part_id);
+    if (!src)
+        throw std::invalid_argument("cannot duplicate unknown part_id: " + source_part_id);
+    for (double d : options.offset_mm) {
+        if (!std::isfinite(d))
+            throw std::invalid_argument("duplicate offset_mm must be finite");
+    }
+
+    const std::string new_id = options.new_part_id.empty() ? next_part_id() : options.new_part_id;
+    validate_utf8_text(new_id, "new_part_id");
+    if (state->issued_part_ids.contains(new_id) || base->find_part(new_id) != nullptr)
+        throw std::invalid_argument("duplicate or reused part id: " + new_id);
+
+    json copy_json = src->part_json;
+    copy_json["id"] = new_id;
+    copy_json["copied_from_id"] = source_part_id;
+    if (!copy_json.contains("bom_id") && !copy_json.contains("definition_id")) {
+        copy_json["definition_id"] = src->part.id;
+    }
+    if (options.new_name.has_value()) {
+        validate_utf8_text(*options.new_name, "new_name");
+        copy_json["name"] = *options.new_name;
+    }
+    const Pose& sp = src->part.pose;
+    const Vec3 new_pos{
+        sp.position_mm[0] + options.offset_mm[0],
+        sp.position_mm[1] + options.offset_mm[1],
+        sp.position_mm[2] + options.offset_mm[2]
+    };
+    for (double c : new_pos) {
+        if (!std::isfinite(c)) throw std::invalid_argument("duplicated pose overflows coordinates");
+    }
+    copy_json["pose"] = {
+        {"position_mm", {exact_json_number(new_pos[0]), exact_json_number(new_pos[1]),
+                         exact_json_number(new_pos[2])}},
+        {"rotation_deg", exact_json_number(sp.rotation_deg)}
+    };
+
+    auto candidate = prepare_part_view(copy_json, state->current_entry.input, timings);
+    return prepare_add_part(base, candidate);
+}
+
+PreparedPartCommit History::prepare_delete_part(const View& base, const std::string& part_id) const {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    if (!view_has_part(base))
+        throw std::invalid_argument("cannot delete part on empty stage");
+    if (!base->find_part(part_id))
+        throw std::invalid_argument("cannot delete unknown part_id: " + part_id);
+
+    std::vector<std::shared_ptr<const CompiledPart>> remaining;
+    remaining.reserve(state->current_entry.parts.size());
+    for (const auto& cp : state->current_entry.parts) {
+        if (cp->part.id != part_id) remaining.push_back(cp);
+    }
+
+    State::Entry next;
+    next.input = state->current_entry.input;
+    if (remaining.empty()) {
+        next.state = DesignState::empty;
+        next.input["design"] = json::object();
+        next.parts.clear();
+        next.frame_part_id.clear();
+        next.geometry_revision = 0;
+    } else {
+        next.state = DesignState::assembly;
+        next.parts = std::move(remaining);
+        next.frame_part_id = (state->current_entry.frame_part_id == part_id)
+            ? std::string{}
+            : state->current_entry.frame_part_id;
+        std::size_t max_gr = 1;
+        json parts_arr = json::array();
+        for (const auto& cp : next.parts) {
+            max_gr = std::max(max_gr, cp->geometry_revision);
+            parts_arr.push_back(cp->part_json);
+        }
+        next.geometry_revision = max_gr;
+        json next_design{
+            {"parts", std::move(parts_arr)},
+            {"frame_part_id", next.frame_part_id.empty() ? json(nullptr) : json(next.frame_part_id)}
+        };
+        if (state->current_entry.state == DesignState::assembly &&
+            state->current_entry.input.at("design").contains("bom")) {
+            next_design["bom"] = state->current_entry.input.at("design").at("bom");
+        }
+        next.input["design"] = std::move(next_design);
+    }
+
+    auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->owner = state;
+    impl->base = base;
+    impl->successor = std::make_shared<State>(*state);
+    auto& after = *impl->successor;
+    // Keep part_id in issued_part_ids permanently so deleted IDs are never reused!
+    after.future.clear();
+    after.commit_entry(std::move(next), after.past);
+    impl->view = after.current;
+    return PreparedPartCommit{std::move(impl)};
+}
+
+PreparedPartCommit History::prepare_set_frame(const View& base, const std::string& part_id) const {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    if (base->state == DesignState::empty)
+        throw std::invalid_argument("cannot designate frame on empty stage");
+    if (!part_id.empty()) {
+        validate_utf8_text(part_id, "frame_part_id");
+        if (!base->find_part(part_id))
+            throw std::invalid_argument("illegal frame_part_id: part does not exist (" + part_id + ")");
+    }
+    if (base->state == DesignState::assembly && base->frame_part_id == part_id)
+        throw std::invalid_argument("frame designation unchanged");
+    if (base->state != DesignState::assembly && part_id.empty())
+        throw std::invalid_argument("no frame designated to clear");
+
+    State::Entry next;
+    next.state = DesignState::assembly;
+    next.input = state->current_entry.input;
+    next.parts = state->current_entry.parts;
+    next.frame_part_id = part_id;
+    std::size_t max_gr = 1;
+    json parts_arr = json::array();
+    for (const auto& cp : next.parts) {
+        max_gr = std::max(max_gr, cp->geometry_revision);
+        parts_arr.push_back(cp->part_json);
+    }
+    next.geometry_revision = max_gr;
+    json next_design{
+        {"parts", std::move(parts_arr)},
+        {"frame_part_id", next.frame_part_id.empty() ? json(nullptr) : json(next.frame_part_id)}
+    };
+    if (state->current_entry.state == DesignState::assembly &&
+        state->current_entry.input.at("design").contains("bom")) {
+        next_design["bom"] = state->current_entry.input.at("design").at("bom");
+    }
+    next.input["design"] = std::move(next_design);
+
+    auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->owner = state;
+    impl->base = base;
+    impl->successor = std::make_shared<State>(*state);
+    auto& after = *impl->successor;
+    after.future.clear();
+    after.commit_entry(std::move(next), after.past);
+    impl->view = after.current;
+    return PreparedPartCommit{std::move(impl)};
+}
+
+PreparedPartCommit History::prepare_set_bom(const View& base, const json& bom_doc) const {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    if (base->state == DesignState::empty)
+        throw std::invalid_argument("cannot set BOM on empty stage");
+
+    std::optional<BomSpec> bom;
+    if (!bom_doc.is_null()) bom = parse_bom_spec(bom_doc);
+    std::vector<Part> parsed_parts;
+    parsed_parts.reserve(state->current_entry.parts.size());
+    for (const auto& cp : state->current_entry.parts) parsed_parts.push_back(cp->part);
+    validate_parts_bom_refs(parsed_parts, bom);
+
+    State::Entry next;
+    next.state = DesignState::assembly;
+    next.input = state->current_entry.input;
+    next.parts = state->current_entry.parts;
+    next.frame_part_id = state->current_entry.frame_part_id;
+    std::size_t max_gr = 1;
+    json parts_arr = json::array();
+    for (const auto& cp : next.parts) {
+        max_gr = std::max(max_gr, cp->geometry_revision);
+        parts_arr.push_back(cp->part_json);
+    }
+    next.geometry_revision = max_gr;
+    json next_design{
+        {"parts", std::move(parts_arr)},
+        {"frame_part_id", next.frame_part_id.empty() ? json(nullptr) : json(next.frame_part_id)}
+    };
+    if (!bom_doc.is_null()) next_design["bom"] = bom_doc;
+    if (state->current_entry.state == DesignState::assembly &&
+        state->current_entry.input.at("design") == next_design)
+        throw std::invalid_argument("BOM unchanged");
+    next.input["design"] = std::move(next_design);
+
+    auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->owner = state;
+    impl->base = base;
+    impl->successor = std::make_shared<State>(*state);
+    auto& after = *impl->successor;
+    after.future.clear();
+    after.commit_entry(std::move(next), after.past);
+    impl->view = after.current;
+    return PreparedPartCommit{std::move(impl)};
+}
+
+void History::add_part(const View& base, const json& part_design, CompileTimings* timings) {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    auto candidate = prepare_part_view(part_design, state->current_entry.input, timings);
+    publish_part_commit(prepare_add_part(base, candidate));
+}
+
+std::string History::duplicate_part(const View& base, const std::string& source_part_id,
+                                    const DuplicatePartOptions& options, CompileTimings* timings) {
+    auto prepared = prepare_duplicate_part(base, source_part_id, options, timings);
+    const auto new_ids = view_part_ids(prepared.view());
+    publish_part_commit(prepared);
+    return new_ids.back();
+}
+
+void History::delete_part(const View& base, const std::string& part_id) {
+    publish_part_commit(prepare_delete_part(base, part_id));
+}
+
+void History::set_frame(const View& base, const std::string& part_id) {
+    publish_part_commit(prepare_set_frame(base, part_id));
+}
+
+void History::set_bom(const View& base, const json& bom_doc) {
+    publish_part_commit(prepare_set_bom(base, bom_doc));
 }
 
 PreparedPartCommit History::prepare_navigation(bool undo) const {
@@ -1059,11 +1889,105 @@ PartEditResult History::prepare_part_edit(const View& base, const View& candidat
         throw std::invalid_argument("cannot edit part on empty stage");
     if (!candidate || candidate->state != DesignState::part_only)
         throw std::invalid_argument("candidate must be a compiled part without hinge");
-    if (candidate->part.id != base->part.id)
-        throw std::invalid_argument("part edit must preserve stable part id");
 
-    const auto& bp = base->part;
-    const auto& cp = candidate->part;
+    const auto& cand_cp = candidate->single_part();
+    const auto& cp = cand_cp.part;
+
+    if (base->state == DesignState::assembly) {
+        std::size_t target_idx = base->parts.size();
+        for (std::size_t i = 0; i < base->parts.size(); ++i) {
+            if (base->parts[i]->part.id == cp.id) {
+                target_idx = i;
+                break;
+            }
+        }
+        if (target_idx == base->parts.size())
+            throw std::invalid_argument("unknown part id for edit: " + cp.id);
+
+        const auto& base_cp = *base->parts[target_idx];
+        const auto& bp = base_cp.part;
+        const bool geom_or_mat_changed =
+            bp.outline_mm != cp.outline_mm ||
+            bp.cuts_mm != cp.cuts_mm ||
+            bp.thickness_mm != cp.thickness_mm ||
+            bp.density_kg_m3 != cp.density_kg_m3 ||
+            bp.density_source != cp.density_source;
+        const bool pose_changed =
+            bp.pose.position_mm != cp.pose.position_mm ||
+            bp.pose.rotation_deg != cp.pose.rotation_deg;
+        const bool meta_changed =
+            bp.name != cp.name ||
+            bp.part_number != cp.part_number ||
+            bp.category != cp.category ||
+            bp.bom_id != cp.bom_id ||
+            bp.definition_id != cp.definition_id ||
+            bp.is_example != cp.is_example ||
+            bp.copied_from_id != cp.copied_from_id;
+        if (!geom_or_mat_changed && !pose_changed && !meta_changed)
+            throw std::invalid_argument("part edit made no change");
+
+        const auto next_geom_rev = state->geom_serial + 1;
+        json next_part_json = candidate->input.at("design").at("part");
+        // When an unlinked copy (or original with copies) diverges in physical shape/material,
+        // fork its definition_id so BOM reflects two distinct physical kinds while leaving
+        // untouched parts byte-identical!
+        if (geom_or_mat_changed && !cp.bom_id.has_value()) {
+            const std::string cur_def = cp.definition_id.value_or(cp.id);
+            bool shared_with_other = false;
+            for (std::size_t i = 0; i < base->parts.size(); ++i) {
+                if (i == target_idx) continue;
+                const auto& op = base->parts[i]->part;
+                if (!op.bom_id.has_value() && op.definition_id.value_or(op.id) == cur_def) {
+                    shared_with_other = true;
+                    break;
+                }
+            }
+            if (shared_with_other) {
+                next_part_json["definition_id"] = std::format("{}-g{}", cp.id, next_geom_rev);
+            }
+        }
+
+        auto compiled = rekey_compiled_part(cand_cp, next_part_json, next_geom_rev);
+        State::Entry next;
+        next.state = DesignState::assembly;
+        next.input = state->current_entry.input;
+        next.parts = state->current_entry.parts;
+        next.parts[target_idx] = compiled;
+        next.frame_part_id = state->current_entry.frame_part_id;
+        next.geometry_revision = next_geom_rev;
+
+        json parts_arr = json::array();
+        for (const auto& item : next.parts) parts_arr.push_back(item->part_json);
+        json next_design{
+            {"parts", std::move(parts_arr)},
+            {"frame_part_id", next.frame_part_id.empty() ? json(nullptr) : json(next.frame_part_id)}
+        };
+        if (state->current_entry.input.at("design").contains("bom")) {
+            next_design["bom"] = state->current_entry.input.at("design").at("bom");
+        }
+        next.input["design"] = std::move(next_design);
+
+        auto impl = std::make_shared<PreparedPartCommit::Impl>();
+        impl->owner = state;
+        impl->base = base;
+        impl->successor = std::make_shared<State>(*state);
+        auto& after = *impl->successor;
+        after.future.clear();
+        after.commit_entry(std::move(next), after.past);
+        after.geom_serial = next_geom_rev;
+        impl->view = after.current;
+        PartEditResult res{};
+        res.commit = PreparedPartCommit{std::move(impl)};
+        return res;
+    }
+
+    const auto& base_cp = base->single_part();
+    const auto& bp = base_cp.part;
+    if (cp.id != bp.id)
+        throw std::invalid_argument("part edit must preserve stable part id");
+    if (cp.bom_id.has_value())
+        throw std::invalid_argument("part.bom_id references missing design.bom");
+
     const bool unchanged =
         bp.outline_mm == cp.outline_mm &&
         bp.cuts_mm == cp.cuts_mm &&
@@ -1071,30 +1995,26 @@ PartEditResult History::prepare_part_edit(const View& base, const View& candidat
         bp.density_kg_m3 == cp.density_kg_m3 &&
         bp.density_source == cp.density_source &&
         bp.pose.position_mm == cp.pose.position_mm &&
-        bp.pose.rotation_deg == cp.pose.rotation_deg;
+        bp.pose.rotation_deg == cp.pose.rotation_deg &&
+        bp.name == cp.name &&
+        bp.part_number == cp.part_number &&
+        bp.category == cp.category &&
+        bp.bom_id == cp.bom_id &&
+        bp.definition_id == cp.definition_id &&
+        bp.is_example == cp.is_example &&
+        bp.copied_from_id == cp.copied_from_id;
     if (unchanged)
         throw std::invalid_argument("part edit made no change");
 
     const auto next_geom_rev = state->geom_serial + 1;
-    auto compiled = std::make_shared<State::CompiledPart>();
-    compiled->part = candidate->part;
-    compiled->props = candidate->props;
-    compiled->geometry = candidate->data.at("geometry");
-    compiled->geometry["revision"] = next_geom_rev;
-    compiled->geometry_revision = next_geom_rev;
-    compiled->mesh = candidate->data.at("mesh");
+    auto compiled = rekey_compiled_part(cand_cp, candidate->input.at("design").at("part"), next_geom_rev);
 
     State::Entry next;
     next.state = DesignState::part_only;
     next.input = state->current_entry.input;
-    next.input["design"] = {{"part", candidate->input.at("design").at("part")}};
-    json key_probe{
-        {"design", next.input.at("design")},
-        {"geometry", compiled->geometry},
-        {"mesh", compiled->mesh}
-    };
-    compiled->mesh["geometry_key"] = geometry_key(key_probe);
-    next.compiled = std::move(compiled);
+    next.input["design"] = {{"part", compiled->part_json}};
+    next.parts = {compiled};
+    next.geometry_revision = next_geom_rev;
 
     PartEditResult res{};
     if (base->state == DesignState::hinged) {
@@ -1142,7 +2062,7 @@ PartEditResult History::prepare_part_edit(const View& base, const View& candidat
                                                 exact_json_number(local_pivot[2])};
                 next_hinge["attachment"] = was_part_face ? "part_face" : "external_assumption";
             }
-            parse_hinge(next_hinge, next.compiled->part, next.compiled->props.origin_mm);
+            parse_hinge(next_hinge, compiled->part, compiled->props.origin_mm);
             next.input["design"]["hinge"] = std::move(next_hinge);
             next.state = DesignState::hinged;
             res.hinge_preserved = true;
@@ -1182,9 +2102,12 @@ PartEditResult History::edit_part(const View& base, const json& part_design,
 void History::place_hinge(const View& base, Vec3 pivot_mm, const std::string& hinge_id) {
     if (!state || !base || base != current())
         throw std::invalid_argument("stale design base");
+    if (state->current_entry.state == DesignState::assembly)
+        throw std::invalid_argument("多零件装配不支持单件试摆轴，零件间连接将在 M2.5 提供");
     if (state->current_entry.state != DesignState::part_only)
         throw std::invalid_argument("first hinge placement requires a part without an existing hinge");
-    const auto& part = state->current_entry.compiled->part;
+    const auto& cp = *state->current_entry.parts.at(0);
+    const auto& part = cp.part;
     const auto local_pivot = pose_world_to_local_mm(part.pose, pivot_mm);
     if (!std::isfinite(pivot_mm[2]) || std::abs(local_pivot[2]) > 1e-9)
         throw std::invalid_argument("first hinge pivot must lie on part midplane");
@@ -1212,7 +2135,7 @@ void History::place_hinge(const View& base, Vec3 pivot_mm, const std::string& hi
     }
     next.input["design"]["hinge"] = std::move(hinge_doc);
     // Verify hinge parses cleanly before publishing.
-    parse_hinge(next.input.at("design").at("hinge"), next.compiled->part, next.compiled->props.origin_mm);
+    parse_hinge(next.input.at("design").at("hinge"), cp.part, cp.props.origin_mm);
     state->commit_entry(std::move(next), state->past);
     state->future.clear();
     ++state->hinge_serial;
@@ -1220,7 +2143,9 @@ void History::place_hinge(const View& base, Vec3 pivot_mm, const std::string& hi
 
 void validate_pivot(const View& base, Vec3 pivot_mm) {
     if (!base || !view_has_part(base)) throw std::invalid_argument("missing part design");
-    const auto& props = base->props;
+    if (base->state == DesignState::assembly || base->parts.size() != 1)
+        throw std::invalid_argument("多零件装配不支持单件试摆轴校验，严禁静默只检查第一件");
+    const auto& props = base->single_part().props;
     Vec3 local_m;
     for (int i = 0; i < 3; ++i) {
         if (!std::isfinite(pivot_mm[i])) throw std::invalid_argument("pivot_mm must be finite");
@@ -1265,8 +2190,11 @@ bool different_axis(const View& base, Vec3 old, Vec3 pivot_mm) {
 
 namespace {
 json build_moved_pivot_json(const View& base, Vec3 pivot_mm, bool& changed) {
-    if (!base || base->state != DesignState::hinged)
+    if (!base || base->state == DesignState::assembly)
+        throw std::invalid_argument("多零件装配不支持单件移轴，严禁静默只处理第一件");
+    if (base->state != DesignState::hinged)
         throw std::invalid_argument("cannot move hinge before placing one");
+    const auto& cp = base->single_part();
     const auto& old_json = base->input.at("design").at("hinge").at("pivot_mm");
     const auto old = old_json.get<Vec3>();
     if (!different_axis(base, old, pivot_mm)) {
@@ -1283,18 +2211,18 @@ json build_moved_pivot_json(const View& base, Vec3 pivot_mm, bool& changed) {
     candidate_hinge["pivot_mm"] = next_pivot;
     if (candidate_hinge.contains("local_pivot_mm") || candidate_hinge.contains("attachment")) {
         const auto next_world = next_pivot.get<Vec3>();
-        const auto lp = pose_world_to_local_mm(base->part.pose, next_world);
+        const auto lp = pose_world_to_local_mm(cp.part.pose, next_world);
         if (candidate_hinge.contains("local_pivot_mm")) {
             candidate_hinge["local_pivot_mm"] = {exact_json_number(lp[0]),
                                                  exact_json_number(lp[1]),
                                                  exact_json_number(lp[2])};
         }
         if (candidate_hinge.contains("attachment")) {
-            const bool inside = std::abs(lp[2]) <= 1e-6 && point_in_part_strict(base->part, lp[0], lp[1]);
+            const bool inside = std::abs(lp[2]) <= 1e-6 && point_in_part_strict(cp.part, lp[0], lp[1]);
             candidate_hinge["attachment"] = inside ? "part_face" : "external_assumption";
         }
     }
-    parse_hinge(candidate_hinge, base->part, base->props.origin_mm);
+    parse_hinge(candidate_hinge, cp.part, cp.props.origin_mm);
     changed = true;
     return candidate_hinge;
 }
@@ -1316,6 +2244,9 @@ ComparisonEligibility check_comparison_base(const View& base) {
     if (!base) return {false, "当前不存在有效正式作品（View 为空）"};
     if (base->state == DesignState::empty)
         return {false, "空白试验台无法进入支点比较：请先创建零件并放置第一根试摆轴"};
+    if (base->state == DesignState::assembly || base->parts.size() != 1)
+        return {false, std::format("多零件装配（共 {} 件）不支持单件支点比较，严禁静默只计算第一件",
+                                   base->parts.size())};
     if (base->state == DesignState::part_only)
         return {false, "无轴作品无法进入支点比较：请先放置第一根试摆轴"};
     if (base->state != DesignState::hinged)
@@ -1326,7 +2257,7 @@ ComparisonEligibility check_comparison_base(const View& base) {
         const auto part = parse_part(design.at("part"));
         if (!part.cuts_mm.empty())
             return {false, "本阶段支点比较仅支持无切除的单个均质等厚板"};
-        const auto hinge = parse_hinge(design.at("hinge"), part, base->props.origin_mm);
+        const auto hinge = parse_hinge(design.at("hinge"), part, base->single_part().props.origin_mm);
         if (std::abs(hinge.axis[0]) > 1e-12 || std::abs(hinge.axis[1]) > 1e-12 || hinge.axis[2] <= 0.0)
             return {false, "本阶段支点比较仅支持世界 +Z 理想单轴"};
         const auto pivot_mm = coordinates<3>(design.at("hinge").at("pivot_mm"), "pivot_mm");
@@ -1341,7 +2272,9 @@ ComparisonEligibility check_comparison_base(const View& base) {
 }
 
 View prepare_pivot_candidate(const View& base, Vec3 pivot_mm) {
-    if (!base || base->state != DesignState::hinged)
+    if (!base || base->state == DesignState::assembly || base->parts.size() != 1)
+        throw std::invalid_argument("多零件装配不支持单件候选移轴，严禁静默只处理第一件");
+    if (base->state != DesignState::hinged)
         throw std::invalid_argument("candidate pivot derivation requires a valid hinged base view");
     validate_view(base->input, base->data);
     bool changed = false;
@@ -1355,8 +2288,7 @@ View prepare_pivot_candidate(const View& base, Vec3 pivot_mm) {
     const auto projected_rev = base_rev + 1;
     auto candidate = std::make_shared<PreparedView>();
     candidate->state = DesignState::hinged;
-    candidate->part = base->part;
-    candidate->props = base->props;
+    candidate->parts = base->parts;
     candidate->input = std::move(next_input);
     const auto& design = candidate->input.at("design");
     const auto& sim = candidate->input.at("simulation");
@@ -1406,6 +2338,10 @@ bool History::redo() {
 
 json run_experiment(const View& view, const Publish& publish, std::stop_token stop) {
     if (!view) throw std::invalid_argument("missing prepared view");
+    if (view->state == DesignState::assembly || view->parts.size() != 1) {
+        throw std::invalid_argument(std::format(
+            "多零件装配（共 {} 件）不支持单件重力试摆，严禁静默只计算第一件", view->parts.size()));
+    }
     if (view->state != DesignState::hinged)
         throw std::invalid_argument("trial requires a part and a hinge");
     return run(view->input, view.get(), publish, stop);
@@ -1418,9 +2354,9 @@ std::string win32_error_message(DWORD err) {
     return std::format("Windows error {}", static_cast<unsigned long>(err));
 }
 
-json normalize_part_for_archive(const View& view) {
-    json part_doc = view->input.at("design").at("part");
-    const auto& pose = view->part.pose;
+json normalize_compiled_part_for_archive(const CompiledPart& cp) {
+    json part_doc = cp.part_json;
+    const auto& pose = cp.part.pose;
     part_doc["pose"] = {
         {"position_mm", {exact_json_number(pose.position_mm[0]),
                          exact_json_number(pose.position_mm[1]),
@@ -1431,14 +2367,15 @@ json normalize_part_for_archive(const View& view) {
 }
 
 json normalize_hinge_for_archive(const View& view) {
+    const auto& cp = view->single_part();
     json hinge_doc = view->input.at("design").at("hinge");
     const auto world_pivot = coordinates<3>(hinge_doc.at("pivot_mm"), "pivot_mm");
     const Vec3 local_pivot = hinge_doc.contains("local_pivot_mm")
         ? coordinates<3>(hinge_doc.at("local_pivot_mm"), "local_pivot_mm")
-        : pose_world_to_local_mm(view->part.pose, world_pivot);
+        : pose_world_to_local_mm(cp.part.pose, world_pivot);
     const std::string attachment = hinge_doc.contains("attachment")
         ? text(hinge_doc, "attachment")
-        : ((std::abs(local_pivot[2]) <= 1e-6 && point_in_part_strict(view->part, local_pivot[0], local_pivot[1]))
+        : ((std::abs(local_pivot[2]) <= 1e-6 && point_in_part_strict(cp.part, local_pivot[0], local_pivot[1]))
                ? std::string("part_face")
                : std::string("external_assumption"));
     hinge_doc["local_pivot_mm"] = {exact_json_number(local_pivot[0]),
@@ -1447,6 +2384,7 @@ json normalize_hinge_for_archive(const View& view) {
     hinge_doc["attachment"] = attachment;
     return hinge_doc;
 }
+
 void validate_archive_provenance(const json& prov, const std::string& expected_density_source,
                                  bool require_all) {
     if (!prov.is_object())
@@ -1466,6 +2404,47 @@ void validate_archive_provenance(const json& prov, const std::string& expected_d
             throw std::invalid_argument("provenance.density_source 与 design.part.density_source 不一致");
     }
 }
+
+void validate_archive_v2_provenance(const json& prov, const std::vector<Part>& parts,
+                                    bool require_all) {
+    if (!prov.is_object())
+        throw std::invalid_argument("provenance 必须是对象");
+    fields(prov, {"origin", "parts"});
+    if (require_all || prov.contains("origin")) {
+        const std::string origin = text(prov, "origin");
+        if (origin != "user_created" && origin != "sample_derived")
+            throw std::invalid_argument("不支持的 provenance.origin：" + origin);
+    }
+    std::unordered_map<std::string, const Part*> by_id;
+    for (const auto& p : parts) by_id.emplace(p.id, &p);
+
+    if (require_all || prov.contains("parts")) {
+        if (!prov.contains("parts") || !prov.at("parts").is_object())
+            throw std::invalid_argument("v2 存档 provenance.parts 必须是对象");
+        const auto& pmap = prov.at("parts");
+        for (const auto& [pid, entry] : pmap.items()) {
+            const auto it = by_id.find(pid);
+            if (it == by_id.end())
+                throw std::invalid_argument("provenance.parts 包含不存在的零件 ID：" + pid);
+            if (!entry.is_object())
+                throw std::invalid_argument("provenance.parts[" + pid + "] 必须是对象");
+            fields(entry, {"thickness_source", "density_source"});
+            if (require_all || entry.contains("thickness_source"))
+                (void)text(entry, "thickness_source");
+            if (require_all || entry.contains("density_source")) {
+                const std::string ds = text(entry, "density_source");
+                if (ds != it->second->density_source)
+                    throw std::invalid_argument("provenance.parts[" + pid + "].density_source 与零件不一致");
+            }
+        }
+        if (require_all) {
+            for (const auto& p : parts) {
+                if (!pmap.contains(p.id))
+                    throw std::invalid_argument("provenance.parts 缺少零件记录：" + p.id);
+            }
+        }
+    }
+}
 }  // namespace
 
 json serialize_work_archive(const View& view, const std::string& work_id,
@@ -1477,23 +2456,85 @@ json serialize_work_archive(const View& view, const std::string& work_id,
     validate_utf8_text(work_id, "work_id");
     validate_utf8_text(session_id, "saved_from_session_id");
 
-    json archive_design{{"part", normalize_part_for_archive(view)}};
+    const auto& data = view->data;
+    const auto& sim = view->input.at("simulation");
+
+    if (view->state == DesignState::assembly) {
+        json parts_arr = json::array();
+        std::vector<Part> parsed_parts;
+        parsed_parts.reserve(view->parts.size());
+        json prov_parts = json::object();
+        json part_geom_revs = json::object();
+        for (const auto& cp : view->parts) {
+            parts_arr.push_back(normalize_compiled_part_for_archive(*cp));
+            parsed_parts.push_back(cp->part);
+            part_geom_revs[cp->part.id] = cp->geometry_revision;
+            prov_parts[cp->part.id] = {
+                {"thickness_source", "user"},
+                {"density_source", cp->part.density_source}
+            };
+        }
+        json archive_design{
+            {"parts", std::move(parts_arr)},
+            {"frame_part_id", view->frame_part_id.empty() ? json(nullptr) : json(view->frame_part_id)}
+        };
+        if (view->input.at("design").contains("bom") && !view->input.at("design").at("bom").is_null()) {
+            archive_design["bom"] = view->input.at("design").at("bom");
+        }
+        json prov{
+            {"origin", "user_created"},
+            {"parts", std::move(prov_parts)}
+        };
+        if (provenance) {
+            validate_archive_v2_provenance(*provenance, parsed_parts, /*require_all=*/false);
+            if (provenance->contains("origin")) prov["origin"] = provenance->at("origin");
+            if (provenance->contains("parts")) {
+                for (const auto& [pid, entry] : provenance->at("parts").items()) {
+                    for (const auto& [k, v] : entry.items()) prov["parts"][pid][k] = v;
+                }
+            }
+        }
+        validate_archive_v2_provenance(prov, parsed_parts, /*require_all=*/true);
+
+        json doc{
+            {"format", "genesis.work"},
+            {"format_version", 2},
+            {"work_id", work_id},
+            {"saved_from_session_id", session_id},
+            {"saved_revision", data.at("revision").get<std::size_t>()},
+            {"saved_geometry_revision", data.at("geometry_revision").get<std::size_t>()},
+            {"saved_part_geometry_revisions", std::move(part_geom_revs)},
+            {"units", {{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"}}},
+            {"design_state", "assembly"},
+            {"design", archive_design},
+            {"simulation", sim},
+            {"provenance", prov},
+            {"integrity", {
+                {"design_fingerprint", fingerprint(archive_design)},
+                {"simulation_fingerprint", fingerprint(sim)}
+            }}
+        };
+        if (view->input.contains("trajectory_limits"))
+            doc["trajectory_limits"] = view->input.at("trajectory_limits");
+        return doc;
+    }
+
+    const auto& cp = view->single_part();
+    json archive_design{{"part", normalize_compiled_part_for_archive(cp)}};
     if (view->state == DesignState::hinged) {
         archive_design["hinge"] = normalize_hinge_for_archive(view);
     }
 
-    const auto& data = view->data;
-    const auto& sim = view->input.at("simulation");
     json prov{
         {"origin", "user_created"},
         {"thickness_source", "user"},
-        {"density_source", view->part.density_source}
+        {"density_source", cp.part.density_source}
     };
     if (provenance) {
-        validate_archive_provenance(*provenance, view->part.density_source, /*require_all=*/false);
+        validate_archive_provenance(*provenance, cp.part.density_source, /*require_all=*/false);
         for (const auto& [k, v] : provenance->items()) prov[k] = v;
     }
-    validate_archive_provenance(prov, view->part.density_source, /*require_all=*/true);
+    validate_archive_provenance(prov, cp.part.density_source, /*require_all=*/true);
 
     json doc{
         {"format", "genesis.work"},
@@ -1606,8 +2647,9 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (!doc.is_object())
         throw std::invalid_argument("存档根节点必须是 JSON 对象");
     fields(doc, {"format", "format_version", "work_id", "saved_from_session_id",
-                 "saved_revision", "saved_geometry_revision", "units", "design_state",
-                 "design", "simulation", "trajectory_limits", "provenance", "integrity"});
+                 "saved_revision", "saved_geometry_revision", "saved_part_geometry_revisions",
+                 "units", "design_state", "design", "simulation", "trajectory_limits",
+                 "provenance", "integrity"});
 
     if (text(doc, "format") != "genesis.work")
         throw std::invalid_argument("未知存档格式，需要 genesis.work");
@@ -1615,8 +2657,8 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (!doc.contains("format_version") || !doc.at("format_version").is_number_integer())
         throw std::invalid_argument("缺少或非法的存档格式版本 format_version");
     const auto fmt_ver = doc.at("format_version").get<std::int64_t>();
-    if (fmt_ver != 1)
-        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（当前仅支持 v1）", fmt_ver));
+    if (fmt_ver != 1 && fmt_ver != 2)
+        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（当前仅支持 v1 / v2）", fmt_ver));
 
     const std::string work_id = text(doc, "work_id");
     std::string saved_session;
@@ -1642,21 +2684,9 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         throw std::invalid_argument("不支持的单位声明（需要 mm / deg / kg/m^3）");
 
     const std::string dstate_str = text(doc, "design_state");
-    if (dstate_str != "part_only" && dstate_str != "hinged")
-        throw std::invalid_argument("不支持的存档设计状态：" + dstate_str);
-    const bool expect_hinge = (dstate_str == "hinged");
-
     if (!doc.contains("design") || !doc.at("design").is_object())
         throw std::invalid_argument("缺少 design 对象");
     const auto& design_doc = doc.at("design");
-    if (expect_hinge) fields(design_doc, {"part", "hinge"});
-    else fields(design_doc, {"part"});
-
-    if (!design_doc.contains("part") || !design_doc.at("part").is_object())
-        throw std::invalid_argument("存档缺少 design.part");
-    const auto& part_doc = design_doc.at("part");
-    if (!part_doc.contains("pose") || !part_doc.at("pose").is_object())
-        throw std::invalid_argument("存档缺少零件位姿 design.part.pose");
 
     if (!doc.contains("simulation") || !doc.at("simulation").is_object())
         throw std::invalid_argument("存档缺少 simulation 配置");
@@ -1677,23 +2707,120 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     json input = normalize_sim_wrapper(sim_wrapper);
     input["design"] = design_doc;
 
-    const auto part = parse_part(part_doc);
     if (!doc.contains("provenance"))
         throw std::invalid_argument("存档缺少必要来源信息 provenance");
     const auto& prov_doc = doc.at("provenance");
-    validate_archive_provenance(prov_doc, part.density_source, /*require_all=*/true);
 
-    Mesh mesh;
-    GeometryTimings g_timings{};
+    if (fmt_ver == 2) {
+        if (dstate_str != "assembly")
+            throw std::invalid_argument("v2 存档仅支持 assembly 设计状态，收到：" + dstate_str);
+        fields(design_doc, {"parts", "frame_part_id", "bom"});
+        if (!design_doc.contains("parts") || !design_doc.at("parts").is_array() || design_doc.at("parts").empty())
+            throw std::invalid_argument("v2 存档缺少非空 design.parts 数组");
+
+        std::optional<BomSpec> bom;
+        if (design_doc.contains("bom") && !design_doc.at("bom").is_null())
+            bom = parse_bom_spec(design_doc.at("bom"));
+
+        std::unordered_map<std::string, std::size_t> part_revs;
+        if (doc.contains("saved_part_geometry_revisions")) {
+            const auto& pr = doc.at("saved_part_geometry_revisions");
+            if (!pr.is_object())
+                throw std::invalid_argument("saved_part_geometry_revisions 必须是对象");
+            for (const auto& [pid, rv] : pr.items()) {
+                if (!rv.is_number_integer() || rv.is_boolean())
+                    throw std::invalid_argument("saved_part_geometry_revisions 必须为正整数");
+                const auto v = rv.get<std::int64_t>();
+                if (v < 1 || static_cast<std::size_t>(v) > saved_geom_rev)
+                    throw std::invalid_argument("saved_part_geometry_revisions 超出范围");
+                part_revs.emplace(pid, static_cast<std::size_t>(v));
+            }
+        }
+
+        if (timings) *timings = CompileTimings{};
+        std::vector<std::shared_ptr<const CompiledPart>> compiled_parts;
+        std::vector<Part> parsed_parts;
+        std::set<std::string> seen_ids;
+        compiled_parts.reserve(design_doc.at("parts").size());
+        parsed_parts.reserve(design_doc.at("parts").size());
+
+        for (const auto& part_doc : design_doc.at("parts")) {
+            if (!part_doc.is_object() || !part_doc.contains("pose") || !part_doc.at("pose").is_object())
+                throw std::invalid_argument("v2 存档零件缺少显式位姿 pose");
+            const std::string pid_peek = text(part_doc, "id");
+            std::size_t p_grev = saved_geom_rev;
+            if (!part_revs.empty()) {
+                const auto it = part_revs.find(pid_peek);
+                if (it == part_revs.end())
+                    throw std::invalid_argument("saved_part_geometry_revisions 缺少零件：" + pid_peek);
+                p_grev = it->second;
+            }
+            const auto cp = compile_part_artifact(part_doc, p_grev, timings);
+            if (!seen_ids.insert(cp->part.id).second)
+                throw std::invalid_argument("v2 存档包含重复零件 ID：" + cp->part.id);
+            parsed_parts.push_back(cp->part);
+            compiled_parts.push_back(cp);
+        }
+        if (!part_revs.empty() && part_revs.size() != seen_ids.size())
+            throw std::invalid_argument("saved_part_geometry_revisions 包含多余的零件 ID");
+        validate_parts_bom_refs(parsed_parts, bom);
+
+        std::string frame_id;
+        if (!design_doc.contains("frame_part_id"))
+            throw std::invalid_argument("v2 存档缺少显式 frame_part_id 字段（可为 null 或有效零件 ID）");
+        if (!design_doc.at("frame_part_id").is_null()) {
+            frame_id = text(design_doc, "frame_part_id");
+            if (!seen_ids.contains(frame_id))
+                throw std::invalid_argument("v2 存档机架引用 frame_part_id 指向不存在的零件：" + frame_id);
+        }
+
+        validate_archive_v2_provenance(prov_doc, parsed_parts, /*require_all=*/true);
+
+        auto view = std::make_shared<PreparedView>();
+        view->state = DesignState::assembly;
+        view->input = std::move(input);
+        view->parts = std::move(compiled_parts);
+        view->frame_part_id = std::move(frame_id);
+        view->data = build_assembly_view_data(view->input, saved_rev, saved_geom_rev, view->parts);
+        validate_view(view->input, view->data);
+
+        WorkArchiveMeta meta{};
+        meta.format_version = 2;
+        meta.work_id = work_id;
+        meta.saved_from_session_id = saved_session;
+        meta.saved_revision = saved_rev;
+        meta.saved_geometry_revision = saved_geom_rev;
+        meta.origin = text(prov_doc, "origin");
+        meta.provenance_json = prov_doc.dump();
+        return LoadedWorkArchive{std::move(view), std::move(meta)};
+    }
+
+    // format_version == 1 (M2.3 single-part backward compatibility)
+    if (doc.contains("saved_part_geometry_revisions"))
+        throw std::invalid_argument("v1 单件存档不支持 saved_part_geometry_revisions 字段");
+    if (dstate_str != "part_only" && dstate_str != "hinged")
+        throw std::invalid_argument("v1 存档不支持的设计状态：" + dstate_str);
+    const bool expect_hinge = (dstate_str == "hinged");
+
+    if (expect_hinge) fields(design_doc, {"part", "hinge"});
+    else fields(design_doc, {"part"});
+
+    if (!design_doc.contains("part") || !design_doc.at("part").is_object())
+        throw std::invalid_argument("存档缺少 design.part");
+    const auto& part_doc = design_doc.at("part");
+    if (!part_doc.contains("pose") || !part_doc.at("pose").is_object())
+        throw std::invalid_argument("存档缺少零件位姿 design.part.pose");
+
+    if (timings) *timings = CompileTimings{};
+    const auto cp = compile_part_artifact(part_doc, saved_geom_rev, timings);
+    if (cp->part.bom_id.has_value())
+        throw std::invalid_argument("v1 单件存档不支持悬空 bom_id");
+    validate_archive_provenance(prov_doc, cp->part.density_source, /*require_all=*/true);
+
     auto view = std::make_shared<PreparedView>();
     view->state = expect_hinge ? DesignState::hinged : DesignState::part_only;
     view->input = input;
-    view->part = part;
-    view->props = compile_geometry(part, &mesh, timings ? &g_timings : nullptr);
-    if (timings) {
-        timings->occt_build_ms = g_timings.occt_build_ms;
-        timings->occt_mesh_ms = g_timings.occt_mesh_ms;
-    }
+    view->parts.push_back(cp);
 
     if (expect_hinge) {
         if (!design_doc.contains("hinge") || !design_doc.at("hinge").is_object())
@@ -1701,28 +2828,27 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         const auto& hinge_doc = design_doc.at("hinge");
         if (!hinge_doc.contains("local_pivot_mm") || !hinge_doc.contains("attachment"))
             throw std::invalid_argument("hinged 存档缺少局部参考字段 local_pivot_mm 或 attachment");
-        parse_hinge(hinge_doc, part, view->props.origin_mm);
+        parse_hinge(hinge_doc, cp->part, cp->props.origin_mm);
         validate_pivot(view, coordinates<3>(hinge_doc.at("pivot_mm"), "pivot_mm"));
     }
 
     auto& data = view->data;
-    data = metadata(input.at("design"), input.at("simulation"), view->props, saved_rev, saved_geom_rev);
+    data = metadata(input.at("design"), input.at("simulation"), cp->props, saved_rev, saved_geom_rev);
     data["state"] = dstate_str;
     data["experiment_fingerprint"] = fingerprint(input);
     if (saved_rev > 1) {
         data["revision_fingerprint"] = fingerprint({saved_rev, data.at("experiment_fingerprint")});
     }
-    data["mesh"] = {{"part_id", part.id}, {"vertices_mm", mesh.vertices_mm}, {"indices", mesh.indices}};
-    data["mesh"]["geometry_key"] = geometry_key(data);
+    data["mesh"] = cp->mesh;
     validate_view(view->input, view->data);
 
     WorkArchiveMeta meta{};
-    meta.format_version = static_cast<int>(fmt_ver);
+    meta.format_version = 1;
     meta.work_id = work_id;
     meta.saved_from_session_id = saved_session;
     meta.saved_revision = saved_rev;
     meta.saved_geometry_revision = saved_geom_rev;
-    meta.density_source = part.density_source;
+    meta.density_source = cp->part.density_source;
     meta.origin = text(prov_doc, "origin");
     meta.thickness_source = text(prov_doc, "thickness_source");
     meta.provenance_json = prov_doc.dump();
