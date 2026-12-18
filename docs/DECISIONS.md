@@ -342,7 +342,7 @@
 
 ### M2.4 多零件世界、独立身份与机架指定、同版 BOM 分组展示及 `genesis.work` v2 存档
 
-**状态**　2026-12-18 首轮独立复验（`900cccb5a8f6`）确认 C1–C4、P2、P4 通过并退回 R1–R4；二轮独立复验（`e42f0a75503a`，报告见 `build/verification/e42f0a75503a/M2.4/independent-review/REPORT.md`）确认创作出口、R2、R3、R4 与 R1 正常存取全部通过，仅剩 v2 `issued_part_ids` 缺失/删减完整性漏检（P1、P3）。现已完成 `issued_part_ids` 必需性与 `integrity.issued_part_ids_fingerprint` 统一修复、原生产物重建与定向无窗口自验，保持 [阶段放行表](ARCHITECTURE.md#genesis-release) M2.4「待独立验收」、M2.5「未启动」，停止扩展，等待 Codex 最终限定复验（实窗自动化须另获当次授权）。
+**状态**　2026-12-18 已按[冻结工单](M2_4.md)完成 [M2.4 创作与保护独立验收](reviews/M2.4.md)。首轮 `900cccb5a8f6` 退回四组问题。第二轮 `e42f0a75503a` 通过创作出口，保护出口仅剩发号记录完整性问题。`35b70793e8dd` 在限定复验中关闭 P1、P3 剩余阻断，按 [ADR-017](#adr-017) 和[阶段放行表](ARCHITECTURE.md#genesis-release)进入 M2.5 自由连接。
 
 **动因**　M2.3 仅支持单件造形与存档。要通向 M2.5 自由连接与 M3 亲手造出第一台机械，必须在同一作品中建立统一的多零件世界模型：让创作者关闭 AI 从空台创建多个不同零件、复制并独立修改/移动/旋转任意零件、任选一件固定为机架、在同版 BOM 视图下清晰核对项目零件与示例件，并能保存、完全退出、离线重开继续迭代。
 
@@ -354,4 +354,4 @@
 4. **同版装配 BOM 分组真实性与双尺寸完整展示（`world::view_assembly_bom` / `bom_layout.hpp` / R2）**：绑定当前 `revision` 与 `design_fingerprint`。项目部分始终分列「加工件」与「标准件」两组，保留「采购总成」「内部件」等原类别，逐行展示完整名称、完整编号、计划用量与当前装配实例数并分别汇总种数与件数；缺失类别、编号或计划用量一律显式标为「待确认」（未知计划量绝不按 0 求和）；示例/演示数据独立归入「示例」区单列单计并展示完整逐项明细，零混入项目种数与件数。原生窗口左侧选中件卡片、零件编辑面板与右侧 BOM 面板共用 `hud::resolve_part_bom_meta` 统一解析分类；右侧面板由共用确定性布局器 `bom_layout.hpp` 在 1440×900 与 2100×1470 等尺寸下自适应实例区与比例尺避让、零截断显示版本号/编号/示例明细并在超长清单时提供翻页滚动。
 5. **`genesis.work` v2 严格完整性、来源保真与删空未保存保护（R3 / R4）**：`serialize_work_archive` / `save_work_archive` 对 `assembly` 写出 `format_version: 2`（含 `parts`、显式 `pose`、`frame_part_id`、可选 `bom`、必需 `saved_part_geometry_revisions`、`issued_part_ids`、白名单 `provenance: {origin, parts}` 与 SHA-256 `integrity`），对单件继续写出兼容的 `format_version: 1`；`load_work_archive_json` 强制 v2 `saved_part_geometry_revisions` 与现存零件 ID 严格一一对应（缺表、空表、null、漏项、多项均在替换前明确拒绝，禁止统一回填全局修订），同时保持 M2.3 v1 向后兼容。`CompiledPart::thickness_source`、`PreparedView::archive_origin` 与窗口按 `(part_id, geometry_revision)` 追踪的来源表协同保真，确保重开后仅切机架、编辑他件、删件或撤销再保存时未编辑件修订、几何键与 `thickness_source` 均不被覆写。`unsaved_guard.hpp` 共享 `compute_has_unsaved_changes` 判定：首次空白台仍直接关闭，而已保存作品删至空台时判定为未保存脏态，关闭/打开/新建均受 `UnsavedGuard` 保护、阻断重复触发、取消后可撤销恢复，尝试保存空作品时明确提示不支持并保留现场与原存档。
 
-**代价与复审**　本阶段不含零件间固定连接、旋转副、多体动力学、电机、负载、接触碰撞及完整 AI 验收；多件模式下 `Space`/`P`/`C` 显式拒绝并指引等待 M2.5。本次发号记录完整性修复仅在无窗口契约与直接受影响回归范围内完成开发自验，实窗验证留待 Codex 在另获当次授权后做最终限定复验；若同类阻断再现，按 ADR-017 暂停复审共用机制。
+**代价与复审**　缺少发号表或其指纹的旧开发版 v2 存档会在替换当前作品前被拒绝。原 M2.3 v1 单件档仍可读取。发号表指纹用于检测数据丢失或改动，不提供来源认证。多件模式下 `Space`、`P`、`C` 仍明确拒绝单件试算与比较。固定连接、旋转副和多体重力试动交由 M2.5，电机与负载留待 M2.6，接触碰撞与完整 AI 验收按[开发规划](GENESIS_ROADMAP.md)后移。
