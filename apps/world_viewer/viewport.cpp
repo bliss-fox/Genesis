@@ -1332,7 +1332,9 @@ void Viewport::projections(json& event) const {
                   {"vertex_index", vertex}, {"vertex_px", {projected.x, projected.y}}});
     json parts_proj = json::array();
     for (const auto& pv : parts) {
-        const auto pcom = screen(pv.rest_com);
+        const auto* tr = (pv.entity != wi::ecs::INVALID_ENTITY) ? s.transforms.GetComponent(pv.entity) : nullptr;
+        const Point live_pos = tr ? tr->translation_local : pv.rest_com;
+        const auto pcom = screen(live_pos);
         parts_proj.push_back({
             {"part_id", pv.part_id},
             {"entity", pv.entity},

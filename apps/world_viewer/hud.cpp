@@ -272,6 +272,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     }
 
     // 2c. M2.5 Free Connections live 2D/3D markers (tracks active AssemblyTrial live!)
+    live_conn_markers_px.clear();
     if (design && world::view_is_assembly(design) && !creation && !comparison_active()) {
         const auto& vdata = world::view_data(design);
         const auto& d = vdata.at("design");
@@ -322,6 +323,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                 const XYZ wb = live_world_anchor_mm(pbid, c.at("local_anchor_b_mm").get<XYZ>());
                 const auto sa = proj_ui(wa);
                 const auto sb = proj_ui(wb);
+                live_conn_markers_px[cid] = {sa.x * px, sa.y * px};
                 const Color col = is_invalid ? danger : (is_sel ? amber : (ctype == "fixed" ? blue : mint));
                 if (visible(sa)) {
                     if (ctype == "revolute") {
@@ -793,20 +795,21 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     }
     const size_t conn_count = design ? world::view_connection_count(design) : 0;
     const size_t invalid_conn_count = design ? world::view_invalid_connection_ids(design).size() : 0;
-    const bool asm_runnable = is_assembly && conn_count > 0 && invalid_conn_count == 0;
+    const bool has_frame = !cur_frame_id.empty();
+    const bool asm_runnable = is_assembly && has_frame && conn_count > 0 && invalid_conn_count == 0;
     text(W - 286, 30, is_assembly ? L"评估" : L"起步", 17, muted);
     text(W - 238, 30, (draft || creation || part_edit_active() || connection_editing_active()) ? L"待提交" :
-         (is_assembly ? (conn_count == 0 ? L"未连接" : invalid_conn_count > 0 ? L"已失效" : verdict(evaluation))
+         (is_assembly ? (conn_count == 0 ? L"未连接" : invalid_conn_count > 0 ? L"已失效" : !has_frame ? L"缺机架" : verdict(evaluation))
                       : (!has_hinge && design ? L"未放轴" : verdict(evaluation))),
          17, (draft || creation || part_edit_active() || connection_editing_active() || (!has_hinge && !asm_runnable))
-             ? (invalid_conn_count > 0 ? danger : muted) : tone(evaluation));
+             ? (invalid_conn_count > 0 ? danger : (!has_frame && is_assembly && conn_count > 0 ? amber : muted)) : tone(evaluation));
     box(W - 158, 20, 1, 20, {75, 99, 117});
     text(W - 132, 30, L"整段", 17, muted);
     text(W - 84, 30, (draft || creation || part_edit_active() || connection_editing_active()) ? L"待提交" :
-         (is_assembly ? (conn_count == 0 ? L"未连接" : invalid_conn_count > 0 ? L"已失效" : verdict(trajectory))
+         (is_assembly ? (conn_count == 0 ? L"未连接" : invalid_conn_count > 0 ? L"已失效" : !has_frame ? L"缺机架" : verdict(trajectory))
                       : (!has_hinge && design ? L"未放轴" : verdict(trajectory))),
          17, (draft || creation || part_edit_active() || connection_editing_active() || (!has_hinge && !asm_runnable))
-             ? (invalid_conn_count > 0 ? danger : muted) : tone(trajectory));
+             ? (invalid_conn_count > 0 ? danger : (!has_frame && is_assembly && conn_count > 0 ? amber : muted)) : tone(trajectory));
 
     // 5. Left Status Card (fixed[2] when sample/idle, expanded with active part mass properties)
     bool error = state == "invalid" || state == "computation_failed" || state == "error";
@@ -913,7 +916,8 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         circle(sx0 + 20, sy0 + 23, 4, accent);
         text(sx0 + 32, sy0 + 23, mode, 19, accent);
         const int64_t show_time_ns = active_assembly ? assembly_frame.time_ns : frame.time_ns;
-        const int64_t show_step_us = active_assembly ? (world::default_assembly_limits().at("step_ns").get<int64_t>() / 1000) : step_us;
+        const int64_t show_step_us = step_us > 0 ? step_us
+            : (design ? world::view_data(design).at("simulation").at("step_us").get<int64_t>() : 0);
         text(sx0 + sc.w - 20, sy0 + 23, (draft || creation || part_edit_active() || connection_editing_active()) ? L"DRAFT" : serial && state != "design" ? std::format(L"RUN {:02}", serial) : L"OCCT",
              16, muted, mono, wi::font::WIFALIGN_RIGHT);
         text(sx0 + 16, sy0 + 56, std::format(L"{:.5f}", show_time_ns * 1e-9), 30, white, mono);
@@ -1869,9 +1873,9 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         box(22, H - 38, 70, 26, any_running ? mint : (can_space ? key : Color(30, 44, 56)), 4);
         text(57, H - 25, L"SPACE", 17, any_running ? ink : (can_space ? white : dim), mono, wi::font::WIFALIGN_CENTER);
         text(103, H - 25, any_running ? L"松开复位" :
-             (is_assembly ? (invalid_conn_count > 0 ? L"连接已失效" : conn_count > 0 ? L"按住试动" : L"请先建连接")
+             (is_assembly ? (invalid_conn_count > 0 ? L"连接已失效" : conn_count == 0 ? L"请先建连接" : !has_frame ? L"请先设机架 M" : L"按住试动")
                           : (has_hinge ? L"按住试摆" : L"先放试摆轴")),
-             17, can_space ? white : (invalid_conn_count > 0 ? danger : muted));
+             17, can_space ? white : (invalid_conn_count > 0 ? danger : (!has_frame && is_assembly && conn_count > 0 ? amber : muted)));
         text(208, H - 25, L"右键旋转    滚轮缩放    1 正视    Home 复原视角", 15, muted);
         std::wstring hint;
         if (any_running) hint = is_assembly ? L"Chrono 多体动力学试动中（松开 Space 复位）" : L"试摆时支点锁定";

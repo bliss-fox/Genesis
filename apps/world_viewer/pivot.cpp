@@ -438,6 +438,35 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
 
     // Cleanup and observability are outside the publication and outside its
     // rejection handler. A retired object is already hidden and unpickable.
+    for (auto& run : retired) {
+        if (!run->reported && run->revoked.empty() && run->source == base) {
+            run->revoked = "formal_edit";
+            record("result_revoke", {{"result_run", run->id}, {"result_generation", run->generation}, {"reason", "formal_edit"}});
+        }
+    }
+    for (auto& run : retired_assembly) {
+        if (!run->reported && run->revoked.empty() && run->source == base) {
+            run->revoked = "formal_edit";
+            record("result_revoke", {{"mode", "assembly"}, {"result_run", run->id},
+                                     {"result_generation", run->generation}, {"reason", "formal_edit"}});
+        }
+    }
+    if (world::view_is_assembly(design)) {
+        assembly_initial = {};
+        assembly_initial.time_ns = 0;
+        for (const auto& pg : world::view_data(design).at("parts_geometry")) {
+            assembly_initial.bodies.push_back({
+                pg.at("part_id").get<std::string>(),
+                pg.at("com_m").get<XYZ>(),
+                {1.0, 0.0, 0.0, 0.0}
+            });
+        }
+        assembly_frame = assembly_initial;
+    } else {
+        assembly_initial = {};
+        assembly_frame = {};
+        conn_ui.reset();
+    }
     retire("previous");
     viewport.clear_preview(graphicsDevice.get());
     viewport.clearance();
@@ -461,7 +490,7 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
 }
 
 void Client::changed(const char* action, const std::string& source, const json* raw_override) {
-    if (any_trial_active()) release("formal_edit");
+    release("formal_edit");
     clear_notice();
     invalidate_comparison("formal_edit");
     if (connection_editing_active()) cancel_connection_edit("formal_edit");

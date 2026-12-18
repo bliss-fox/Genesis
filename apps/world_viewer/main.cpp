@@ -209,6 +209,15 @@ void Client::start_assembly_trial() {
                                   {"message", msg}});
         return;
     }
+    if (world::view_frame_part_id(design).empty()) {
+        const std::string msg = "多体连接试动必须先指定一个固定机架零件（请选中底板/支架按 M 设为机架）";
+        show_notice(msg, 4200);
+        record("trial_rejected", {{"reason", "missing_frame"},
+                                  {"part_count", world::view_part_count(design)},
+                                  {"connection_count", world::view_connection_count(design)},
+                                  {"message", msg}});
+        return;
+    }
     clear_notice();
     invalidate("start");
     ++generation;
@@ -375,11 +384,17 @@ void Client::harvest(bool closing) {
             diagnostic = run.diagnostic;
         }
     };
-    if (active_assembly && active_assembly->done && !delay_result_ms)
+    if (active_assembly && active_assembly->done && !delay_result_ms &&
+        !(test_hold_first_result && active_assembly->id == 1))
         finish_asm(*active_assembly);
     std::erase_if(retired_assembly, [&](auto& run) {
         if (closing) run->worker.join();
         if (!run->done || (!closing && Clock::now() < run->deliver_after)) return false;
+        if (!closing && test_hold_first_result && run->id == 1) {
+            if (!run->held) record("result_held", {{"mode", "assembly"}, {"result_run", run->id}});
+            run->held = true;
+            return false;
+        }
         finish_asm(*run);
         return true;
     });
@@ -435,7 +450,8 @@ void Client::render_frame() {
     }
     if (!trace) return;
     bool primary_done = (active && active->primary_finished) || (active_assembly && active_assembly->primary_finished);
-    json data{{"time_us", frame.time_ns / 1000}, {"done", bool((active && active->done) || (active_assembly && active_assembly->done))},
+    json data{{"time_us", (active_assembly ? assembly_frame.time_ns : frame.time_ns) / 1000},
+              {"done", bool((active && active->done) || (active_assembly && active_assembly->done))},
               {"primary_finished", primary_done}, {"published", active ? active->published() : (active_assembly ? active_assembly->published() : 0)},
               {"skipped", active ? active->skipped : (active_assembly ? active_assembly->skipped : 0)},
               {"target_hz", hz}, {"width", canvas.GetPhysicalWidth()}, {"height", canvas.GetPhysicalHeight()},
@@ -463,6 +479,23 @@ void Client::render_frame() {
               {"part_edit_numeric", part_edit_numeric_active()},
               {"unsaved_prompt_active", unsaved_prompt_active()},
               {"unsaved_prompt_action", unsaved_guard.pending ? guard_action_name(*unsaved_guard.pending) : ""}};
+    if (design && world::view_is_assembly(design)) {
+        const auto topo = world::view_assembly_topology(design);
+        data["instantaneous_dof"] = topo.at("instantaneous_dof");
+        data["has_closed_loop"] = topo.at("has_closed_loop");
+        json markers = json::object();
+        for (const auto& [cid, xy] : live_conn_markers_px) {
+            markers[cid] = {xy[0], xy[1]};
+        }
+        data["connection_markers_px"] = std::move(markers);
+        json bodies_live = json::object();
+        constexpr double rad_to_deg = 180.0 / 3.14159265358979323846;
+        for (const auto& bf : assembly_frame.bodies) {
+            const double th_deg = 2.0 * std::atan2(bf.rotation_wxyz[3], bf.rotation_wxyz[0]) * rad_to_deg;
+            bodies_live[bf.part_id] = {{"com_m", bf.com_m}, {"angle_deg", th_deg}};
+        }
+        data["assembly_bodies"] = std::move(bodies_live);
+    }
     if (comparison_active()) {
         const float px = canvas.GetDPIScaling() * ui_scale();
         const auto& cs = comparison->session;

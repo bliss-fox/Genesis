@@ -112,6 +112,7 @@ class Client final : public wi::Application {
     std::unique_ptr<Trial> active;
     std::vector<std::unique_ptr<Trial>> retired;
     world::AssemblyFrame assembly_initial{}, assembly_frame{};
+    std::map<std::string, std::array<float, 2>> live_conn_markers_px;
     std::unique_ptr<AssemblyTrial> active_assembly;
     std::vector<std::unique_ptr<AssemblyTrial>> retired_assembly;
     bool any_trial_active() const { return static_cast<bool>(active) || static_cast<bool>(active_assembly); }

@@ -159,14 +159,19 @@ bool Client::save_work_to_path(const fs::path& path) {
     edit_error.clear();
     update_window_title();
     show_notice("已保存作品：" + wide_to_utf8(path.filename().wstring()), 3000);
+    const bool has_conn_ledger = world::view_connection_count(design) > 0 ||
+                                 !world::view_issued_connection_ids(design).empty();
+    const int saved_fmt_ver = has_conn_ledger ? 3 : (is_asm ? 2 : 1);
     json ev{
         {"path", wide_to_utf8(path.wstring())},
         {"work_id", work_id},
         {"session_id", session},
-        {"format_version", is_asm ? 2 : 1},
+        {"format_version", saved_fmt_ver},
         {"part_ids", world::view_part_ids(design)},
         {"part_count", world::view_part_count(design)},
         {"frame_part_id", world::view_frame_part_id(design)},
+        {"connection_count", world::view_connection_count(design)},
+        {"issued_connection_ids", world::view_issued_connection_ids(design)},
         {"revision", vdata.at("revision")},
         {"geometry_revision", is_asm ? vdata.at("geometry_revision") : vdata.at("geometry").at("revision")},
         {"design_fingerprint", *saved_design_fingerprint}
@@ -259,6 +264,7 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
         cancel_edit(main_hwnd, "open_work");
         cancel_creation("open_work");
         cancel_part_edit("open_work");
+        close_connection_panel("open_work");
         release("open_work");
 
         viewport.activate_prepared_part(staged);
@@ -390,6 +396,8 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
         {"part_ids", pids},
         {"part_count", pids.size()},
         {"frame_part_id", world::view_frame_part_id(design)},
+        {"connection_count", world::view_connection_count(design)},
+        {"issued_connection_ids", loaded.meta.issued_connection_ids},
         {"design_state", design_state_name()},
         {"revision", rev},
         {"geometry_revision", dstate == world::DesignState::assembly
