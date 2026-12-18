@@ -31,7 +31,7 @@ std::string make_fresh_session_id() {
 }  // namespace
 
 bool Client::unsaved_prompt_active() const {
-    return unsaved_prompt.has_value();
+    return unsaved_guard.active();
 }
 
 bool Client::has_unsaved_changes() const {
@@ -274,37 +274,49 @@ bool Client::open_work_dialog(HWND h) {
     return open_work_from_path(fs::path(file_buf), false);
 }
 
+void Client::request_guarded_action(HWND h, GuardAction action, const char* trigger) {
+    if (closing_state) return;
+    if (action != GuardAction::close_window && !unsaved_guard.active() && !unsaved_guard.saving) {
+        if (active || draft || creation || part_edit || active_build || comparison_active()) {
+            if (action == GuardAction::open_work)
+                show_notice("请先确认或取消当前编辑/试摆后再打开作品");
+            return;
+        }
+    }
+    const auto decision = unsaved_guard.request(action, has_unsaved_changes());
+    if (decision == GuardDecision::blocked_duplicate) {
+        record("unsaved_guard_blocked", {
+            {"pending_action", unsaved_guard.pending ? guard_action_name(*unsaved_guard.pending) : "saving"},
+            {"ignored_action", guard_action_name(action)},
+            {"trigger", trigger},
+            {"saving", unsaved_guard.saving}
+        });
+        return;
+    }
+    if (decision == GuardDecision::show_prompt) {
+        record("unsaved_guard_prompt", {
+            {"action", guard_action_name(action)},
+            {"trigger", trigger}
+        });
+        return;
+    }
+    if (action == GuardAction::close_window) {
+        begin_close(trigger);
+    } else {
+        execute_guard_action(h, action);
+    }
+}
+
 void Client::request_open_work(HWND h) {
-    if (active || draft || creation || part_edit || active_build || comparison_active()) {
-        show_notice("请先确认或取消当前编辑/试摆后再打开作品");
-        return;
-    }
-    if (has_unsaved_changes()) {
-        unsaved_prompt = UnsavedPrompt{GuardAction::open_work};
-        record("unsaved_guard_prompt", {{"action", "open_work"}});
-        return;
-    }
-    open_work_dialog(h);
+    request_guarded_action(h, GuardAction::open_work, "open");
 }
 
 void Client::request_new_part(HWND h) {
-    if (active || draft || creation || part_edit || active_build || comparison_active()) return;
-    if (has_unsaved_changes()) {
-        unsaved_prompt = UnsavedPrompt{GuardAction::new_part};
-        record("unsaved_guard_prompt", {{"action", "new_part"}});
-        return;
-    }
-    begin_sketch(false);
+    request_guarded_action(h, GuardAction::new_part, "new_part");
 }
 
-void Client::request_close_window(HWND, const char* reason) {
-    if (closing_state) return;
-    if (has_unsaved_changes() && !unsaved_prompt) {
-        unsaved_prompt = UnsavedPrompt{GuardAction::close_window};
-        record("unsaved_guard_prompt", {{"action", "close_window"}, {"trigger", reason}});
-        return;
-    }
-    begin_close(reason);
+void Client::request_close_window(HWND h, const char* reason) {
+    request_guarded_action(h, GuardAction::close_window, reason);
 }
 
 void Client::execute_guard_action(HWND h, GuardAction action) {
@@ -321,52 +333,47 @@ void Client::execute_guard_action(HWND h, GuardAction action) {
     }
 }
 
-bool Client::guard_pointer_down(HWND h, Overlay hit) {
-    if (!unsaved_prompt) return false;
-    const auto action = unsaved_prompt->action;
-    if (hit == Overlay::guard_save_proceed) {
-        record("unsaved_guard_choice", {{"choice", "save"}});
-        unsaved_prompt.reset();
-        if (save_work(h, false)) {
-            execute_guard_action(h, action);
+bool Client::guard_resolve(HWND h, const char* choice) {
+    if (!unsaved_guard.active()) return false;
+    const auto pending_action = *unsaved_guard.pending;
+    if (std::string_view(choice) == "cancel") {
+        if (auto act = unsaved_guard.cancel()) {
+            record("unsaved_guard_choice", {{"action", guard_action_name(*act)}, {"choice", "cancel"}});
         }
         return true;
     }
-    if (hit == Overlay::guard_discard_proceed) {
-        record("unsaved_guard_choice", {{"choice", "discard"}});
-        unsaved_prompt.reset();
-        execute_guard_action(h, action);
+    if (std::string_view(choice) == "discard") {
+        if (auto act = unsaved_guard.discard()) {
+            record("unsaved_guard_choice", {{"action", guard_action_name(*act)}, {"choice", "discard"}});
+            execute_guard_action(h, *act);
+        }
         return true;
     }
-    if (hit == Overlay::guard_cancel) {
-        record("unsaved_guard_choice", {{"choice", "cancel"}});
-        unsaved_prompt.reset();
+    if (std::string_view(choice) == "save") {
+        if (!unsaved_guard.begin_save()) return true;
+        record("unsaved_guard_choice", {{"action", guard_action_name(pending_action)}, {"choice", "save"}});
+        const bool ok = save_work(h, false);
+        if (auto act = unsaved_guard.finish_save(ok, has_unsaved_changes())) {
+            execute_guard_action(h, *act);
+        }
         return true;
     }
+    return true;
+}
+
+bool Client::guard_pointer_down(HWND h, Overlay hit) {
+    if (!unsaved_guard.active()) return false;
+    if (hit == Overlay::guard_save_proceed) return guard_resolve(h, "save");
+    if (hit == Overlay::guard_discard_proceed) return guard_resolve(h, "discard");
+    if (hit == Overlay::guard_cancel) return guard_resolve(h, "cancel");
     return true; // Modal blocks all background clicks!
 }
 
 bool Client::guard_key_down(HWND h, WPARAM key) {
-    if (!unsaved_prompt) return false;
-    if (key == VK_ESCAPE) {
-        record("unsaved_guard_choice", {{"choice", "cancel"}});
-        unsaved_prompt.reset();
-        return true;
-    }
-    if (key == 'S') {
-        const auto action = unsaved_prompt->action;
-        record("unsaved_guard_choice", {{"choice", "save"}});
-        unsaved_prompt.reset();
-        if (save_work(h, false)) execute_guard_action(h, action);
-        return true;
-    }
-    if (key == 'D') {
-        const auto action = unsaved_prompt->action;
-        record("unsaved_guard_choice", {{"choice", "discard"}});
-        unsaved_prompt.reset();
-        execute_guard_action(h, action);
-        return true;
-    }
+    if (!unsaved_guard.active()) return false;
+    if (key == VK_ESCAPE) return guard_resolve(h, "cancel");
+    if (key == 'S') return guard_resolve(h, "save");
+    if (key == 'D') return guard_resolve(h, "discard");
     return true;
 }
 

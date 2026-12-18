@@ -408,7 +408,7 @@ void Client::creation_pointer_move(POINT pos, Clock::time_point input) {
 }
 
 bool Client::creation_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_point input) {
-    if (part_edit || unsaved_prompt) return false;
+    if (part_edit || unsaved_prompt_active()) return false;
     const float x = float(pos.x), y = float(pos.y);
     const float px = canvas.GetDPIScaling() * ui_scale();
 

@@ -18,6 +18,7 @@ void Client::pointer_down(HWND h, POINT pos) {
     if (!design || orbiting || grabbed) return;
     const float x = float(pos.x), y = float(pos.y);
     const auto hit = viewport.overlay_at(x,y);
+    if (unsaved_guard.saving) return;
     if (unsaved_prompt_active()) { guard_pointer_down(h, hit); return; }
     if (part_edit_active()) { part_edit_pointer_down(h, pos, hit, click); return; }
     if (hit == Overlay::compare_open && !comparison_active()) { begin_comparison(); return; }
@@ -239,7 +240,7 @@ void Client::apply_edit(HWND h, bool accept) {
 }
 
 void Client::navigate(bool undo) {
-    if (active || draft || creation || part_edit || unsaved_prompt || orbiting || comparison_active()) return;
+    if (active || draft || creation || part_edit || unsaved_prompt_active() || orbiting || comparison_active()) return;
     world::PreparedPartCommit prepared;
     try {
         prepared = history.prepare_navigation(undo);
@@ -475,6 +476,7 @@ void Client::record_change(const char* action, const std::string& source, size_t
 
 void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
     const bool repeat = (flags & (1LL << 30)) != 0;
+    if (unsaved_guard.saving) return;
     if (unsaved_prompt_active()) {
         if (!repeat) guard_key_down(h, key);
         return;

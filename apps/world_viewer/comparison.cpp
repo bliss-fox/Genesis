@@ -107,7 +107,7 @@ json Client::formal_state_snapshot() const {
 void Client::begin_comparison() {
     if (closing_state) return;
     if (comparison_active()) return;
-    if (active || draft || creation || orbiting || part_edit || unsaved_prompt) {
+    if (active || draft || creation || orbiting || part_edit || unsaved_prompt_active()) {
         const std::string msg = "请先完成或取消当前编辑/试摆后再进入支点比较";
         show_notice(msg);
         record("comparison_rejected", {{"reason", "busy"}, {"message", msg}});

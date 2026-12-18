@@ -1491,8 +1491,8 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         const float mw = 440.f, mh = 176.f;
         const float mx = (W - mw) * 0.5f, my = (H - mh) * 0.5f;
         panel(Overlay::block, mx, my, mw, mh, ink, 10);
-        const wchar_t* verb = unsaved_prompt->action == GuardAction::close_window ? L"退出程序"
-                            : unsaved_prompt->action == GuardAction::open_work ? L"打开其他作品"
+        const wchar_t* verb = *unsaved_guard.pending == GuardAction::close_window ? L"退出程序"
+                            : *unsaved_guard.pending == GuardAction::open_work ? L"打开其他作品"
                             : L"重画新零件";
         text(mx + 22, my + 28, L"当前作品有未保存的修改", 19, amber);
         text(mx + 22, my + 66, std::wstring(L"直接") + verb + L"将丢失未保存的更改，请选择处理方式：", 15, white);

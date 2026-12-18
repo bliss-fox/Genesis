@@ -46,7 +46,7 @@ class Client final : public wi::Application {
     std::optional<Edit> draft;
     std::optional<CreationDraft> creation;
     std::optional<PartEditDraft> part_edit;
-    std::optional<UnsavedPrompt> unsaved_prompt;
+    UnsavedGuard unsaved_guard;
     std::unique_ptr<ComparisonUi> comparison;
     std::unique_ptr<BuildJob> active_build;
     std::vector<std::unique_ptr<BuildJob>> retired_builds;
@@ -226,11 +226,13 @@ class Client final : public wi::Application {
     void part_edit_key_up(HWND h, WPARAM key);
     bool save_work(HWND h, bool save_as = false);
     bool save_work_to_path(const fs::path& path);
+    void request_guarded_action(HWND h, GuardAction action, const char* trigger);
     void request_open_work(HWND h);
     bool open_work_dialog(HWND h);
     bool open_work_from_path(const fs::path& path, bool startup);
     void request_new_part(HWND h);
     void request_close_window(HWND h, const char* reason);
+    bool guard_resolve(HWND h, const char* choice);
     bool guard_pointer_down(HWND h, Overlay hit);
     bool guard_key_down(HWND h, WPARAM key);
     void execute_guard_action(HWND h, GuardAction action);

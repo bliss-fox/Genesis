@@ -153,7 +153,7 @@ void Client::load(fs::path file) {
 
 void Client::start() {
     if (active || !design || !world::view_has_hinge(design) || draft || creation || part_edit ||
-        unsaved_prompt || orbiting || comparison_active()) return;
+        unsaved_prompt_active() || orbiting || comparison_active()) return;
     clear_notice();
     invalidate("start");
     ++generation;
@@ -258,7 +258,7 @@ void Client::render_frame() {
     if (active) active->read_latest(frame);
     if (design && world::view_has_part(design)) {
         viewport.pose(frame);
-        viewport.hover = (draft || creation || part_edit || unsaved_prompt || comparison_active()) ? "" :
+        viewport.hover = (draft || creation || part_edit || unsaved_prompt_active() || comparison_active()) ? "" :
             viewport.pick(float(mouse.x), float(mouse.y), canvas.GetDPIScaling() * ui_scale());
         viewport.highlight();
     } else {
@@ -307,7 +307,8 @@ void Client::render_frame() {
               {"unsaved_changes", has_unsaved_changes()},
               {"part_edit_active", part_edit_active()},
               {"part_edit_numeric", part_edit_numeric_active()},
-              {"unsaved_prompt_active", unsaved_prompt_active()}};
+              {"unsaved_prompt_active", unsaved_prompt_active()},
+              {"unsaved_prompt_action", unsaved_guard.pending ? guard_action_name(*unsaved_guard.pending) : ""}};
     if (comparison_active()) {
         const float px = canvas.GetDPIScaling() * ui_scale();
         const auto& cs = comparison->session;

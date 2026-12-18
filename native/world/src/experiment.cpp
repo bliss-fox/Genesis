@@ -306,14 +306,31 @@ Hinge parse_hinge(const json& h, const Part& part, const Vec3& origin_mm) {
     if (!std::isfinite(length) || length == 0) throw std::invalid_argument("invalid hinge axis");
     for (auto& x : axis) x /= length;
     auto pivot = coordinates<3>(h.at("pivot_mm"), "pivot_mm");
-    Vec3 local_pivot = pose_world_to_local_mm(part.pose, pivot);
-    if (h.contains("local_pivot_mm")) {
-        local_pivot = coordinates<3>(h.at("local_pivot_mm"), "local_pivot_mm");
-        const Vec3 expected_world = pose_local_to_world_mm(part.pose, local_pivot);
-        for (int i = 0; i < 3; ++i) {
-            const double scale = std::max({1.0, std::abs(pivot[i]), std::abs(expected_world[i])});
-            if (std::abs(pivot[i] - expected_world[i]) > std::max(1e-5, 1e-8 * scale))
-                throw std::invalid_argument("hinge local_pivot_mm contradicts world pivot_mm under part pose");
+    // Transform world pivot into the part's local frame so consistency and
+    // interior checks never loosen under large world translations.
+    const Vec3 world_as_local = pose_world_to_local_mm(part.pose, pivot);
+    const double ulp_x = localization_error_mm(pivot[0], pivot[0] - part.pose.position_mm[0])
+                       + localization_error_mm(part.pose.position_mm[0], pivot[0] - part.pose.position_mm[0]);
+    const double ulp_y = localization_error_mm(pivot[1], pivot[1] - part.pose.position_mm[1])
+                       + localization_error_mm(part.pose.position_mm[1], pivot[1] - part.pose.position_mm[1]);
+    const double ulp_z = localization_error_mm(pivot[2], pivot[2] - part.pose.position_mm[2])
+                       + localization_error_mm(part.pose.position_mm[2], pivot[2] - part.pose.position_mm[2]);
+    Vec3 claimed_local = world_as_local;
+    const bool has_local = h.contains("local_pivot_mm");
+    if (has_local) {
+        claimed_local = coordinates<3>(h.at("local_pivot_mm"), "local_pivot_mm");
+        const double local_xy_scale = std::max({1.0,
+            std::hypot(world_as_local[0], world_as_local[1]),
+            std::hypot(claimed_local[0], claimed_local[1])});
+        const double local_z_scale = std::max({1.0, std::abs(world_as_local[2]), std::abs(claimed_local[2])});
+        const double tol_xy = 1e-9 + 64.0 * std::numeric_limits<double>::epsilon() * local_xy_scale
+                            + 8.0 * std::hypot(ulp_x, ulp_y);
+        const double tol_z = 1e-9 + 64.0 * std::numeric_limits<double>::epsilon() * local_z_scale
+                           + 8.0 * ulp_z;
+        if (std::abs(world_as_local[0] - claimed_local[0]) > tol_xy ||
+            std::abs(world_as_local[1] - claimed_local[1]) > tol_xy ||
+            std::abs(world_as_local[2] - claimed_local[2]) > tol_z) {
+            throw std::invalid_argument("hinge local_pivot_mm contradicts world pivot_mm under part pose");
         }
     }
     if (h.contains("attachment")) {
@@ -321,7 +338,12 @@ Hinge parse_hinge(const json& h, const Part& part, const Vec3& origin_mm) {
         if (attachment != "part_face" && attachment != "external_assumption")
             throw std::invalid_argument("unsupported hinge attachment");
         if (attachment == "part_face") {
-            if (std::abs(local_pivot[2]) > 1e-5 || !point_in_part_strict(part, local_pivot[0], local_pivot[1]))
+            const double z_tol = std::max(1e-6, 8.0 * ulp_z);
+            const bool world_inside = std::abs(world_as_local[2]) <= z_tol &&
+                                      point_in_part_strict(part, world_as_local[0], world_as_local[1]);
+            const bool local_inside = !has_local || (std::abs(claimed_local[2]) <= z_tol &&
+                                      point_in_part_strict(part, claimed_local[0], claimed_local[1]));
+            if (!world_inside || !local_inside)
                 throw std::invalid_argument("hinge marked part_face lies outside part interior");
         }
     }
@@ -1268,7 +1290,7 @@ json build_moved_pivot_json(const View& base, Vec3 pivot_mm, bool& changed) {
                                                  exact_json_number(lp[2])};
         }
         if (candidate_hinge.contains("attachment")) {
-            const bool inside = std::abs(lp[2]) <= 1e-5 && point_in_part_strict(base->part, lp[0], lp[1]);
+            const bool inside = std::abs(lp[2]) <= 1e-6 && point_in_part_strict(base->part, lp[0], lp[1]);
             candidate_hinge["attachment"] = inside ? "part_face" : "external_assumption";
         }
     }
@@ -1416,7 +1438,7 @@ json normalize_hinge_for_archive(const View& view) {
         : pose_world_to_local_mm(view->part.pose, world_pivot);
     const std::string attachment = hinge_doc.contains("attachment")
         ? text(hinge_doc, "attachment")
-        : ((std::abs(local_pivot[2]) <= 1e-5 && point_in_part_strict(view->part, local_pivot[0], local_pivot[1]))
+        : ((std::abs(local_pivot[2]) <= 1e-6 && point_in_part_strict(view->part, local_pivot[0], local_pivot[1]))
                ? std::string("part_face")
                : std::string("external_assumption"));
     hinge_doc["local_pivot_mm"] = {exact_json_number(local_pivot[0]),
@@ -1424,6 +1446,25 @@ json normalize_hinge_for_archive(const View& view) {
                                    exact_json_number(local_pivot[2])};
     hinge_doc["attachment"] = attachment;
     return hinge_doc;
+}
+void validate_archive_provenance(const json& prov, const std::string& expected_density_source,
+                                 bool require_all) {
+    if (!prov.is_object())
+        throw std::invalid_argument("provenance 必须是对象");
+    fields(prov, {"origin", "thickness_source", "density_source"});
+    if (require_all || prov.contains("origin")) {
+        const std::string origin = text(prov, "origin");
+        if (origin != "user_created" && origin != "sample_derived")
+            throw std::invalid_argument("不支持的 provenance.origin：" + origin);
+    }
+    if (require_all || prov.contains("thickness_source")) {
+        (void)text(prov, "thickness_source");
+    }
+    if (require_all || prov.contains("density_source")) {
+        const std::string ds = text(prov, "density_source");
+        if (ds != expected_density_source)
+            throw std::invalid_argument("provenance.density_source 与 design.part.density_source 不一致");
+    }
 }
 }  // namespace
 
@@ -1448,9 +1489,11 @@ json serialize_work_archive(const View& view, const std::string& work_id,
         {"thickness_source", "user"},
         {"density_source", view->part.density_source}
     };
-    if (provenance && provenance->is_object()) {
+    if (provenance) {
+        validate_archive_provenance(*provenance, view->part.density_source, /*require_all=*/false);
         for (const auto& [k, v] : provenance->items()) prov[k] = v;
     }
+    validate_archive_provenance(prov, view->part.density_source, /*require_all=*/true);
 
     json doc{
         {"format", "genesis.work"},
@@ -1635,6 +1678,11 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     input["design"] = design_doc;
 
     const auto part = parse_part(part_doc);
+    if (!doc.contains("provenance"))
+        throw std::invalid_argument("存档缺少必要来源信息 provenance");
+    const auto& prov_doc = doc.at("provenance");
+    validate_archive_provenance(prov_doc, part.density_source, /*require_all=*/true);
+
     Mesh mesh;
     GeometryTimings g_timings{};
     auto view = std::make_shared<PreparedView>();
@@ -1675,15 +1723,9 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     meta.saved_revision = saved_rev;
     meta.saved_geometry_revision = saved_geom_rev;
     meta.density_source = part.density_source;
-    if (doc.contains("provenance")) {
-        if (!doc.at("provenance").is_object())
-            throw std::invalid_argument("provenance 必须是对象");
-        const auto& p = doc.at("provenance");
-        if (p.contains("origin") && p.at("origin").is_string()) meta.origin = text(p, "origin");
-        if (p.contains("thickness_source") && p.at("thickness_source").is_string())
-            meta.thickness_source = text(p, "thickness_source");
-        meta.provenance_json = p.dump();
-    }
+    meta.origin = text(prov_doc, "origin");
+    meta.thickness_source = text(prov_doc, "thickness_source");
+    meta.provenance_json = prov_doc.dump();
     return LoadedWorkArchive{std::move(view), std::move(meta)};
 }
 

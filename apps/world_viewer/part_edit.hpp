@@ -1,5 +1,6 @@
 #pragma once
 #include "viewport.hpp"
+#include "unsaved_guard.hpp"
 #include <array>
 #include <optional>
 #include <string>
@@ -89,16 +90,6 @@ struct PartEditDraft {
     std::array<bool, 2> unconfirmed{false, false};
     bool replace = false;
     bool composing = false;
-};
-
-enum class GuardAction {
-    close_window,
-    open_work,
-    new_part
-};
-
-struct UnsavedPrompt {
-    GuardAction action = GuardAction::close_window;
 };
 
 }  // namespace genesis
