@@ -2,7 +2,7 @@
 
 **2026-12-14 技术路线已采纳，见 [ADR-006](docs/DECISIONS.md#adr-006)。** 新平台要让创作者从一个零件开始，自由组合机构、接入控制并扩展到工厂。首版采用自研 C++20 世界内核、OCCT、Project Chrono 和 Wicked Engine。MuJoCo 用于独立对照。
 
-开始开发前先看 [Genesis 总体蓝图](docs/WORLD_ENGINE.md)、[开发规划](docs/GENESIS_ROADMAP.md)、[架构与真实状态矩阵](docs/ARCHITECTURE.md)和[开发契约](AGENTS.md)。[AI 架构验证](docs/M2_2_AI.md)位于 M2.2 与 M2.3 之间，开工依据见[阶段放行表](docs/ARCHITECTURE.md#genesis-release)。
+开始开发前先看 [Genesis 总体蓝图](docs/WORLD_ENGINE.md)、[开发规划](docs/GENESIS_ROADMAP.md)、[架构与真实状态矩阵](docs/ARCHITECTURE.md)和[开发契约](AGENTS.md)。[ADR-017](docs/DECISIONS.md#adr-017) 把本人从空台造出第一台带载运转的机械列为近期最高目标。手工比较第一阶段交接后进入基础造形与存档，M3 通过后恢复[完整 AI 验证](docs/M2_2_AI.md)。开工依据见[阶段放行表](docs/ARCHITECTURE.md#genesis-release)。
 
 ## 新平台首个实验 · 造异形件、移支点、松手
 
