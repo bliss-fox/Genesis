@@ -418,9 +418,10 @@ json check_assembly_trajectory(
         const auto main_m = measure_assembly(bodies, connections, topology, simulation, frames, limits, stop);
         result.update(main_m.summary);
 
-        const bool run_half = limits.value("verify_half_step", true) && (simulation.step_ns >= 2) &&
+        const bool want_half = limits.value("verify_half_step", true);
+        const bool can_half = (simulation.step_ns >= 2) &&
                               (static_cast<std::int64_t>(simulation.steps) * 2 <= 200000);
-        if (run_half) {
+        if (want_half && can_half) {
             Simulation refined{simulation.gravity_m_s2, simulation.step_ns / 2, simulation.steps * 2};
             std::vector<AssemblySnapshot> fine;
             release_assembly(bodies, connections, refined, fine, stop);
@@ -491,6 +492,19 @@ json check_assembly_trajectory(
             }
             result["half_step"] = std::move(half_obj);
             result["convergence"] = std::move(conv);
+        } else {
+            const std::string skip_reason = !want_half
+                ? "必需的半步收敛校核被关闭（verify_half_step=false），未检不可判通过"
+                : (simulation.step_ns < 2
+                       ? "步长小于 2 ns，无法执行半步收敛校核，未检不可判通过"
+                       : "半步步数超过 200000 上限，无法执行半步收敛校核，未检不可判通过");
+            result["half_step"] = {{"status", "not_checked"}, {"reason", skip_reason}};
+            result["convergence"] = {{"status", "not_checked"}, {"reason", skip_reason}};
+            result["unchecked_required_checks"] = json::array({"half_step", "convergence"});
+            result["diagnostic"] = skip_reason;
+            if (result.value("status", "incomplete") == "passed") {
+                result["status"] = "incomplete";
+            }
         }
         if (!result["violations"].empty()) result["status"] = "failed";
     } catch (const Cancelled&) {
