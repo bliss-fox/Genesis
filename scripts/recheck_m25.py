@@ -825,7 +825,7 @@ def run_all_checks() -> dict:
             "compat": compat,
         }
 
-        # P6 Tamper suite (including recomputed SHA-256 semantic tampering)
+    # P6 Tamper suite (including R3 missing axis/status + recomputed SHA-256 semantic tampering)
         base_v3 = json.loads(v3_path.read_text(encoding="utf-8"))
         def _rehash(doc: dict) -> dict:
             out = json.loads(json.dumps(doc))
@@ -842,6 +842,8 @@ def run_all_checks() -> dict:
             "tampered_design_fp": lambda d: d["integrity"].update({"design_fingerprint": "f" * 64}),
             "dangling_part_ref_rehashed": lambda d: d["design"]["connections"][0].update({"part_b_id": "part-404"}),
             "forged_invalid_status_rehashed": lambda d: d["design"]["connections"][0].update({"status": "invalid", "invalid_reason": "fake"}),
+            "missing_axis_rehashed": lambda d: d["design"]["connections"][0].pop("axis", None),
+            "missing_status_rehashed": lambda d: d["design"]["connections"][0].pop("status", None),
             "missing_ledger": lambda d: d.pop("issued_connection_ids", None),
             "unknown_top_key": lambda d: d.update({"injected_trajectory": [1, 2, 3]}),
         }
@@ -854,9 +856,22 @@ def run_all_checks() -> dict:
             p.write_text(json.dumps(doc), encoding="utf-8")
             rc_t, r_t = run_contract({"op": "load_archive_expect_fail_keeps_active", "archive_path": str(p)})
             tamper_results[name] = (rc_t != 0 and bool(r_t.get("diagnostic")) and r_t.get("active_work_preserved") is True)
-        checks_p["P6_v3_archive_tamper_rejected"] = {
-            "passed": all(tamper_results.values()),
+
+        # R3 single-part (part_only & hinged) branch ledger preservation across reopen
+        p_po = tmp / "r3_po.genesis.json"
+        p_hi = tmp / "r3_hi.genesis.json"
+        rc_b, r_b = run_contract({"op": "r3_single_part_branches_save", "part_only_path": str(p_po), "hinged_path": str(p_hi)})
+        rc_b1, r_b1 = run_contract({"op": "r3_reopen_single_part_branch_and_connect", "archive_path": str(p_po)})
+        rc_b2, r_b2 = run_contract({"op": "r3_reopen_single_part_branch_and_connect", "archive_path": str(p_hi)})
+        r3_branches_ok = (
+            rc_b == 0 and rc_b1 == 0 and rc_b2 == 0
+            and r_b1.get("issued_conn_id_after_reconnect") == "conn-02"
+            and r_b2.get("issued_conn_id_after_reconnect") == "conn-02"
+        )
+        checks_p["P6_v3_archive_tamper_and_r3_ledger"] = {
+            "passed": all(tamper_results.values()) and r3_branches_ok,
             "cases": tamper_results,
+            "r3_single_part_branches_preserved": r3_branches_ok,
         }
 
     # P1: Illegal & contradictory connections rejected without mutating original work
@@ -898,18 +913,31 @@ def run_all_checks() -> dict:
         "details": p3,
     }
 
-    # P4: Unsupported conditions diagnosed + zero hardcoded mechanism scripts
+    # P4: Unsupported conditions diagnosed (R2: verify_half_step=false, missing frame) + R4 batch reconciliation + zero hardcoding
     rc_gz, rep_gz = run_cli({"design": sp, "simulation": default_sim(100, 250, [0.0, -9.81, 1.0]), "assembly_limits": default_limits()}, assembly_mode=True)
     rc_sp_cli, rep_sp_cli = run_cli({"design": sp, "simulation": default_sim(100, 250)}, assembly_mode=False)
+    lim_no_half = default_limits()
+    lim_no_half["verify_half_step"] = False
+    rc_nh, rep_nh = run_cli({"design": fb, "simulation": default_sim(2000, 250), "assembly_limits": lim_no_half}, assembly_mode=True)
+    sp_no_frame = specimen_single_pendulum()
+    sp_no_frame["frame_part_id"] = None
+    rc_nf, rep_nf = run_cli({"design": sp_no_frame, "simulation": default_sim(100, 250), "assembly_limits": default_limits()}, assembly_mode=True)
+    rc_r4, r4 = run_contract({"op": "r4_order_independent_and_align_suite"})
     no_hardcode = scan_for_hardcoded_mechanisms()
-    checks_p["P4_unsupported_diagnosed_and_no_hardcoding"] = {
+    checks_p["P4_unsupported_r2_r4_and_no_hardcoding"] = {
         "passed": (
             rc_gz != 0 and bool(rep_gz.get("diagnostic")) and rep_gz.get("records") == []
             and rc_sp_cli != 0 and bool(rep_sp_cli.get("diagnostic")) and rep_sp_cli.get("records") == []
+            and rc_nh != 0 and rep_nh.get("trajectory", {}).get("status") == "incomplete" and rep_nh.get("evaluation", {}).get("status") == "incomplete"
+            and rc_nf != 0 and rep_nf.get("records") == [] and rep_nf.get("evaluation", {}).get("status") == "incomplete"
+            and rc_r4 == 0 and all(v is True for k, v in r4.items() if k != "ok")
             and no_hardcode["passed"] is True
         ),
         "out_of_plane_gravity_rejected": rc_gz != 0,
         "single_part_cli_rejects_assembly": rc_sp_cli != 0,
+        "verify_half_step_false_incomplete": rc_nh != 0 and rep_nh.get("trajectory", {}).get("status") == "incomplete",
+        "missing_frame_rejected": rc_nf != 0 and rep_nf.get("records") == [],
+        "r4_order_independent_and_align": r4,
         "no_hardcoded_mechanism_scripts": no_hardcode,
     }
 

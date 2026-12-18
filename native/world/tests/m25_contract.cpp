@@ -652,6 +652,260 @@ json op_load_archive_expect_fail_keeps_active(const json& req) {
     return {{"ok", false}, {"diagnostic", diag}, {"active_work_preserved", preserved}};
 }
 
+json op_r2_missing_frame_view_rejected() {
+    world::History h;
+    h.reset(world::prepare_empty_view());
+    h.create_part(h.current(), make_rect("part-01", 0, 0, 100, 40, 10, 2700, {0, 0, 0}, 0));
+    h.add_part(h.current(), make_rect("part-02", 0, 0, 120, 20, 10, 2700, {10, 10, 0}, 0));
+    h.set_frame(h.current(), "part-01");
+    h.add_connection(h.current(), {
+        {"type", "revolute"}, {"part_a_id", "part-01"}, {"part_b_id", "part-02"},
+        {"local_anchor_a_mm", {20, 20, 0}}, {"local_anchor_b_mm", {10, 10, 0}}
+    });
+    // Clear frame: editing must still be allowed, solving MUST be rejected!
+    h.set_frame(h.current(), "");
+    const bool edit_allowed = world::view_frame_part_id(h.current()).empty();
+    const json rep = world::run_assembly_experiment(h.current());
+    const bool rejected = !rep.value("diagnostic", std::string{}).empty();
+    return {
+        {"ok", true},
+        {"edit_without_frame_allowed", edit_allowed},
+        {"run_view_without_frame_rejected", rejected},
+        {"run_view_records_empty", rep.at("records").empty()},
+        {"run_view_eval_status", rep.at("evaluation").at("status")}
+    };
+}
+
+json op_r3_single_part_branches_save(const json& req) {
+    const fs::path po_path = fs::u8path(req.at("part_only_path").get<std::string>());
+    const fs::path hi_path = fs::u8path(req.at("hinged_path").get<std::string>());
+
+    // Branch A: part_only (create 01, 02, conn-01 -> undo conn -> undo add -> edit 01 -> save)
+    world::History h1;
+    h1.reset(world::prepare_empty_view());
+    h1.create_part(h1.current(), make_rect("part-01", 0, 0, 100, 40, 10, 2700, {0, 0, 0}, 0));
+    h1.add_part(h1.current(), make_rect("part-02", 0, 0, 100, 40, 10, 2700, {0, 0, 0}, 0));
+    h1.add_connection(h1.current(), {
+        {"type", "revolute"}, {"part_a_id", "part-01"}, {"part_b_id", "part-02"},
+        {"local_anchor_a_mm", {20, 20, 0}}, {"local_anchor_b_mm", {20, 20, 0}},
+        {"axis", {0, 0, -1}}
+    });
+    h1.publish_part_commit(h1.prepare_navigation(true));
+    h1.publish_part_commit(h1.prepare_navigation(true));
+    h1.edit_part(h1.current(), make_rect("part-01", 0, 0, 100, 40, 18, 2700, {0, 0, 0}, 0));
+    const std::string po_next = h1.next_connection_id();
+    world::save_work_archive(po_path, h1.current(), "work-r3-po", "sess-r3-po-1");
+
+    // Branch B: hinged (create 01 -> place hinge -> duplicate 02 -> conn-01 -> undo conn -> undo dup -> save)
+    world::History h2;
+    h2.reset(world::prepare_empty_view());
+    h2.create_part(h2.current(), make_rect("part-01", 0, 0, 100, 40, 10, 2700, {0, 0, 0}, 0));
+    h2.place_hinge(h2.current(), {30.0, 20.0, 0.0});
+    world::DuplicatePartOptions dup{};
+    dup.new_part_id = h2.next_part_id();
+    dup.offset_mm = {0.0, 0.0, 0.0};
+    h2.publish_part_commit(h2.prepare_duplicate_part(h2.current(), "part-01", dup));
+    h2.add_connection(h2.current(), {
+        {"type", "revolute"}, {"part_a_id", "part-01"}, {"part_b_id", "part-02"},
+        {"local_anchor_a_mm", {30, 20, 0}}, {"local_anchor_b_mm", {30, 20, 0}},
+        {"axis", {0, 0, -1}}
+    });
+    h2.publish_part_commit(h2.prepare_navigation(true));
+    h2.publish_part_commit(h2.prepare_navigation(true));
+    const std::string hi_next = h2.next_connection_id();
+    world::save_work_archive(hi_path, h2.current(), "work-r3-hi", "sess-r3-hi-1");
+
+    return {
+        {"ok", true},
+        {"part_only_next_conn_before_save", po_next},
+        {"hinged_next_conn_before_save", hi_next}
+    };
+}
+
+json op_r3_reopen_single_part_branch_and_connect(const json& req) {
+    const fs::path path = fs::u8path(req.at("archive_path").get<std::string>());
+    const auto loaded = world::load_work_archive(path);
+    world::History h;
+    h.reset(loaded.view);
+    const std::string state_name = world::view_data(h.current()).at("state").get<std::string>();
+    const std::string next_c = h.next_connection_id();
+    const std::string new_pid = h.next_part_id();
+    h.add_part(h.current(), make_rect(new_pid, 0, 0, 100, 40, 10, 2700, {0, 0, 0}, 0));
+    const std::string issued_cid = h.add_connection(h.current(), {
+        {"type", "revolute"}, {"part_a_id", "part-01"}, {"part_b_id", new_pid},
+        {"local_anchor_a_mm", {20, 20, 0}}, {"local_anchor_b_mm", {20, 20, 0}},
+        {"axis", {0, 0, -1}}
+    });
+    return {
+        {"ok", true},
+        {"restored_state", state_name},
+        {"next_conn_after_reopen", next_c},
+        {"issued_conn_id_after_reconnect", issued_cid}
+    };
+}
+
+json op_r3_reopen_check_axis(const json& req) {
+    const fs::path path = fs::u8path(req.at("archive_path").get<std::string>());
+    const auto loaded = world::load_work_archive(path);
+    const auto& conns = world::view_data(loaded.view).at("design").at("connections");
+    return {
+        {"ok", true},
+        {"restored_axis", conns.at(0).at("axis")}
+    };
+}
+
+json op_r4_order_independent_and_align_suite() {
+    auto run_3part_order = [](const std::vector<int>& order) -> json {
+        const json p1 = make_rect("part-01", 0, 0, 100, 40, 10, 2700, {0, 0, 0}, 0);
+        const json p2_shifted = make_rect("part-02", 0, 0, 100, 40, 10, 2700, {10, 0, 0}, 0);
+        const json p2_orig = make_rect("part-02", 0, 0, 100, 40, 10, 2700, {0, 0, 0}, 0);
+        const json p3 = make_rect("part-03", 0, 0, 100, 40, 10, 2700, {0, 0, 0}, 0);
+
+        json c1{{"id", "conn-01"}, {"type", "revolute"}, {"part_a_id", "part-01"}, {"part_b_id", "part-02"},
+                {"local_anchor_a_mm", {20, 20, 0}}, {"local_anchor_b_mm", {20, 20, 0}},
+                {"axis", {0, 0, -1}}, {"status", "invalid"},
+                {"invalid_reason", "连接 conn-01 两端连接点在世界坐标下不重合"}};
+        json c2{{"id", "conn-02"}, {"type", "fixed"}, {"part_a_id", "part-02"}, {"part_b_id", "part-03"},
+                {"local_anchor_a_mm", {20, 20, 0}}, {"local_anchor_b_mm", {30, 20, 0}},
+                {"relative_rotation_deg", 0.0}, {"status", "valid"}};
+        json c3{{"id", "conn-03"}, {"type", "fixed"}, {"part_a_id", "part-03"}, {"part_b_id", "part-01"},
+                {"local_anchor_a_mm", {40, 20, 0}}, {"local_anchor_b_mm", {40, 20, 0}},
+                {"relative_rotation_deg", 0.0}, {"status", "valid"}};
+        std::vector<json> all_c = {c1, c2, c3};
+        json ordered_c = json::array();
+        for (int idx : order) ordered_c.push_back(all_c.at(static_cast<std::size_t>(idx)));
+
+        // Build via archive/prepare_assembly_view at shifted state
+        json design{{"parts", {p1, p2_shifted, p3}}, {"frame_part_id", "part-01"}, {"connections", ordered_c}};
+        json sim = world::default_simulation_config();
+        world::History h;
+        h.reset(world::prepare_assembly_view(design, sim));
+
+        // Move part-02 back to (0,0,0): must restore conn-01, invalidate conn-02, keep conn-03 valid!
+        auto r_back = h.edit_part(h.current(), p2_orig, world::HingeEditPolicy::invalidate_if_broken);
+        const auto inv_after = world::view_invalid_connection_ids(h.current());
+        const auto topo_after = world::view_assembly_topology(h.current());
+        const int dof_after = topo_after.at("instantaneous_dof").get<int>();
+
+        // Verify undo & redo consistency
+        h.publish_part_commit(h.prepare_navigation(true));
+        const auto inv_undo = world::view_invalid_connection_ids(h.current());
+        h.publish_part_commit(h.prepare_navigation(false));
+        const auto inv_redo = world::view_invalid_connection_ids(h.current());
+
+        return {
+            {"inv_after", inv_after},
+            {"dof_after", dof_after},
+            {"inv_undo", inv_undo},
+            {"inv_redo", inv_redo},
+            {"preserved", r_back.preserved_connection_ids},
+            {"invalidated", r_back.invalidated_connection_ids}
+        };
+    };
+
+    const json r123 = run_3part_order({0, 1, 2});
+    const json r213 = run_3part_order({1, 0, 2});
+    const json r321 = run_3part_order({2, 1, 0});
+    auto check_r = [](const json& r) {
+        return r.at("inv_after") == json::array({"conn-02"}) &&
+               r.at("dof_after").get<int>() == 1 &&
+               r.at("inv_undo") == json::array({"conn-01"}) &&
+               r.at("inv_redo") == json::array({"conn-02"});
+    };
+    const bool o123 = check_r(r123);
+    const bool o213 = check_r(r213);
+    const bool o321 = check_r(r321);
+    const bool same = (r123.at("inv_after") == r213.at("inv_after")) &&
+                      (r213.at("inv_after") == r321.at("inv_after")) &&
+                      (r123.at("dof_after") == r213.at("dof_after")) &&
+                      (r213.at("dof_after") == r321.at("dof_after"));
+
+    // Explicit align_part_b on add_connection when existing invalid conn-01 becomes valid again:
+    bool align_add_ok = false;
+    {
+        world::History h;
+        h.reset(world::prepare_empty_view());
+        h.create_part(h.current(), make_rect("part-01", 0, 0, 100, 40, 10, 2700, {0, 0, 0}, 0));
+        h.add_part(h.current(), make_rect("part-02", 0, 0, 100, 40, 10, 2700, {0, 0, 0}, 0));
+        h.add_part(h.current(), make_rect("part-03", 0, 0, 100, 40, 10, 2700, {0, 0, 0}, 0));
+        h.set_frame(h.current(), "part-01");
+        h.add_connection(h.current(), {
+            {"type", "revolute"}, {"part_a_id", "part-01"}, {"part_b_id", "part-02"},
+            {"local_anchor_a_mm", {20, 20, 0}}, {"local_anchor_b_mm", {20, 20, 0}}
+        });
+        // Move part-02 +10 mm -> conn-01 becomes invalid
+        h.edit_part(h.current(), make_rect("part-02", 0, 0, 100, 40, 10, 2700, {10, 0, 0}, 0),
+                    world::HingeEditPolicy::invalidate_if_broken);
+        // Now add revolute (part-03 <-> part-02) with align_part_b=true shifting part-02 back to x=0:
+        world::AddConnectionOptions aopt{};
+        aopt.align_part_b = true;
+        h.add_connection(h.current(), {
+            {"type", "revolute"}, {"part_a_id", "part-03"}, {"part_b_id", "part-02"},
+            {"local_anchor_a_mm", {60, 20, 0}}, {"local_anchor_b_mm", {60, 20, 0}}
+        }, aopt);
+        const bool both_valid = world::view_invalid_connection_ids(h.current()).empty() &&
+                                world::view_connection_count(h.current()) == 2;
+        h.publish_part_commit(h.prepare_navigation(true));
+        const bool undo_ok = world::view_invalid_connection_ids(h.current()) == std::vector<std::string>{"conn-01"} &&
+                             world::view_connection_count(h.current()) == 1;
+        h.publish_part_commit(h.prepare_navigation(false));
+        const bool redo_ok = world::view_invalid_connection_ids(h.current()).empty() &&
+                             world::view_connection_count(h.current()) == 2;
+        align_add_ok = both_valid && undo_ok && redo_ok;
+    }
+
+    // Explicit align_part_b on update_connection when existing invalid conn-01 becomes valid again:
+    bool align_upd_ok = false;
+    bool align_break_rej = false;
+    {
+        world::History h;
+        h.reset(world::prepare_empty_view());
+        h.create_part(h.current(), make_rect("part-01", 0, 0, 100, 40, 10, 2700, {0, 0, 0}, 0));
+        h.add_part(h.current(), make_rect("part-02", 0, 0, 100, 40, 10, 2700, {0, 0, 0}, 0));
+        h.add_part(h.current(), make_rect("part-03", 0, 0, 100, 40, 10, 2700, {0, 0, 0}, 0));
+        h.set_frame(h.current(), "part-01");
+        h.add_connection(h.current(), {
+            {"type", "revolute"}, {"part_a_id", "part-01"}, {"part_b_id", "part-02"},
+            {"local_anchor_a_mm", {20, 20, 0}}, {"local_anchor_b_mm", {20, 20, 0}}
+        });
+        h.edit_part(h.current(), make_rect("part-02", 0, 0, 100, 40, 10, 2700, {10, 0, 0}, 0),
+                    world::HingeEditPolicy::invalidate_if_broken);
+        const std::string c2 = h.add_connection(h.current(), {
+            {"type", "revolute"}, {"part_a_id", "part-03"}, {"part_b_id", "part-02"},
+            {"local_anchor_a_mm", {70, 20, 0}}, {"local_anchor_b_mm", {60, 20, 0}}
+        });
+        // Update c2 anchors to (60,20)-(60,20) with align_part_b=true -> shifts part-02 back to x=0, reconciling conn-01!
+        world::AddConnectionOptions aopt{};
+        aopt.align_part_b = true;
+        h.update_connection(h.current(), c2, {
+            {"type", "revolute"}, {"part_a_id", "part-03"}, {"part_b_id", "part-02"},
+            {"local_anchor_a_mm", {60, 20, 0}}, {"local_anchor_b_mm", {60, 20, 0}}
+        }, aopt);
+        align_upd_ok = world::view_invalid_connection_ids(h.current()).empty() &&
+                       world::view_connection_count(h.current()) == 2;
+
+        // Now trying to update c2 with align_part_b=true to shift part-02 away WOULD break valid conn-01 -> MUST reject!
+        align_break_rej = expect_throw([&] {
+            h.update_connection(h.current(), c2, {
+                {"type", "revolute"}, {"part_a_id", "part-03"}, {"part_b_id", "part-02"},
+                {"local_anchor_a_mm", {80, 20, 0}}, {"local_anchor_b_mm", {60, 20, 0}}
+            }, aopt);
+        });
+    }
+
+    return {
+        {"ok", true},
+        {"order_123_restored_c1_invalidated_c2", o123},
+        {"order_213_restored_c1_invalidated_c2", o213},
+        {"order_321_restored_c1_invalidated_c2", o321},
+        {"all_orders_same_valid_invalid_and_dof", same},
+        {"undo_redo_consistent", o123 && o213 && o321},
+        {"align_add_reconciled_invalid_c1_ok", align_add_ok},
+        {"align_update_reconciled_invalid_c1_ok", align_upd_ok},
+        {"align_breaking_valid_still_rejected", align_break_rej}
+    };
+}
+
 }  // namespace
 
 int main() {
@@ -670,6 +924,11 @@ int main() {
         else if (op == "p3_static_controls") res = op_p3_static_controls(req);
         else if (op == "p5_transaction_and_invalidation_suite") res = op_p5_transaction_and_invalidation_suite();
         else if (op == "load_archive_expect_fail_keeps_active") res = op_load_archive_expect_fail_keeps_active(req);
+        else if (op == "r2_missing_frame_view_rejected") res = op_r2_missing_frame_view_rejected();
+        else if (op == "r3_single_part_branches_save") res = op_r3_single_part_branches_save(req);
+        else if (op == "r3_reopen_single_part_branch_and_connect") res = op_r3_reopen_single_part_branch_and_connect(req);
+        else if (op == "r3_reopen_check_axis") res = op_r3_reopen_check_axis(req);
+        else if (op == "r4_order_independent_and_align_suite") res = op_r4_order_independent_and_align_suite();
         else throw std::invalid_argument("unknown m25_contract op: " + op);
 
         std::cout << res.dump(-1, ' ', true, json::error_handler_t::replace) << '\n';

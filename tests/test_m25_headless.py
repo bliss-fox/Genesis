@@ -1098,3 +1098,222 @@ def test_m25_p6_corrupt_and_tampered_v3_archives_rejected(tmp_path: Path):
         r = _run_contract({"op": "load_archive_expect_fail_keeps_active", "archive_path": str(p)}, expect_ok=False)
         assert r["diagnostic"], f"Missing diagnostic for {name}"
         assert r.get("active_work_preserved") is True, f"Active work polluted by failed open {name}"
+
+
+# =============================================================================
+# Independent Review Targeted Regressions (R2, R3, R4)
+# =============================================================================
+
+def test_m25_r2_half_step_disabled_and_missing_frame_rejected():
+    """R2: Skipping mandatory half-step check MUST NEVER report passed (must report
+    incomplete/not_checked), tight half-step tolerance must fail honestly, and
+    missing/null frame_part_id must be rejected across CLI and View entries."""
+    fb = _specimen_four_bar()
+    sim = _default_m25_sim(steps=2000, step_us=250)
+
+    # 1. Paired 4-bar runs with tight 0.001 deg angle diff limit:
+    tight_on = _default_m25_limits()
+    tight_on["half_step_angle_diff_deg"] = 0.001
+    tight_on["verify_half_step"] = True
+    rc_on, rep_on = _run_cli({"design": fb, "simulation": sim, "assembly_limits": tight_on}, assembly_mode=True)
+    assert rc_on == 0
+    assert rep_on["trajectory"]["status"] == "failed"
+    assert rep_on["evaluation"]["status"] == "failed"
+    assert "convergence.angle_diff_deg" in rep_on["trajectory"]["violations"]
+
+    # Turning off verify_half_step (both under tight 0.001 deg and default 0.10 deg) MUST NOT pass!
+    for ang_lim in (0.001, 0.10):
+        lim_off = _default_m25_limits()
+        lim_off["half_step_angle_diff_deg"] = ang_lim
+        lim_off["verify_half_step"] = False
+        rc_off, rep_off = _run_cli({"design": fb, "simulation": sim, "assembly_limits": lim_off}, assembly_mode=True)
+        assert rc_off != 0, f"verify_half_step=false must not silently pass (ang_lim={ang_lim})"
+        assert rep_off["trajectory"]["status"] == "incomplete"
+        assert rep_off["evaluation"]["status"] == "incomplete"
+        assert rep_off["trajectory"]["half_step"]["status"] == "not_checked"
+        assert rep_off["trajectory"]["convergence"]["status"] == "not_checked"
+        assert "half_step" in rep_off["trajectory"].get("unchecked_required_checks", [])
+        assert rep_off.get("diagnostic")
+
+    # 2. Missing / null frame_part_id rejected in CLI (--assembly) before solving
+    for mode in ("omitted", "null"):
+        sp_nf = _specimen_single_pendulum()
+        if mode == "omitted":
+            sp_nf.pop("frame_part_id", None)
+        else:
+            sp_nf["frame_part_id"] = None
+        rc_nf, rep_nf = _run_cli(
+            {"design": sp_nf, "simulation": _default_m25_sim(steps=100, step_us=250), "assembly_limits": _default_m25_limits()},
+            assembly_mode=True,
+        )
+        assert rc_nf != 0, f"CLI allowed assembly solve with {mode} frame_part_id"
+        assert rep_nf["records"] == []
+        assert rep_nf["evaluation"]["status"] == "incomplete"
+        assert rep_nf["trajectory"]["status"] == "incomplete"
+        assert rep_nf.get("diagnostic")
+
+    # 3. View-based entry (History.set_frame(base, "") -> run_assembly_experiment(View)) also rejects cleanly
+    #    while still allowing edits without frame!
+    res_nf = _run_contract({"op": "r2_missing_frame_view_rejected"})
+    assert res_nf["edit_without_frame_allowed"] is True
+    assert res_nf["run_view_without_frame_rejected"] is True
+    assert res_nf["run_view_records_empty"] is True
+    assert res_nf["run_view_eval_status"] == "incomplete"
+
+
+def test_m25_r3_single_part_branch_connection_id_ledger_and_strict_v3_fields(tmp_path: Path):
+    """R3: Undoing back to part_only or hinged, branching, saving and reopening across
+    processes MUST preserve issued_connection_ids so conn-01 is never reused (issues conn-02).
+    v3 archives MUST strictly require axis & status (even with recomputed SHA-256) and preserve -Z."""
+    # 1. Cross-process part_only & hinged branches with retired conn-01
+    p_po = tmp_path / "branch_part_only.genesis.json"
+    p_hi = tmp_path / "branch_hinged.genesis.json"
+    res_br = _run_contract({
+        "op": "r3_single_part_branches_save",
+        "part_only_path": str(p_po),
+        "hinged_path": str(p_hi),
+    })
+    assert res_br["part_only_next_conn_before_save"] == "conn-02"
+    assert res_br["hinged_next_conn_before_save"] == "conn-02"
+
+    for label, path in (("part_only", p_po), ("hinged", p_hi)):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        assert raw["format_version"] == 3, f"{label} with retired conn ledger must save as v3"
+        assert raw["design_state"] == label
+        assert "connections" not in raw["design"]
+        assert "conn-01" in raw["issued_connection_ids"]
+        assert "issued_connection_ids_fingerprint" in raw["integrity"]
+
+        reopen = _run_contract({
+            "op": "r3_reopen_single_part_branch_and_connect",
+            "archive_path": str(path),
+        })
+        assert reopen["restored_state"] == label
+        assert reopen["next_conn_after_reopen"] == "conn-02"
+        assert reopen["issued_conn_id_after_reconnect"] == "conn-02"
+
+    # Tampered v3 single-part archives (empty/missing ledger, downgraded to v1 with ledger, smuggled connections) MUST reject
+    raw_po = json.loads(p_po.read_text(encoding="utf-8"))
+    for tname, mut in (
+        ("v3_single_missing_conn_ledger", lambda d: (d.pop("issued_connection_ids", None), d["integrity"].pop("issued_connection_ids_fingerprint", None))),
+        ("v3_single_empty_conn_ledger", lambda d: d.update({"issued_connection_ids": []})),
+        ("v1_smuggled_conn_ledger", lambda d: d.update({"format_version": 1})),
+        ("v3_single_smuggled_connections", lambda d: d["design"].update({"connections": []})),
+    ):
+        tdoc = json.loads(json.dumps(raw_po))
+        mut(tdoc)
+        # Recompute fingerprints so rejection is guaranteed semantic, not only hash mismatch
+        dp = json.dumps(tdoc["design"], sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        tdoc["integrity"]["design_fingerprint"] = hashlib.sha256(dp).hexdigest()
+        if "issued_connection_ids" in tdoc and "issued_connection_ids_fingerprint" in tdoc["integrity"]:
+            cp = json.dumps(tdoc["issued_connection_ids"], sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            tdoc["integrity"]["issued_connection_ids_fingerprint"] = hashlib.sha256(cp).hexdigest()
+        tp = tmp_path / f"{tname}.genesis.json"
+        tp.write_text(json.dumps(tdoc), encoding="utf-8")
+        rt = _run_contract({"op": "load_archive_expect_fail_keeps_active", "archive_path": str(tp)}, expect_ok=False)
+        assert rt["diagnostic"] and rt.get("active_work_preserved") is True, f"Failed to reject {tname}"
+
+    # 2. Strict v3 required fields: preserve -Z axis, reject missing axis or missing status even when rehashed!
+    mz_path = tmp_path / "minus_z.genesis.json"
+    mz_design = _specimen_single_pendulum()
+    mz_design["connections"][0]["axis"] = [0, 0, -1]
+    _run_contract({
+        "op": "save_v3_and_run",
+        "archive_path": str(mz_path),
+        "work_id": "work-m25-r3-minusz",
+        "session_id": "session-m25-r3-1",
+        "design": mz_design,
+        "simulation": _default_m25_sim(steps=40, step_us=250),
+    })
+    base_mz = json.loads(mz_path.read_text(encoding="utf-8"))
+    assert base_mz["design"]["connections"][0]["axis"] == [0, 0, -1]
+
+    # Intact -Z reopen must preserve [0, 0, -1] verbatim
+    res_mz = _run_contract({"op": "r3_reopen_check_axis", "archive_path": str(mz_path)})
+    assert res_mz["restored_axis"] == [0, 0, -1]
+
+    def _rehash(doc: dict) -> dict:
+        out = json.loads(json.dumps(doc))
+        dp = json.dumps(out["design"], sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        out["integrity"]["design_fingerprint"] = hashlib.sha256(dp).hexdigest()
+        if "issued_connection_ids" in out and "issued_connection_ids_fingerprint" in out["integrity"]:
+            cp = json.dumps(out["issued_connection_ids"], sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            out["integrity"]["issued_connection_ids_fingerprint"] = hashlib.sha256(cp).hexdigest()
+        return out
+
+    # Delete axis & rehash -> MUST reject without polluting active work
+    no_axis = json.loads(json.dumps(base_mz))
+    no_axis["design"]["connections"][0].pop("axis", None)
+    p_no_axis = tmp_path / "no_axis_rehashed.genesis.json"
+    p_no_axis.write_text(json.dumps(_rehash(no_axis)), encoding="utf-8")
+    r_na = _run_contract({"op": "load_archive_expect_fail_keeps_active", "archive_path": str(p_no_axis)}, expect_ok=False)
+    assert r_na["diagnostic"] and r_na.get("active_work_preserved") is True
+
+    # Delete status & rehash -> MUST reject without polluting active work
+    no_status = json.loads(json.dumps(base_mz))
+    no_status["design"]["connections"][0].pop("status", None)
+    p_no_status = tmp_path / "no_status_rehashed.genesis.json"
+    p_no_status.write_text(json.dumps(_rehash(no_status)), encoding="utf-8")
+    r_ns = _run_contract({"op": "load_archive_expect_fail_keeps_active", "archive_path": str(p_no_status)}, expect_ok=False)
+    assert r_ns["diagnostic"] and r_ns.get("active_work_preserved") is True
+
+
+def test_m25_r4_order_independent_batch_reconciliation_align_and_error_location():
+    """R4: Moving a part that simultaneously restores one invalid connection and breaks
+    another MUST behave identically across all connection orderings; align_part_b on add/update
+    MUST reconcile previously-invalid connections cleanly; illegal connection diagnostics MUST
+    pinpoint the offending connection/part."""
+    # 1. Exact 3-part permutation invariance + undo/redo + align_add/align_update
+    res_r4 = _run_contract({"op": "r4_order_independent_and_align_suite"})
+    for key in (
+        "order_123_restored_c1_invalidated_c2",
+        "order_213_restored_c1_invalidated_c2",
+        "order_321_restored_c1_invalidated_c2",
+        "all_orders_same_valid_invalid_and_dof",
+        "undo_redo_consistent",
+        "align_add_reconciled_invalid_c1_ok",
+        "align_update_reconciled_invalid_c1_ok",
+        "align_breaking_valid_still_rejected",
+    ):
+        assert res_r4[key] is True, f"R4 check failed: {key} ({res_r4})"
+
+    # 2. P1 diagnostic location: second connection 'secondary-005' has invalid type 'motor'
+    bad_req = {
+        "design": {
+            "parts": [
+                _rect_part("frame", 0, 0, 100, 40, 10, 2700, [0, 0, 0], 0),
+                _rect_part("arm", 0, 0, 120, 20, 10, 2700, [10, 10, 0], 0),
+                _rect_part("lever", 0, 0, 100, 40, 10, 2700, [0, 0, 0], 0),
+            ],
+            "frame_part_id": "frame",
+            "connections": [
+                {
+                    "id": "joint-57",
+                    "type": "revolute",
+                    "part_a_id": "frame",
+                    "part_b_id": "arm",
+                    "local_anchor_a_mm": [20, 20, 0],
+                    "local_anchor_b_mm": [10, 10, 0],
+                    "axis": [0, 0, 1],
+                    "status": "valid",
+                },
+                {
+                    "id": "secondary-005",
+                    "type": "motor",
+                    "part_a_id": "arm",
+                    "part_b_id": "lever",
+                    "local_anchor_a_mm": [30, 10, 0],
+                    "local_anchor_b_mm": [40, 20, 0],
+                    "axis": [0, 0, 1],
+                    "status": "valid",
+                },
+            ],
+        },
+        "simulation": _default_m25_sim(steps=100, step_us=250),
+    }
+    rc, rep = _run_cli(bad_req, assembly_mode=True)
+    assert rc != 0
+    diag = rep.get("diagnostic", "")
+    assert "secondary-005" in diag, f"Diagnostic must locate offending connection ID: {diag}"
+    assert rep["records"] == []
+    assert rep["evaluation"]["status"] == "incomplete"
