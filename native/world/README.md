@@ -258,3 +258,20 @@ M2.1c 将原有的同轴判定提取为只读接口 `different_axis(base, from_m
 .\.venv\Scripts\python.exe -B -m pytest tests/test_m24_headless.py -p no:cacheprovider -q
 .\.venv\Scripts\python.exe -B scripts\recheck_m24.py
 ```
+
+<a id="m25"></a>
+
+## M2.5：自由连接、通用平面多体动力学与 `genesis.work` v3 存档
+
+对应 [ADR-020](../../docs/DECISIONS.md#adr-020) 与 [docs/M2_5.md](../../docs/M2_5.md)。
+
+- **通用连接拓扑与秩/环路分析**（[connections.cpp](src/connections.cpp)、[experiment.hpp](include/experiment.hpp)）：支持固定连接（`fixed`）与理想旋转副（`revolute`）的 `prepare_add_connection` / `prepare_update_connection` / `prepare_delete_connection` 与历史提交，单调永久发放 `conn-01, conn-02...`（跨删改、撤销、分支及跨进程重开绝不复用）。`analyze_assembly_topology` 以无量纲平面约束雅可比矩阵通过 Eigen `JacobiSVD` 求 `jacobian_rank`、`redundant_constraints`、`instantaneous_dof`、`condition_number`，通过列主元 QR 定位矛盾/冗余连接，通过 Tarjan DFS 计算连通分量与独立闭环数 $\beta_1$。
+- **无冗余平面约束分解与隐式 HHT 求解**（[dynamics.cpp](src/dynamics.cpp)、[trajectory.cpp](src/trajectory.cpp)）：新增 `run_assembly_experiment`（`View` 与 JSON 两重载）及 CLI 入口 `world_release.exe --assembly <file | ->`（既有单件 `world_release.exe` 无参数模式保持拒绝多件输入）。采用每可动体平面导向副 + 2 方程旋转副 / 3 方程固定副的无冗余 `ChLinkMateGeneric` 分解、固定步长 `ChTimestepperHHT`（`alpha = -0.05`，`abstol = 1e-6`，`reltol = 1e-7`）与精确 $t=0$ `StateSolveCorrection` 一致初态初始化（保持 $V(0)=0$），并由 `check_assembly_trajectory` 独立核对铰点残差、闭环残差、固定位姿误差、出面误差、机架漂移、能量收支、半步收敛与零重力/0-DOF 静止对照。
+- **P2 改形失效策略与 `genesis.work` v3 存档**：零件改形/移位破坏连接几何时显式拒绝或标记 `status: "invalid"` 并阻断试算（绝不静默重绑）；删件同步移除关联连接且撤销完整恢复。含连接或连接发号记录的作品写出 `format_version: 3`（含 `issued_connection_ids` 与 SHA-256 指纹），同时 100% 兼容 M2.3 v1 与 M2.4 v2 存档。
+
+```powershell
+.\scripts\build_world.ps1
+.\build\world\world_release.exe --assembly <assembly_request.json>
+.\.venv\Scripts\python.exe -B -m pytest tests/test_m25_headless.py -p no:cacheprovider -q
+.\.venv\Scripts\python.exe -B scripts\recheck_m25.py
+```

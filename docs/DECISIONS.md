@@ -355,3 +355,39 @@
 5. **`genesis.work` v2 严格完整性、来源保真与删空未保存保护（R3 / R4）**：`serialize_work_archive` / `save_work_archive` 对 `assembly` 写出 `format_version: 2`（含 `parts`、显式 `pose`、`frame_part_id`、可选 `bom`、必需 `saved_part_geometry_revisions`、`issued_part_ids`、白名单 `provenance: {origin, parts}` 与 SHA-256 `integrity`），对单件继续写出兼容的 `format_version: 1`；`load_work_archive_json` 强制 v2 `saved_part_geometry_revisions` 与现存零件 ID 严格一一对应（缺表、空表、null、漏项、多项均在替换前明确拒绝，禁止统一回填全局修订），同时保持 M2.3 v1 向后兼容。`CompiledPart::thickness_source`、`PreparedView::archive_origin` 与窗口按 `(part_id, geometry_revision)` 追踪的来源表协同保真，确保重开后仅切机架、编辑他件、删件或撤销再保存时未编辑件修订、几何键与 `thickness_source` 均不被覆写。`unsaved_guard.hpp` 共享 `compute_has_unsaved_changes` 判定：首次空白台仍直接关闭，而已保存作品删至空台时判定为未保存脏态，关闭/打开/新建均受 `UnsavedGuard` 保护、阻断重复触发、取消后可撤销恢复，尝试保存空作品时明确提示不支持并保留现场与原存档。
 
 **代价与复审**　缺少发号表或其指纹的旧开发版 v2 存档会在替换当前作品前被拒绝。原 M2.3 v1 单件档仍可读取。发号表指纹用于检测数据丢失或改动，不提供来源认证。多件模式下 `Space`、`P`、`C` 仍明确拒绝单件试算与比较。固定连接、旋转副和多体重力试动交由 M2.5，电机与负载留待 M2.6，接触碰撞与完整 AI 验收按[开发规划](GENESIS_ROADMAP.md)后移。
+
+---
+
+## ADR-020
+
+### M2.5 自由连接、通用平面多体拓扑与隐式 HHT 求解及 `genesis.work` v3 存档
+
+**状态**　2026-12-18 按[冻结工单](M2_5.md)完成开发实现与无窗口独立复核，当前在[阶段放行表](ARCHITECTURE.md#genesis-release)登记为「待独立验收」，独立放行记录为空，M2.6 保持「未启动」。
+
+**动因**　M2.4 已建立多零件世界、独立身份、机架与同版 BOM，但零件之间尚无物理约束，不能形成可动开链或闭环机构。要支撑创作者关闭 AI 亲手搭建任意平面开链与闭环机构并在重力下真实试动，必须用通用连接拓扑与多刚体正向求解器（禁止任何单摆/双摆/四杆硬编码脚本）实现固定连接与理想旋转副，并保持编辑事务原子性、改形显式失效不静默错绑以及离线重开兼容。
+
+**决定**
+
+1. **通用平面连接拓扑与无量纲雅可比秩/环路诊断（`native/world/src/connections.cpp`）**：
+   - 在 `design.connections` 统一表达连接对象，每条连接拥有单调永久身份（`conn-01, conn-02...`，跨删除、撤销、历史分支与跨进程重开永不复用）、类型（`fixed` / `revolute`）、两零件稳定引用（`part_a_id`, `part_b_id`）、严格位于各零件中面（`|z| <= 1e-5 mm`）且位于多边形内部（非边界）的局部锚点（`local_anchor_a_mm`, `local_anchor_b_mm`）、状态（`valid` / `invalid`）及类型专有参数（`revolute` 轴向 `[0, 0, ±1]`；`fixed` 相对转角 `relative_rotation_deg`）。
+   - `analyze_assembly_topology` 构建无量纲归一化平面约束雅可比矩阵 $J_{\text{planar}} \in \mathbb{R}^{m \times 3n_m}$，通过 Eigen `JacobiSVD` 确定性求取 `jacobian_rank`、`redundant_constraints`、`instantaneous_dof`、`min_singular_value` 与 `condition_number`；通过列主元 QR（`ColPivHouseholderQR` on $J^T$）精确定位矛盾/冗余约束列表 `conflicting_connection_ids`；通过 Tarjan 桥边 DFS 判定连通分量、独立环数 $\beta_1 = E - V + C$、`has_closed_loop`、每条连接是否在闭环内及悬空未连接件。
+   - **P1 准入拒绝**：错件、同件自连、悬空引用、非法类型、非 `±Z` 轴、零向量轴、局部点落界外或边界或非中面、世界锚点重合超差（`> 1e-3 mm`）、固定连接相对转角超差（`> 1e-4 deg`）、同对零件重复/矛盾连接以及 `redundant_constraints > 0`（如过约束固定三角或同对固定+旋转并联）或奇异共线退化环路均在提交前明确定位并拒绝，零污染原作与历史。可选 `AddConnectionOptions::align_part_b` 仅在用户显式勾选且不移动机架、不破坏既有连接的前提下，以单笔原子事务平移件 B 对齐连接点。
+
+2. **零件改形/移动/删除后的 P2 连接保护策略（严禁静默错绑）**：
+   - `History::prepare_part_edit` 在零件改形或移位后逐条重新核验全部关联连接几何：未破坏则自动保留 `valid`；若锚点落出轮廓、世界重合破坏或固定相对角破坏，在严格策略下直接拒绝，在窗口编辑失效策略（`invalidate_if_broken`）下将受影响连接显式标为 `status: "invalid"` 并记录精确 `invalid_reason`，**绝不静默重绑、投影或修正锚点**；存在任一 `invalid` 连接时立即阻断试算，直到用户重选/修改、拆除或按 `Z` 撤销恢复。
+   - `History::prepare_delete_part` 删除零件时同步移除全部关联连接、永久退役其连接编号（零悬空引用），撤销可完整恢复原零件、机架与关联连接。
+
+3. **无冗余平面约束分解 + 固定步长隐式 HHT + 精确 $t=0$ DAE 初态初始化（`native/world/src/dynamics.cpp`）**：
+   - 空间 3D 铰链（每副 5 约束）用于平面闭环四杆会引入 3 个多余出面冗余方程导致矩阵奇异或拉格朗日乘子不唯一。本版采用无冗余平面约束分解：每个可动刚体挂接一根相对机架/世界的平面导向副 `ChLinkMateGeneric(false, false, true, true, true, false)`（锁 `Z, Rx, Ry` 共 3 方程），每条 `revolute` 施加 `ChLinkMateGeneric(true, true, false, false, false, false)`（锁局部锚点平面重合 `X, Y` 共 2 方程），每条 `fixed` 施加 `ChLinkMateGeneric(true, true, false, false, false, true)`（锁 `X, Y, Rz` 共 3 方程）。对 4 杆闭环形成满秩 $17 \times 18$ 精确 1-DOF 系统，全程无人工奇异点且支持连续大转角。
+   - 时间积分采用固定步长 `ChTimestepperHHT`（`alpha = -0.05`、`SetStepControl(false)`、`AcceptTerminatedStep(false)`、`abstolS = abstolL = 1e-6`、`reltol = 1e-7`、`EVERY_ITERATION`）配 `CheckedQRMulti`（逐步复核线性方程残差）。在进入第 1 步前，执行 `Setup` + `Update(UPDATE_ALL)` + `DescriptorPrepareInject` 并以零化 `X0/V0/A0/L0` 求解 `StateSolveCorrection` 得精确一致的 $t=0$ 初始加速度与约束反力（不改动 $X(0)$ 与 $V(0)=0$），恢复从第 1 步起的完整二阶 $O(h^2)$ 精度与确定性。
+   - 严格区分多体与单件入口：新增 `run_assembly_experiment`（`View` 与 JSON 两重载）及 `world_release.exe --assembly <file|->`；既有单件入口 `run_experiment` 与无 `--assembly` 的 `world_release.exe` 保持对多件输入显式拒绝（维持 M2.4 P4 契约）；不支持工况（如 `g_z != 0`、0 条连接、含 `invalid` 连接、缺少机架、数值非有限或容差超限）显式诊断失败，严禁假通过或预写轨迹。
+
+4. **原生窗口自由连接交互与多体实时试动（`apps/world_viewer/connection_edit.*`、`trial.hpp`、`hud.cpp`）**：
+   - 关闭 AI（`--assist off`）按 `J` 或点左侧「连接管理」打开右侧自由连接面板，支持实时查看拓扑 DOF/开闭环与连接列表，完成新建/修改/重选/拆除固定连接与旋转副、视口直接点选或精确输入局部 `(lx, ly)` 坐标、显式开关「确认时平移件 B 对齐连接点 (`L`)」、失效连接红虚线与提示条展示及 `Z`/`Y` 撤销重做。
+   - 在具备有效连接的多件世界按住 `Space` 启动独立后台 `AssemblyTrial` 实时推送 Chrono 多体位姿驱动视口并绘制跟随运动的连接标记，松开立即复位设计态；0 连接或存在失效连接时按 `Space` 明确拒绝并给出具体原因（兼容既有 M2.4 多件 0 连接拒绝事件）。任何编辑草稿取消、失败、关闭窗口均受原子事务与 `UnsavedGuard` 保护，正式设计变动即刻作废旧试算。
+
+5. **`genesis.work` v3 存档与 v1/v2 向后兼容**：
+   - 当作品存在连接或非空 `issued_connection_ids` 时，`serialize_work_archive` 写出 `format_version: 3`（含 `design.connections`、顶层 `issued_connection_ids` 与 SHA-256 `integrity.issued_connection_ids_fingerprint`，零缓存网格/轨迹/授权字段）；无连接且无连接发号历史的多件作品继续写出 `format_version: 2`，单件继续写出 `format_version: 1`，保持 M2.3 v1 与 M2.4 v2 100% 向后兼容。
+   - `load_work_archive_json` 对 v3 强制校验双指纹、连接发号表覆盖性及逐条连接的真实几何/拓扑语义（包括阻断重算 SHA-256 后的伪造 `valid`/`invalid` 状态、悬空件引用、过约束闭环等篡改档），失败零破坏当前作品与历史，重开分配新 `session_id` 且旧试算/授权清零。
+
+**代价与复审**　本版限平面 XY 刚体（`g_z = 0`、理想 `±Z` 旋转副与平面固定连接），不包含电机/有限转矩驱动、阻尼负载与功率核算（M2.6），不包含接触碰撞与摩擦（M3.1），不包含完整 AI 验收（M3 后恢复）。当前仅完成无窗口独立数值/反例复核与原生产物构建，尚未在获授权桌面执行实窗自动化（`tests/test_m25_window.py` 需 `GENESIS_WINDOW=1` 另获当次授权）；待 Codex 独立复验并签署 `reviews/M2.5.md` 后方可放行 M2.6。
