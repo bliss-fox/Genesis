@@ -27,7 +27,11 @@ enum class Overlay {
     edit_pose_xy, edit_pose_angle, edit_rot_ccw, edit_rot_cw, edit_rot_zero,
     edit_toggle_pin, edit_pick_pin, edit_confirm, edit_reset, edit_cancel,
     edit_num_field_0, edit_num_field_1, edit_num_apply, edit_num_cancel,
-    guard_save_proceed, guard_discard_proceed, guard_cancel
+    guard_save_proceed, guard_discard_proceed, guard_cancel,
+    // M2.4 multi-part world controls & assembly/BOM panel
+    add_part, duplicate_part, delete_part, toggle_frame, toggle_bom_panel,
+    part_row_select,
+    edit_cat_machined, edit_cat_standard, edit_cat_purchased, edit_cat_internal, edit_cat_pending
 };
 
 struct FaceHit {
@@ -37,15 +41,48 @@ struct FaceHit {
     XYZ midplane_mm{};
 };
 
-struct PreparedPartGpu {
-    world::View target;
-    // Owns a hidden staging entity until publication. It then owns the
-    // hidden previous body until deferred reclamation on this render thread.
-    wi::ecs::Entity entity = wi::ecs::INVALID_ENTITY;
-    wi::scene::ObjectComponent *incoming = nullptr, *outgoing = nullptr, *preview = nullptr;
-    wi::scene::LayerComponent *incoming_layer = nullptr, *outgoing_layer = nullptr;
+struct PartVisual {
+    std::string part_id;
     std::string geometry_key;
-    std::string part_id, hinge_id;
+    wi::ecs::Entity entity = wi::ecs::INVALID_ENTITY;
+    XYZ part_origin_mm{};
+    world::PartPose part_pose{};
+    double part_thickness_mm = 0.0;
+    DirectX::XMFLOAT3 rest_com{};
+    size_t vertex = 0;
+};
+
+struct PreparedPartGpu {
+    struct StagedPart {
+        std::string part_id;
+        std::string geometry_key;
+        wi::ecs::Entity entity = wi::ecs::INVALID_ENTITY;
+        wi::scene::ObjectComponent* incoming = nullptr;
+        wi::scene::LayerComponent* incoming_layer = nullptr;
+        XYZ part_origin_mm{};
+        world::PartPose part_pose{};
+        double part_thickness_mm = 0.0;
+        DirectX::XMFLOAT3 rest_com{};
+        size_t vertex = 0;
+        bool material_ready = false;
+        bool reuse_body = false;
+    };
+    struct OutgoingPart {
+        wi::ecs::Entity entity = wi::ecs::INVALID_ENTITY;
+        wi::scene::ObjectComponent* obj = nullptr;
+        wi::scene::LayerComponent* layer = nullptr;
+    };
+
+    world::View target;
+    // Legacy alias to first newly created entity (or outgoing after activation) for single-part trace evidence.
+    wi::ecs::Entity entity = wi::ecs::INVALID_ENTITY;
+    std::vector<StagedPart> staged_parts;
+    std::vector<PartVisual> next_parts;
+    std::vector<OutgoingPart> outgoing_parts;
+    std::vector<wi::ecs::Entity> retire_entities;
+    wi::scene::ObjectComponent* preview = nullptr;
+    std::string geometry_key;
+    std::string part_id, hinge_id, frame_part_id;
     DirectX::XMFLOAT3 pin{}, axis{0.f, 0.f, -1.f};
     XYZ part_origin_mm{};
     world::PartPose part_pose{};
@@ -55,9 +92,17 @@ struct PreparedPartGpu {
     size_t vertex = 0;
     float sweep = 0.145f;
     bool material_ready = false, reuse_body = false;
+    bool activated = false;
     PreparedPartGpu() = default;
     PreparedPartGpu(const PreparedPartGpu&) = delete;
     PreparedPartGpu& operator=(const PreparedPartGpu&) = delete;
+    bool has_retire_work() const {
+        if (!retire_entities.empty() || entity != wi::ecs::INVALID_ENTITY) return true;
+        for (const auto& sp : staged_parts) {
+            if (!sp.reuse_body && sp.entity != wi::ecs::INVALID_ENTITY) return true;
+        }
+        return false;
+    }
 };
 
 class Viewport {
@@ -66,12 +111,15 @@ class Viewport {
     struct HitBox {
         Overlay area;
         float x, y, w, h;
+        std::string tag;
     };
     std::vector<HitBox> overlays;
     XYZ scene_origin{}, scene_origin_mm{};
     XYZ part_origin_mm{};
     world::PartPose part_pose{};
     Entity body = wi::ecs::INVALID_ENTITY;
+    std::vector<PartVisual> parts;
+    std::string hidden_part_id;
     Entity preview_body = wi::ecs::INVALID_ENTITY;
     std::string loaded_geometry_key;
     double part_thickness_mm = 0.0;
@@ -86,9 +134,10 @@ class Viewport {
     void look();
     Point local(const XYZ& point_mm) const;
     void destroy_body(wi::graphics::GraphicsDevice* gpu);
+    const PartVisual* find_visual(std::string_view pid) const;
 public:
     void clearance();
-    std::string part_id, hinge_id, hover, selected;
+    std::string part_id, hinge_id, frame_part_id, hover, selected;
     DirectX::XMFLOAT2 screen(Point p) const;
     std::array<DirectX::XMFLOAT2, 3> axis_points(const XYZ* proposed_mm = nullptr) const;
     std::array<DirectX::XMFLOAT2, 2> gravity_points() const;
@@ -97,8 +146,9 @@ public:
     FaceHit pick_part_face(float x, float y, float scale) const;
     void set_pivot(const XYZ& mm);
     void clear_overlays() { overlays.clear(); }
-    void overlay(Overlay area, float x, float y, float w, float h);
+    void overlay(Overlay area, float x, float y, float w, float h, std::string tag = {});
     Overlay overlay_at(float x, float y) const;
+    std::string overlay_tag_at(float x, float y) const;
     void initialize(wi::RenderPath3D& path, const world::View& view, bool sample_mode = true);
     bool needs_part_gpu_rebuild(const world::View& view) const;
     void prepare_part_gpu(PreparedPartGpu& staged, const world::View& view, bool stop_after_mesh);
@@ -113,8 +163,10 @@ public:
     void set_preview_thickness(double thickness_mm, double midplane_z_mm = 0.0);
     void clear_preview(wi::graphics::GraphicsDevice* gpu = nullptr);
     void set_body_hidden(bool hidden);
+    void set_part_hidden(const std::string& pid, bool hidden);
     world::PartPose current_part_pose() const { return part_pose; }
     std::optional<XYZ> part_com_mm() const;
+    std::optional<XYZ> part_com_mm(const std::string& pid) const;
     void reset(bool front = false);
     void fit_part();
     struct CameraBookmark {
@@ -139,9 +191,9 @@ public:
     void projections(json& event) const;
     void camera_info(json& event) const;
     float metre_pixels() const;
-    size_t formal_part_count() const { return has_part_entity ? 1 : 0; }
+    size_t formal_part_count() const { return parts.size(); }
     size_t scene_object_count() const;
-    bool has_part() const { return has_part_entity; }
+    bool has_part() const { return !parts.empty(); }
     bool has_hinge() const { return has_hinge_entity; }
 };
 

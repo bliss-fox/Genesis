@@ -39,6 +39,14 @@ struct PartEditDraft {
     std::string original_density_source;
     world::PartPose original_pose{};
     bool original_pose_explicit = false;
+    // M2.4 optional part identity & BOM classification metadata
+    std::optional<std::string> original_name, name;
+    std::optional<std::string> original_part_number, part_number;
+    std::optional<std::string> original_category, category;
+    std::optional<std::string> original_bom_id;
+    std::optional<std::string> original_definition_id;
+    std::optional<bool> original_is_example;
+    std::optional<std::string> original_copied_from_id;
 
     // Live editable preview state (never touches formal History until Confirm)
     std::vector<std::array<double, 2>> outline_mm;

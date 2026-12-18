@@ -116,18 +116,41 @@ void Client::begin_part_edit() {
     if (active || draft || creation || orbiting || comparison_active() || unsaved_prompt_active()) return;
     if (part_edit) return;
 
+    const std::string target_id = resolved_active_part_id();
+    if (target_id.empty()) {
+        show_notice("请先选中一个零件再进入编辑");
+        return;
+    }
+
+    const auto& vdata = world::view_data(design);
+    const json* pjson_ptr = nullptr;
+    if (world::view_is_assembly(design)) {
+        for (const auto& item : vdata.at("design").at("parts")) {
+            if (item.at("id") == target_id) {
+                pjson_ptr = &item;
+                break;
+            }
+        }
+    } else {
+        pjson_ptr = &vdata.at("design").at("part");
+    }
+    if (!pjson_ptr) {
+        show_notice("未找到待编辑零件：" + target_id);
+        return;
+    }
+    const auto& pjson = *pjson_ptr;
+
     clear_notice();
     invalidate("part_edit");
     viewport.clear_preview(graphicsDevice.get());
-
-    const auto& vdata = world::view_data(design);
-    const auto& pjson = vdata.at("design").at("part");
 
     PartEditDraft ed{};
     ed.base = design;
     ed.generation = generation;
     ed.id = ++edit_serial;
     ed.part_id = pjson.at("id").get<std::string>();
+    active_part_id = ed.part_id;
+    viewport.selected = ed.part_id;
     for (const auto& pt : pjson.at("outline_mm")) {
         ed.original_outline_mm.push_back({pt.at(0).get<double>(), pt.at(1).get<double>()});
     }
@@ -140,8 +163,22 @@ void Client::begin_part_edit() {
     ed.original_density_source = ed.density_source = pjson.at("density_source").get<std::string>();
     ed.thickness_raw = std::format("{:.6g}", ed.thickness_mm);
     ed.density_raw = std::format("{:.6g}", ed.density_kg_m3);
-    ed.original_pose = ed.pose = world::view_part_pose(design);
+    ed.original_pose = ed.pose = world::view_part_pose(design, ed.part_id);
     ed.original_pose_explicit = pjson.contains("pose");
+    if (pjson.contains("name") && pjson.at("name").is_string())
+        ed.original_name = ed.name = pjson.at("name").get<std::string>();
+    if (pjson.contains("part_number") && pjson.at("part_number").is_string())
+        ed.original_part_number = ed.part_number = pjson.at("part_number").get<std::string>();
+    if (pjson.contains("category") && pjson.at("category").is_string())
+        ed.original_category = ed.category = pjson.at("category").get<std::string>();
+    if (pjson.contains("bom_id") && pjson.at("bom_id").is_string())
+        ed.original_bom_id = pjson.at("bom_id").get<std::string>();
+    if (pjson.contains("definition_id") && pjson.at("definition_id").is_string())
+        ed.original_definition_id = pjson.at("definition_id").get<std::string>();
+    if (pjson.contains("is_example") && pjson.at("is_example").is_boolean())
+        ed.original_is_example = pjson.at("is_example").get<bool>();
+    if (pjson.contains("copied_from_id") && pjson.at("copied_from_id").is_string())
+        ed.original_copied_from_id = pjson.at("copied_from_id").get<std::string>();
     ed.selected_vertex = 0;
 
     if (world::view_has_hinge(design)) {
@@ -153,13 +190,13 @@ void Client::begin_part_edit() {
             : world::world_to_local_mm(ed.original_pose, wp);
         ed.hinge_was_part_face = hjson.contains("attachment")
             ? (hjson.at("attachment").get<std::string>() == "part_face")
-            : world::point_in_part_local_interior(design, ed.hinge_local_mm[0], ed.hinge_local_mm[1]);
+            : world::point_in_part_local_interior(design, ed.part_id, ed.hinge_local_mm[0], ed.hinge_local_mm[1]);
         ed.hinge_preview_world_mm = wp;
     }
 
     part_edit = std::move(ed);
     edit_error.clear();
-    viewport.set_body_hidden(true);
+    viewport.set_part_hidden(part_edit->part_id, true);
     part_edit_recompute_preview();
     record("part_edit_begin", {
         {"draft_id", part_edit->id},
@@ -176,7 +213,7 @@ void Client::cancel_part_edit(const char* reason) {
         revoke_active_build(reason, false);
     }
     viewport.clear_preview(graphicsDevice.get());
-    viewport.set_body_hidden(false);
+    viewport.set_part_hidden(part_edit->part_id, false);
     record("part_edit_cancel", {{"draft_id", part_edit->id}, {"part_id", part_edit->part_id}, {"reason", reason}});
     part_edit.reset();
     edit_error.clear();
@@ -192,6 +229,9 @@ void Client::part_edit_reset_preview() {
     part_edit->thickness_raw = std::format("{:.6g}", part_edit->thickness_mm);
     part_edit->density_raw = std::format("{:.6g}", part_edit->density_kg_m3);
     part_edit->pose = part_edit->original_pose;
+    part_edit->name = part_edit->original_name;
+    part_edit->part_number = part_edit->original_part_number;
+    part_edit->category = part_edit->original_category;
     part_edit->selected_vertex = 0;
     part_edit->pin_active = false;
     part_edit->pinned_vertex = -1;
@@ -222,7 +262,10 @@ void Client::part_edit_recompute_preview() {
         ed.density_kg_m3 != ed.original_density_kg_m3 ||
         ed.density_source != ed.original_density_source ||
         ed.pose.position_mm != ed.original_pose.position_mm ||
-        ed.pose.rotation_deg != ed.original_pose.rotation_deg;
+        ed.pose.rotation_deg != ed.original_pose.rotation_deg ||
+        ed.name != ed.original_name ||
+        ed.part_number != ed.original_part_number ||
+        ed.category != ed.original_category;
 
     ed.geometry_valid = true;
     ed.validation_error.clear();
@@ -457,6 +500,17 @@ void Client::part_edit_select_preset(double density, const std::string& source) 
     part_edit->density_raw = std::format("{:.6g}", density);
     part_edit->density_source = source;
     part_edit->numeric = PartEditNumeric::none;
+    edit_error.clear();
+    part_edit_recompute_preview();
+}
+
+void Client::part_edit_set_category(const std::optional<std::string>& cat) {
+    if (!part_edit || part_edit->building) return;
+    if (part_edit->original_bom_id.has_value()) {
+        show_notice("该零件已绑定项目 BOM 条目，类别由同版 BOM 锁定");
+        return;
+    }
+    part_edit->category = cat;
     edit_error.clear();
     part_edit_recompute_preview();
 }
@@ -755,12 +809,19 @@ void Client::part_edit_confirm() {
         {"density_kg_m3", ed.density_kg_m3},
         {"density_source", ed.density_source}
     };
-    if (pose_non_identity || ed.original_pose_explicit) {
+    if (pose_non_identity || ed.original_pose_explicit || world::view_is_assembly(design)) {
         part_design["pose"] = {
             {"position_mm", ed.pose.position_mm},
             {"rotation_deg", ed.pose.rotation_deg}
         };
     }
+    if (ed.name.has_value()) part_design["name"] = *ed.name;
+    if (ed.part_number.has_value()) part_design["part_number"] = *ed.part_number;
+    if (ed.category.has_value()) part_design["category"] = *ed.category;
+    if (ed.original_bom_id.has_value()) part_design["bom_id"] = *ed.original_bom_id;
+    if (ed.original_definition_id.has_value()) part_design["definition_id"] = *ed.original_definition_id;
+    if (ed.original_is_example.has_value()) part_design["is_example"] = *ed.original_is_example;
+    if (ed.original_copied_from_id.has_value()) part_design["copied_from_id"] = *ed.original_copied_from_id;
 
     json raw_input{
         {"part_id", ed.part_id},
@@ -869,6 +930,11 @@ bool Client::part_edit_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_
     case Overlay::edit_preset_alu: part_edit_select_preset(2700.0, "示例 · 铝 2700 kg/m³"); return true;
     case Overlay::edit_preset_steel: part_edit_select_preset(7850.0, "示例 · 钢 7850 kg/m³"); return true;
     case Overlay::edit_preset_sample: part_edit_select_preset(2500.0, "示例 · 试件 2500 kg/m³"); return true;
+    case Overlay::edit_cat_machined: part_edit_set_category(std::string("加工件")); return true;
+    case Overlay::edit_cat_standard: part_edit_set_category(std::string("标准件")); return true;
+    case Overlay::edit_cat_purchased: part_edit_set_category(std::string("采购总成")); return true;
+    case Overlay::edit_cat_internal: part_edit_set_category(std::string("内部件")); return true;
+    case Overlay::edit_cat_pending: part_edit_set_category(std::nullopt); return true;
     case Overlay::edit_pose_xy: part_edit_open_numeric(PartEditNumeric::pose_xy, 0); return true;
     case Overlay::edit_pose_angle: part_edit_open_numeric(PartEditNumeric::pose_angle, 0); return true;
     case Overlay::edit_rot_ccw: part_edit_apply_rotation(ed.pose.rotation_deg + 15.0); return true;

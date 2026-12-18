@@ -88,7 +88,12 @@ json Client::formal_state_snapshot() const {
         {"formal_evaluation", evaluation},
         {"formal_trajectory", trajectory}
     };
-    if (world::view_has_part(design)) {
+    if (world::view_is_assembly(design)) {
+        snap["part_ids"] = world::view_part_ids(design);
+        snap["frame_part_id"] = world::view_frame_part_id(design);
+        snap["geometry_revision"] = data.at("geometry_revision");
+        snap["assembly_geometry_key"] = data.at("assembly_geometry_key");
+    } else if (world::view_has_part(design)) {
         snap["part_id"] = data.at("design").at("part").at("id");
         snap["geometry_revision"] = data.at("geometry").at("revision");
         snap["geometry_key"] = data.at("mesh").at("geometry_key");

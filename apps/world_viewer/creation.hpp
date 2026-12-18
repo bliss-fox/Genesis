@@ -25,6 +25,7 @@ enum class CreationStage { sketch, extrude, building, place_hinge };
 
 struct CreationDraft {
     CreationStage stage = CreationStage::sketch;
+    bool add_to_world = false;
     world::View base;
     int generation{}, id{}, seq{};
     std::vector<SketchPoint> points;
@@ -76,6 +77,7 @@ struct CreationDraft {
 struct BuildJob {
     int id{}, draft_id{}, generation{};
     bool is_edit = false;
+    bool is_add = false;
     world::View base;
     json part_design;
     json raw_input;
@@ -91,8 +93,8 @@ struct BuildJob {
 
     BuildJob(int job_id, int draft, int epoch, world::View base_view,
              json part, json raw, json sim_wrapper, int test_delay_ms, bool test_fail,
-             bool edit_existing = false)
-        : id(job_id), draft_id(draft), generation(epoch), is_edit(edit_existing),
+             bool edit_existing = false, bool add_to_existing = false)
+        : id(job_id), draft_id(draft), generation(epoch), is_edit(edit_existing), is_add(add_to_existing),
           base(std::move(base_view)),
           part_design(std::move(part)), raw_input(std::move(raw)), submitted_at(Clock::now()),
           worker([this, sim_wrapper = std::move(sim_wrapper), test_delay_ms, test_fail](std::stop_token stop) {

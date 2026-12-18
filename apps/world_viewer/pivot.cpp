@@ -36,6 +36,16 @@ void Client::pointer_down(HWND h, POINT pos) {
     }
     if (!active && !creation) {
         if (hit == Overlay::edit_part) { begin_part_edit(); return; }
+        if (hit == Overlay::add_part) { begin_add_part(false); return; }
+        if (hit == Overlay::duplicate_part) { duplicate_selected_part(); return; }
+        if (hit == Overlay::delete_part) { delete_selected_part(); return; }
+        if (hit == Overlay::toggle_frame) { toggle_selected_frame(); return; }
+        if (hit == Overlay::toggle_bom_panel) { bom_panel_open = !bom_panel_open; return; }
+        if (hit == Overlay::part_row_select) {
+            const std::string pid = viewport.overlay_tag_at(x, y);
+            if (!pid.empty()) select_part(pid, "bom_panel");
+            return;
+        }
         if (hit == Overlay::save_work) { save_work(h, false); return; }
         if (hit == Overlay::save_work_as) { save_work(h, true); return; }
         if (hit == Overlay::open_work) { request_open_work(h); return; }
@@ -48,6 +58,9 @@ void Client::pointer_down(HWND h, POINT pos) {
         return;
     }
     viewport.selected = viewport.pick(x,y,canvas.GetDPIScaling()*ui_scale());
+    if (!viewport.selected.empty() && world::view_has_part_id(design, viewport.selected)) {
+        active_part_id = viewport.selected;
+    }
     record("pick",{{"x",pos.x},{"y",pos.y},{"id",viewport.selected}});
     if (active || !world::view_has_hinge(design) || viewport.selected != viewport.hinge_id) return;
     clear_notice();
@@ -261,9 +274,9 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
     auto target = prepared.view();
     PreparedPartGpu staged;
     auto retire = [&](const char* role) {
-        if (staged.entity == wi::ecs::INVALID_ENTITY) return;
+        if (!staged.has_retire_work()) return;
         auto event = viewport.retire_part_gpu(staged, trace);
-        if (trace) {
+        if (trace && !event.empty()) {
             event.update({{"action", action}, {"job_id", job_id}, {"role", role}});
             record("gpu_retire", std::move(event));
         }
@@ -309,7 +322,10 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
         next_step = sim.at("step_us").get<int>();
         duration = next_step * 1e-6 * sim.at("steps").get<int>();
         next_state = "empty";
-        if (world::view_has_part(target)) {
+        if (world::view_is_assembly(target)) {
+            rest.com_m = data.at("parts_geometry").at(0).at("com_m").get<XYZ>();
+            next_state = "assembly";
+        } else if (world::view_has_part(target)) {
             rest.com_m = data.at("geometry").at("com_m").get<XYZ>();
             next_state = "part_only";
         }
@@ -320,7 +336,10 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
         }
         if (job) {
             const auto& id = job->part_design.at("id").get_ref<const std::string&>();
-            if (data.at("mesh").at("part_id") != id || job->raw_input.at("part_id") != id)
+            const bool id_ok = world::view_is_assembly(target)
+                ? world::view_has_part_id(target, id)
+                : (data.at("mesh").at("part_id") == id);
+            if (!id_ok || job->raw_input.at("part_id") != id)
                 throw std::invalid_argument("raw input identity mismatch");
             inputs.emplace(part_raw_inputs);
             if (job->is_edit) {
@@ -332,7 +351,8 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
                 throw std::runtime_error("simulated GPU preparation failure before allocation");
         }
         bool partial = job && job_id == test_gpu_partial_fail_at;
-        if (!job && viewport.needs_part_gpu_rebuild(target)) {
+        if (!job && (std::string_view(action) == "undo" || std::string_view(action) == "redo") &&
+            viewport.needs_part_gpu_rebuild(target)) {
             bool& trigger = std::string_view(action) == "undo" ? test_undo_partial : test_redo_partial;
             partial = std::exchange(trigger, false);
         }
@@ -390,12 +410,22 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
     retire("previous");
     viewport.clear_preview(graphicsDevice.get());
     viewport.clearance();
+    if (!world::view_has_part(design)) {
+        active_part_id.clear();
+        viewport.selected.clear();
+    } else if (active_part_id.empty() || !world::view_has_part_id(design, active_part_id)) {
+        const auto ids = world::view_part_ids(design);
+        active_part_id = ids.empty() ? std::string{} : ids.front();
+        viewport.selected = active_part_id;
+    } else {
+        viewport.selected = active_part_id;
+    }
     clear_notice();
     invalidate_comparison("formal_edit");
     gpu_upload_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
     update_window_title();
-    record_change(action, job ? (job->is_edit ? "part_edit" : "creation") : action, base_revision, 0,
-                  job ? &job->raw_input : nullptr);
+    record_change(action, job ? (job->is_edit ? "part_edit" : (job->is_add ? "add_part" : "creation")) : action,
+                  base_revision, 0, job ? &job->raw_input : nullptr);
     return true;
 }
 
@@ -417,9 +447,18 @@ void Client::changed(const char* action, const std::string& source, const json* 
         previous_pin.reset();
         hinge_outside_part = false;
         pivot = {};
+        active_part_id.clear();
         initial = {0, {0, 0, 0}, {1, 0, 0, 0}};
         frame = initial;
         state = "empty";
+    } else if (dstate == world::DesignState::assembly) {
+        viewport.sync_view(design, graphicsDevice.get());
+        previous_pin.reset();
+        hinge_outside_part = false;
+        pivot = {};
+        initial = {0, view.at("parts_geometry").at(0).at("com_m").get<XYZ>(), {1, 0, 0, 0}};
+        frame = initial;
+        state = "assembly";
     } else if (dstate == world::DesignState::part_only) {
         viewport.sync_view(design, graphicsDevice.get());
         previous_pin.reset();
@@ -469,8 +508,13 @@ void Client::record_change(const char* action, const std::string& source, size_t
                      {"hinge_outside_part",hinge_outside_part},
                      {"formal_part_count",viewport.formal_part_count()},
                      {"scene_object_count",viewport.scene_object_count()}};
-    if (dstate != world::DesignState::empty)
+    if (dstate == world::DesignState::assembly) {
+        commit_data["geometry_revision"] = view.at("geometry_revision");
+        commit_data["part_ids"] = world::view_part_ids(design);
+        commit_data["frame_part_id"] = world::view_frame_part_id(design);
+    } else if (dstate != world::DesignState::empty) {
         commit_data["geometry_revision"] = view.at("geometry").at("revision");
+    }
     record("commit", std::move(commit_data));
 }
 
@@ -580,6 +624,7 @@ void Client::key_down(HWND h, WPARAM key) {
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     if (ctrl && key == 'S') { save_work(h, shift); return; }
     if (ctrl && key == 'O') { request_open_work(h); return; }
+    if (ctrl && key == 'D') { duplicate_selected_part(); return; }
     switch (key) {
     case VK_ESCAPE: request_close_window(h, "escape"); break;
     case VK_HOME: case '1': viewport.reset(key == '1'); edit_error.clear(); break;
@@ -587,10 +632,34 @@ void Client::key_down(HWND h, WPARAM key) {
     case 'G':
         if (design && world::view_has_part(design) && !sample_mode) begin_part_edit();
         break;
+    case 'A':
+        begin_add_part(false);
+        break;
+    case 'K':
+        duplicate_selected_part();
+        break;
+    case 'M':
+        toggle_selected_frame();
+        break;
+    case 'B':
+        if (design && world::view_has_part(design)) bom_panel_open = !bom_panel_open;
+        break;
+    case VK_DELETE:
+        delete_selected_part();
+        break;
+    case VK_TAB:
+        if (design && world::view_has_part(design)) cycle_selected_part();
+        break;
     case VK_SPACE:
         if (!design) break;
         if (world::view_state(design) == world::DesignState::hinged) start();
-        else if (world::view_state(design) == world::DesignState::part_only)
+        else if (world::view_state(design) == world::DesignState::assembly) {
+            const std::string msg = "多零件装配不支持单件重力试摆（严禁静默只算第一件，M2.5 将提供多体连接求解）";
+            show_notice(msg, 3600);
+            record("trial_rejected", {{"reason", "multi_part_unsupported"},
+                                      {"part_count", world::view_part_count(design)},
+                                      {"message", msg}});
+        } else if (world::view_state(design) == world::DesignState::part_only)
             show_notice("先放试摆轴：请点击「放试摆轴」或按 P");
         else
             show_notice("空白试验台：请先在 XY 创作面绘制零件并放置试摆轴");
@@ -599,11 +668,15 @@ void Client::key_down(HWND h, WPARAM key) {
         if (!design) break;
         if (world::view_state(design) == world::DesignState::empty) begin_sketch(true);
         else if (world::view_state(design) == world::DesignState::part_only) begin_place_hinge(true);
+        else if (world::view_state(design) == world::DesignState::assembly) begin_part_edit();
         else number_entry(h,0);
         break;
     case 'P':
-        if (design && world::view_state(design) == world::DesignState::part_only)
+        if (!design) break;
+        if (world::view_state(design) == world::DesignState::part_only)
             begin_place_hinge(false);
+        else if (world::view_state(design) == world::DesignState::assembly)
+            show_notice("多零件装配不支持单件试摆轴（M2.5 将提供固定连接与旋转副）", 3200);
         break;
     case 'N':
         if (design && world::view_state(design) != world::DesignState::empty)

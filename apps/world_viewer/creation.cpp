@@ -161,6 +161,7 @@ std::string Client::design_state_name() const {
     case world::DesignState::empty: return "empty";
     case world::DesignState::part_only: return "part_only";
     case world::DesignState::hinged: return "hinged";
+    case world::DesignState::assembly: return "assembly";
     }
     return "invalid";
 }
@@ -260,7 +261,7 @@ void Client::revoke_active_build(const char* reason, bool return_to_extrude) {
     }
 }
 
-void Client::begin_sketch(bool open_numeric) {
+void Client::begin_sketch(bool open_numeric, bool add_to_world) {
     if (!design || active || draft || orbiting) return;
     if (creation && creation->stage == CreationStage::building) return;
     clear_notice();
@@ -268,13 +269,27 @@ void Client::begin_sketch(bool open_numeric) {
     viewport.clear_preview(graphicsDevice.get());
     creation = CreationDraft{};
     creation->stage = CreationStage::sketch;
+    creation->add_to_world = add_to_world;
     creation->base = design;
     creation->generation = generation;
     creation->id = ++edit_serial;
     edit_error.clear();
-    record("creation_begin", {{"draft_id", creation->id}, {"mode", "sketch"},
+    record("creation_begin", {{"draft_id", creation->id},
+                              {"mode", add_to_world ? "add_part" : "sketch"},
+                              {"add_to_world", add_to_world},
                               {"base_state", design_state_name()}});
     if (open_numeric) creation_number_entry(0);
+}
+
+void Client::begin_add_part(bool open_numeric) {
+    if (!design || active || draft || orbiting || part_edit || comparison_active() || unsaved_prompt_active())
+        return;
+    if (sample_mode) {
+        show_notice("示例模式不支持添加项目零件，请先从空白试验台创作或打开作品");
+        return;
+    }
+    const bool additive = world::view_state(design) != world::DesignState::empty;
+    begin_sketch(open_numeric, additive);
 }
 
 void Client::begin_place_hinge(bool open_numeric) {
@@ -969,8 +984,10 @@ void Client::creation_begin_build() {
     active_build = std::make_unique<BuildJob>(
         job_id, creation->id, generation, design,
         std::move(part_design), std::move(raw_input),
-        world::view_input(design), test_build_delay_ms, fail_this);
-    record("build_begin", {{"job_id", job_id}, {"draft_id", creation->id}, {"part_id", part_id}});
+        world::view_input(design), test_build_delay_ms, fail_this,
+        /*edit_existing=*/false, /*add_to_existing=*/creation->add_to_world);
+    record("build_begin", {{"job_id", job_id}, {"draft_id", creation->id}, {"part_id", part_id},
+                           {"is_add", creation->add_to_world}});
 }
 
 void Client::harvest_builds(bool closing) {
@@ -1024,12 +1041,14 @@ void Client::harvest_builds(bool closing) {
                 hinge_preserved = er.hinge_preserved;
                 hinge_invalidated = er.hinge_invalidated;
                 hinge_diag = std::move(er.hinge_diagnostic);
+            } else if (job.is_add) {
+                prepared_commit = history.prepare_add_part(job.base, job.candidate);
             } else {
                 prepared_commit = history.prepare_part_commit(job.base, job.candidate);
             }
         } catch (const std::exception& ex) {
             record("build_result", {{"job_id", job.id}, {"draft_id", job.draft_id},
-                                    {"is_edit", job.is_edit},
+                                    {"is_edit", job.is_edit}, {"is_add", job.is_add},
                                     {"applied", false}, {"reason", "commit_rejected"},
                                     {"diagnostic", ex.what()}});
             if (job.is_edit) {
@@ -1043,16 +1062,28 @@ void Client::harvest_builds(bool closing) {
         }
 
         double gpu_upload_ms = 0.0;
-        if (!publish_geometry(prepared_commit, job.is_edit ? "edit_part" : "create_part", &job, gpu_upload_ms))
+        const char* action_name = job.is_edit ? "edit_part" : (job.is_add ? "add_part" : "create_part");
+        if (!publish_geometry(prepared_commit, action_name, &job, gpu_upload_ms))
             return;
-        const auto& part_id = viewport.part_id;
+        const std::string committed_part_id = job.part_design.at("id").get<std::string>();
+        active_part_id = committed_part_id;
+        viewport.selected = committed_part_id;
+        const bool cleared_single_hinge = job.is_add && world::view_has_hinge(job.base);
+        if (cleared_single_hinge) {
+            record("single_part_hinge_cleared", {
+                {"reason", "entered_multipart_assembly"},
+                {"new_part_id", committed_part_id},
+                {"part_count", world::view_part_count(design)}
+            });
+        }
         const double commit_ms = std::chrono::duration<double, std::milli>(
             Clock::now() - job.submitted_at).count();
         const bool cold = (++completed_builds == 1);
         const int draft_id = job.draft_id;
         const size_t rev = world::view_data(design).at("revision").get<size_t>();
-        json res_ev{{"job_id", job.id}, {"draft_id", draft_id}, {"is_edit", job.is_edit},
-                    {"applied", true}, {"revision", rev}, {"part_id", part_id}, {"cold_build", cold},
+        json res_ev{{"job_id", job.id}, {"draft_id", draft_id},
+                    {"is_edit", job.is_edit}, {"is_add", job.is_add},
+                    {"applied", true}, {"revision", rev}, {"part_id", committed_part_id}, {"cold_build", cold},
                     {"occt_build_ms", job.timings.occt_build_ms},
                     {"occt_mesh_ms", job.timings.occt_mesh_ms},
                     {"gpu_upload_ms", gpu_upload_ms},
@@ -1078,6 +1109,12 @@ void Client::harvest_builds(bool closing) {
             }
         } else {
             creation.reset();
+            if (cleared_single_hinge) {
+                show_notice("已添加零件并进入多零件世界（原单件试摆轴已清除，撤销可恢复）", 4200);
+            } else if (job.is_add) {
+                show_notice("已添加零件 " + committed_part_id + "（共 " +
+                            std::to_string(world::view_part_count(design)) + " 件）", 2600);
+            }
         }
         update_window_title();
     };

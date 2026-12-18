@@ -93,9 +93,10 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     };
     viewport.clear_overlays();
     // The box and the input region share a single layout in canvas units.
-    auto panel = [&](Overlay area, float x, float y, float w, float h, Color color = ink, float r = 6) {
+    auto panel = [&](Overlay area, float x, float y, float w, float h, Color color = ink, float r = 6,
+                     std::string tag = {}) {
         box(x, y, w, h, color, r);
-        viewport.overlay(area, x * px, y * px, w * px, h * px);
+        viewport.overlay(area, x * px, y * px, w * px, h * px, std::move(tag));
     };
     const auto fixed = hud::panels(W, H);
     auto fixed_panel = [&](int index, Overlay area = Overlay::block, Color color = ink, float radius = 6) {
@@ -140,7 +141,8 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             L"建议规则提示测试替身开关保持高度采纳自由世界平面原位编辑外置假设"
             L"体积质量质心来源用户输入铝钢试件诊断记录悬停选中锁定提交构形积分"
             L"比较候选原版基准反向同向不可判定排队计算超时过期关闭始全重原因力矩惯量角加速度逆顺时针零近未修改历史保留调用模型次隔离只读选点收起展开面板"
-            L"保存另存打开作品文件零件顶点边长整体尺寸宽高平移角度归扶住参考点关节非插入删除置放弃退出落出将续有当前形更新效绕内部";
+            L"保存另存打开作品文件零件顶点边长整体尺寸宽高平移角度归扶住参考点关节非插入删除置放弃退出落出将续有当前形更新效绕内部"
+            L"多装配合计种数加工标准采购总成机架复制添加副本实例计划编号分类清单版本分组单列不计入切换固定";
         for (int sz : {13, 14, 15, 16, 17, 18, 19, 21, 25, 30}) {
             text(-1000, -1000, kWarmup, sz, Color(0, 0, 0, 0), chinese);
             text(-1000, -1000, L"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-+/:()μ²³", sz, Color(0, 0, 0, 0), mono);
@@ -624,16 +626,38 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         }
     }
 
-    // 3b. Floating in-viewport "编辑零件 G" pill when user clicks the part in 3D
+    // 3b. Floating in-viewport action pills when user clicks a part in 3D, plus 3D [机架] badge
+    const bool is_assembly = design && world::view_is_assembly(design);
+    const std::string cur_part_id = resolved_active_part_id();
+    const std::string cur_frame_id = design ? world::view_frame_part_id(design) : std::string{};
+    if (has_part && !cur_frame_id.empty() && !part_edit_active() && !comparison_active() && !unsaved_prompt_active()) {
+        if (auto fcom = viewport.part_com_mm(cur_frame_id)) {
+            const auto fp = proj_ui(*fcom);
+            if (visible(fp)) {
+                const float fx = std::clamp(fp.x - 42.f, 296.f, W - 360.f);
+                const float fy = std::clamp(fp.y + 12.f, 70.f, H - 84.f);
+                box(fx, fy, 84, 22, Color(78, 56, 20, 225), 4);
+                text(fx + 42, fy + 11, L"机架  FIXED", 12, amber, chinese, wi::font::WIFALIGN_CENTER);
+            }
+        }
+    }
     if (has_part && !sample_mode && !active && !draft && !creation && !part_edit_active() &&
-        !comparison_active() && !unsaved_prompt_active() && viewport.selected == viewport.part_id) {
-        if (auto com_mm = viewport.part_com_mm()) {
+        !comparison_active() && !unsaved_prompt_active() &&
+        !viewport.selected.empty() && world::view_has_part_id(design, viewport.selected)) {
+        if (auto com_mm = viewport.part_com_mm(viewport.selected)) {
             const auto p = proj_ui(*com_mm);
             if (visible(p)) {
-                const float u = std::clamp(p.x + 18.f, 300.f, W - 130.f);
+                const float u = std::clamp(p.x + 18.f, 300.f, W - 260.f);
                 const float v = std::clamp(p.y - 38.f, 70.f, H - 92.f);
-                panel(Overlay::edit_part, u, v, 108, 32, hot(u, v, 108, 32) ? Color(65, 195, 168) : mint, 5);
-                text(u + 54, v + 16, L"编辑零件  G", 15, ink, chinese, wi::font::WIFALIGN_CENTER);
+                panel(Overlay::edit_part, u, v, 96, 30, hot(u, v, 96, 30) ? Color(65, 195, 168) : mint, 5);
+                text(u + 48, v + 15, L"编辑  G", 14, ink, chinese, wi::font::WIFALIGN_CENTER);
+                panel(Overlay::duplicate_part, u + 102, v, 72, 30, hot(u + 102, v, 72, 30) ? key : Color(34, 62, 82), 5);
+                text(u + 138, v + 15, L"复制 K", 13, white, chinese, wi::font::WIFALIGN_CENTER);
+                const bool sel_is_frame = (viewport.selected == cur_frame_id);
+                panel(Overlay::toggle_frame, u + 180, v, 74, 30,
+                      hot(u + 180, v, 74, 30) ? key : (sel_is_frame ? Color(78, 56, 20) : Color(31, 49, 64)), 5);
+                text(u + 217, v + 15, sel_is_frame ? L"去机架" : L"机架 M", 13,
+                     sel_is_frame ? amber : white, chinese, wi::font::WIFALIGN_CENTER);
             }
         }
     }
@@ -643,10 +667,13 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     for (int i = 0; i < 3; ++i) box(23 + i * 7.f, 22 - i * 3.f, 4, 22, mint, 1);
     text(57, 30, L"GENESIS", 25, white, bold);
     box(163, 18, 1, 24, {75, 99, 117});
-    text(183, 30, sample_mode ? L"重力试验台" : L"空白试验台", 21, white);
+    text(183, 30, sample_mode ? L"重力试验台" : (is_assembly ? L"多零件世界" : L"空白试验台"), 21, white);
     box(297, 17, 50, 26, sample_mode ? Color(41, 69, 84) : Color(33, 74, 72), 4);
-    text(306, 30, sample_mode ? L"示例" : (has_part ? L"自创" : L"空台"), 17, mint);
-    text(362, 30, has_part ? wide(viewport.part_id).substr(0, 12) : L"—", 18, muted, mono);
+    text(306, 30, sample_mode ? L"示例" : (is_assembly ? L"多件" : (has_part ? L"自创" : L"空台")), 17, mint);
+    const std::wstring top_id = !has_part ? L"—"
+        : (is_assembly ? std::format(L"{} ({}件)", wide(cur_part_id).substr(0, 8), world::view_part_count(design))
+                       : wide(cur_part_id).substr(0, 12));
+    text(362, 30, top_id, 17, muted, mono);
     if (design) {
         auto revision = world::view_data(design).at("revision").get<int>();
         text(490, 30, std::format(L"R{:02}", revision), 17, mint, mono);
@@ -666,60 +693,86 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         history_button(Overlay::redo, W - 394, L"重做  Y", history.can_redo());
     }
     text(W - 286, 30, L"起步", 17, muted);
-    text(W - 238, 30, (draft || creation || part_edit_active()) ? L"待提交" : (!has_hinge && design ? L"未放轴" : verdict(evaluation)),
-         18, (draft || creation || part_edit_active() || !has_hinge) ? muted : tone(evaluation));
+    text(W - 238, 30, (draft || creation || part_edit_active()) ? L"待提交" : (is_assembly ? L"待M2.5" : (!has_hinge && design ? L"未放轴" : verdict(evaluation))),
+         17, (draft || creation || part_edit_active() || !has_hinge) ? muted : tone(evaluation));
     box(W - 158, 20, 1, 20, {75, 99, 117});
     text(W - 132, 30, L"整段", 17, muted);
-    text(W - 84, 30, (draft || creation || part_edit_active()) ? L"待提交" : (!has_hinge && design ? L"未放轴" : verdict(trajectory)),
-         18, (draft || creation || part_edit_active() || !has_hinge) ? muted : tone(trajectory));
+    text(W - 84, 30, (draft || creation || part_edit_active()) ? L"待提交" : (is_assembly ? L"待M2.5" : (!has_hinge && design ? L"未放轴" : verdict(trajectory))),
+         17, (draft || creation || part_edit_active() || !has_hinge) ? muted : tone(trajectory));
 
-    // 5. Left Status Card (fixed[2] when sample/idle, expanded with mass properties when part_only or self-created)
+    // 5. Left Status Card (fixed[2] when sample/idle, expanded with active part mass properties)
     bool error = state == "invalid" || state == "computation_failed" || state == "error";
     auto mode = part_edit_active() ? (part_edit->building ? L"OCCT 重建中" : L"编辑零件 · 预览") :
                 comparison_active() ? L"支点比较 · 只读" :
-                creation ? (creation->stage == CreationStage::sketch ? L"绘制轮廓" :
+                creation ? (creation->stage == CreationStage::sketch ? (creation->add_to_world ? L"添加新零件 · 画轮廓" : L"绘制轮廓") :
                             creation->stage == CreationStage::extrude ? L"厚度与物性" :
                             creation->stage == CreationStage::building ? L"OCCT 建形中" : L"放置试摆轴") :
                 draft ? L"支点预览" : state == "invalid" ? L"输入无效" : error ? L"运行失败" :
                 state == "stopping" ? L"停止中" : state == "cancelled" ? L"已取消" :
                 active ? (state == "completed" ? L"步进完成" : active->primary_finished ? L"校核中" : L"试摆中") :
-                is_empty ? L"空白试验台" : (!has_hinge && has_part) ? L"实体待放轴" :
+                is_empty ? L"空白试验台" : is_assembly ? std::format(L"多零件装配 · {} 件", world::view_part_count(design)) :
+                (!has_hinge && has_part) ? L"实体待放轴" :
                 state == "design" ? L"设计初态" : L"已复位";
     Color accent = (draft || creation || part_edit_active() || comparison_active()) ? mint : error ? danger : active ? mint : white;
 
     float left_card_bottom = 186.f;
     if (!sample_mode && has_part && !draft && !creation && !part_edit_active() && !active && !comparison_active()) {
-        // Show deterministic mass properties + pose + archive status on the left card for self-created / opened parts!
+        // Show deterministic OCCT mass properties + pose + frame + archive status for active part!
         const auto& vdata = world::view_data(design);
-        const auto& geo = vdata.at("geometry");
-        const auto& pjson = vdata.at("design").at("part");
+        const json* geo_ptr = nullptr;
+        const json* pjson_ptr = nullptr;
+        if (is_assembly) {
+            const auto& dparts = vdata.at("design").at("parts");
+            const auto& pgeos = vdata.at("parts_geometry");
+            for (size_t i = 0; i < dparts.size(); ++i) {
+                if (dparts.at(i).at("id") == cur_part_id) {
+                    pjson_ptr = &dparts.at(i);
+                    geo_ptr = &pgeos.at(i);
+                    break;
+                }
+            }
+            if (!pjson_ptr) { pjson_ptr = &dparts.at(0); geo_ptr = &pgeos.at(0); }
+        } else {
+            pjson_ptr = &vdata.at("design").at("part");
+            geo_ptr = &vdata.at("geometry");
+        }
+        const auto& geo = *geo_ptr;
+        const auto& pjson = *pjson_ptr;
+        const std::string shown_id = pjson.at("id").get<std::string>();
         const double vol_mm3 = geo.value("volume_mm3", 0.0);
         const double mass_kg = geo.at("mass_kg").get<double>();
         const auto com_m = geo.at("com_m").get<XYZ>();
         const double thick = pjson.at("thickness_mm").get<double>();
         const double rho = pjson.at("density_kg_m3").get<double>();
         const std::string src = pjson.at("density_source").get<std::string>();
-        const auto pose = world::view_part_pose(design);
+        const std::string cat = pjson.contains("category") && pjson.at("category").is_string()
+            ? pjson.at("category").get<std::string>() : "待确认";
+        const auto pose = world::view_part_pose(design, shown_id);
         const bool dirty = has_unsaved_changes();
-        const float card_h = (last_alpha ? 278.f : 250.f) + (hinge_outside_part ? 24.f : 0.f);
+        const bool shown_is_frame = (!cur_frame_id.empty() && shown_id == cur_frame_id);
+        const float card_h = (last_alpha ? 302.f : 274.f) + (hinge_outside_part ? 24.f : 0.f);
         left_card_bottom = 80.f + card_h + 10.f;
         panel(Overlay::block, 22, 80, 266, card_h, ink, 8);
         circle(42, 103, 4, accent);
-        text(54, 103, mode, 19, accent);
+        text(54, 103, mode, 17, accent);
         text(274, 103, std::format(L"G{:02}", geo.at("revision").get<int>()), 15, muted, mono, wi::font::WIFALIGN_RIGHT);
-        text(36, 130, std::format(L"体积  {:.2f} mm³", vol_mm3), 15, white, mono);
-        text(36, 152, std::format(L"质量  {:.6f} kg", mass_kg), 15, mint, mono);
+        text(36, 128, L"当前  " + wide(shown_id) + (shown_is_frame ? L" [机架]" : L"") + L" · " + wide(cat),
+             14, shown_is_frame ? amber : white);
+        text(36, 150, std::format(L"体积  {:.2f} mm³", vol_mm3), 14, white, mono);
+        text(36, 171, std::format(L"质量  {:.6f} kg", mass_kg), 14, mint, mono);
         auto clean0 = [](double v) { return std::abs(v) < 1e-9 ? 0.0 : v; };
-        text(36, 174, std::format(L"质心  ({:.2f}, {:.2f}, {:.2f}) mm",
-                                  clean0(com_m[0] * 1000.0), clean0(com_m[1] * 1000.0), clean0(com_m[2] * 1000.0)), 14, blue, mono);
-        text(36, 196, std::format(L"厚 {:.4g} mm · {:.6g} kg/m³", thick, rho), 14, muted, mono);
-        text(36, 217, L"来源  " + wide(src), 13, muted);
-        text(36, 238, std::format(L"位姿  ({:.1f}, {:.1f}) mm · {:.1f}°",
+        text(36, 192, std::format(L"质心  ({:.2f}, {:.2f}, {:.2f}) mm",
+                                  clean0(com_m[0] * 1000.0), clean0(com_m[1] * 1000.0), clean0(com_m[2] * 1000.0)), 13, blue, mono);
+        text(36, 213, std::format(L"厚 {:.4g} mm · {:.6g} kg/m³", thick, rho), 13, muted, mono);
+        text(36, 233, L"来源  " + wide(src), 12, muted);
+        text(36, 253, std::format(L"位姿  ({:.1f}, {:.1f}) mm · {:.1f}°",
                                   clean0(pose.position_mm[0]), clean0(pose.position_mm[1]), clean0(pose.rotation_deg)),
              13, white, mono);
+        text(36, 273, cur_frame_id.empty() ? L"机架  未指定（按 M 固定当前件）" : (L"机架  " + wide(cur_frame_id)),
+             13, cur_frame_id.empty() ? muted : amber);
         const std::wstring fname = current_work_path.empty() ? L"未保存作品" : current_work_path.filename().wstring();
-        text(36, 259, (dirty ? L"* 未保存 · " : L"已保存 · ") + fname.substr(0, 18), 13, dirty ? amber : mint);
-        float ny = 284.f;
+        text(36, 294, (dirty ? L"* 未保存 · " : L"已保存 · ") + fname.substr(0, 18), 13, dirty ? amber : mint);
+        float ny = 318.f;
         if (last_alpha) {
             box(36, ny - 10, 236, 1, key);
             text(36, ny + 4, L"起转", 15, muted);
@@ -757,54 +810,179 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             text(86, 209, L"精确落点  E", 15, mint, chinese, wi::font::WIFALIGN_CENTER);
             panel(Overlay::open_work, 158, 192, 130, 34, hot(158, 192, 130, 34) ? key : ink, 6);
             text(223, 209, L"打开作品  Ctrl+O", 14, white, chinese, wi::font::WIFALIGN_CENTER);
-        } else if (!has_hinge) {
-            const float by = left_card_bottom;
-            panel(Overlay::edit_part, 22, by, 129, 36, hot(22, by, 129, 36) ? Color(65, 195, 168) : mint, 6);
-            text(86.5f, by + 18, L"编辑零件  G", 16, ink, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::place_hinge, 159, by, 129, 36, hot(159, by, 129, 36) ? key : Color(34, 62, 82), 6);
-            text(223.5f, by + 18, L"放试摆轴  P", 15, white, chinese, wi::font::WIFALIGN_CENTER);
-
-            const float ay = by + 44.f;
-            panel(Overlay::save_work, 22, ay, 84, 32, hot(22, ay, 84, 32) ? key : ink, 5);
-            text(64, ay + 16, L"保存", 15, has_unsaved_changes() ? amber : mint, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::save_work_as, 113, ay, 84, 32, hot(113, ay, 84, 32) ? key : ink, 5);
-            text(155, ay + 16, L"另存为", 14, white, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::open_work, 204, ay, 84, 32, hot(204, ay, 84, 32) ? key : ink, 5);
-            text(246, ay + 16, L"打开", 15, white, chinese, wi::font::WIFALIGN_CENTER);
-
-            const float ry = ay + 40.f;
-            panel(Overlay::new_part, 22, ry, 129, 30, hot(22, ry, 129, 30) ? key : ink, 5);
-            text(86.5f, ry + 15, L"重画新件  N", 14, muted, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::fit_view, 159, ry, 129, 30, hot(159, ry, 129, 30) ? key : ink, 5);
-            text(223.5f, ry + 15, L"适配视野  F", 14, muted, chinese, wi::font::WIFALIGN_CENTER);
         } else {
             const float by = left_card_bottom;
             panel(Overlay::edit_part, 22, by, 129, 34, hot(22, by, 129, 34) ? Color(65, 195, 168) : mint, 6);
             text(86.5f, by + 17, L"编辑零件  G", 15, ink, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::compare_open, 159, by, 129, 34, hot(159, by, 129, 34) ? key : Color(34, 62, 82), 6);
-            text(223.5f, by + 17, L"比较支点  C", 15, white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::add_part, 159, by, 129, 34, hot(159, by, 129, 34) ? key : Color(34, 62, 82), 6);
+            text(223.5f, by + 17, L"添加零件  A", 15, white, chinese, wi::font::WIFALIGN_CENTER);
 
-            const float ay = by + 42.f;
-            panel(Overlay::save_work, 22, ay, 84, 32, hot(22, ay, 84, 32) ? key : ink, 5);
-            text(64, ay + 16, L"保存", 15, has_unsaved_changes() ? amber : mint, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::save_work_as, 113, ay, 84, 32, hot(113, ay, 84, 32) ? key : ink, 5);
-            text(155, ay + 16, L"另存为", 14, white, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::open_work, 204, ay, 84, 32, hot(204, ay, 84, 32) ? key : ink, 5);
-            text(246, ay + 16, L"打开", 15, white, chinese, wi::font::WIFALIGN_CENTER);
+            const float my = by + 40.f;
+            panel(Overlay::duplicate_part, 22, my, 129, 32, hot(22, my, 129, 32) ? key : Color(31, 49, 64), 5);
+            text(86.5f, my + 16, L"复制零件  K", 14, white, chinese, wi::font::WIFALIGN_CENTER);
+            const bool cur_is_frame = (!cur_frame_id.empty() && cur_part_id == cur_frame_id);
+            panel(Overlay::toggle_frame, 159, my, 129, 32,
+                  hot(159, my, 129, 32) ? key : (cur_is_frame ? Color(78, 56, 20) : Color(31, 49, 64)), 5);
+            text(223.5f, my + 16, cur_is_frame ? L"取消机架  M" : L"设为机架  M", 14,
+                 cur_is_frame ? amber : white, chinese, wi::font::WIFALIGN_CENTER);
 
-            const float ry = ay + 40.f;
-            panel(Overlay::new_part, 22, ry, 129, 30, hot(22, ry, 129, 30) ? key : ink, 5);
-            text(86.5f, ry + 15, L"新建零件  N", 14, muted, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::fit_view, 159, ry, 129, 30, hot(159, ry, 129, 30) ? key : ink, 5);
-            text(223.5f, ry + 15, L"适配视野  F", 14, muted, chinese, wi::font::WIFALIGN_CENTER);
+            const float dy = my + 38.f;
+            panel(Overlay::delete_part, 22, dy, 129, 30, hot(22, dy, 129, 30) ? danger : Color(66, 36, 40), 5);
+            text(86.5f, dy + 15, L"删除零件  Del", 13, white, chinese, wi::font::WIFALIGN_CENTER);
+            if (!is_assembly && !has_hinge) {
+                panel(Overlay::place_hinge, 159, dy, 129, 30, hot(159, dy, 129, 30) ? key : Color(34, 62, 82), 5);
+                text(223.5f, dy + 15, L"放试摆轴  P", 13, white, chinese, wi::font::WIFALIGN_CENTER);
+            } else if (!is_assembly && has_hinge) {
+                panel(Overlay::compare_open, 159, dy, 129, 30, hot(159, dy, 129, 30) ? key : Color(34, 62, 82), 5);
+                text(223.5f, dy + 15, L"比较支点  C", 13, white, chinese, wi::font::WIFALIGN_CENTER);
+            } else {
+                panel(Overlay::toggle_bom_panel, 159, dy, 129, 30, hot(159, dy, 129, 30) ? key : Color(31, 49, 64), 5);
+                text(223.5f, dy + 15, bom_panel_open ? L"收起BOM  B" : L"装配BOM  B", 13, mint, chinese, wi::font::WIFALIGN_CENTER);
+            }
+
+            const float ay = dy + 36.f;
+            panel(Overlay::save_work, 22, ay, 84, 30, hot(22, ay, 84, 30) ? key : ink, 5);
+            text(64, ay + 15, L"保存", 14, has_unsaved_changes() ? amber : mint, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::save_work_as, 113, ay, 84, 30, hot(113, ay, 84, 30) ? key : ink, 5);
+            text(155, ay + 15, L"另存为", 13, white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::open_work, 204, ay, 84, 30, hot(204, ay, 84, 30) ? key : ink, 5);
+            text(246, ay + 15, L"打开", 14, white, chinese, wi::font::WIFALIGN_CENTER);
+
+            const float ry = ay + 36.f;
+            panel(Overlay::new_part, 22, ry, 129, 28, hot(22, ry, 129, 28) ? key : ink, 5);
+            text(86.5f, ry + 14, L"清空重画  N", 13, muted, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::fit_view, 159, ry, 129, 28, hot(159, ry, 129, 28) ? key : ink, 5);
+            text(223.5f, ry + 14, L"适配视野  F", 13, muted, chinese, wi::font::WIFALIGN_CENTER);
         }
     }
 
-    // 6a. M2.3 Right-Side Part Edit Inspector Panel
+    // 6-M2.4 Right-Side Assembly & Same-Version BOM Panel (when idle & has_part)
+    if (has_part && !active && !draft && !creation && !part_edit_active() &&
+        !comparison_active() && !unsaved_prompt_active() && (is_assembly || (!sample_mode && bom_panel_open) || (sample_mode && bom_panel_open && W >= 1120.f))) {
+        const float pw = 338.f;
+        const float px0 = W - pw - 18.f;
+        const float py0 = 76.f;
+        if (!bom_panel_open) {
+            panel(Overlay::toggle_bom_panel, W - 166.f, py0, 148.f, 30.f,
+                  hot(W - 166.f, py0, 148.f, 30.f) ? key : ink, 6);
+            text(W - 92.f, py0 + 15.f, L"展开装配/BOM  B", 13, mint, chinese, wi::font::WIFALIGN_CENTER);
+        } else {
+            const auto& vdata = world::view_data(design);
+            const auto bom = world::view_assembly_bom(design, sample_mode);
+            const auto& proj = bom.at("project");
+            const auto& ex = bom.at("example");
+            const float max_ph = std::max(260.f, H - py0 - 64.f);
+
+            // Compute needed height cleanly and clamp to viewport height
+            const auto part_ids = world::view_part_ids(design);
+            const size_t shown_parts = std::min<size_t>(part_ids.size(), 6u);
+            float est_h = 84.f + float(shown_parts) * 26.f + 46.f;
+            for (const auto& g : proj.at("groups")) {
+                est_h += 24.f + float(std::min<size_t>(g.at("rows").size(), 4u)) * 20.f;
+            }
+            if (ex.at("total_kind_count").get<int>() > 0) {
+                est_h += 38.f;
+                for (const auto& g : ex.at("groups")) {
+                    est_h += 22.f + float(std::min<size_t>(g.at("rows").size(), 3u)) * 20.f;
+                }
+            }
+            const float ph = std::min(max_ph, est_h + 16.f);
+            panel(Overlay::block, px0, py0, pw, ph, ink, 8);
+            text(px0 + 12, py0 + 18, L"装配与同版 BOM", 16, mint);
+            const std::wstring bom_ver = wide(bom.at("bom_version").get<std::string>());
+            text(px0 + pw - 74, py0 + 18, L"版本:" + bom_ver.substr(0, 10), 12, muted, chinese, wi::font::WIFALIGN_RIGHT);
+            panel(Overlay::toggle_bom_panel, px0 + pw - 64, py0 + 6, 52, 22,
+                  hot(px0 + pw - 64, py0 + 6, 52, 22) ? key : Color(31, 49, 64), 4);
+            text(px0 + pw - 38, py0 + 17, L"收起 B", 11, white, chinese, wi::font::WIFALIGN_CENTER);
+
+            float y = py0 + 38.f;
+            text(px0 + 12, y, std::format(L"装配实例（{} 件，点击切换选中 / Tab）", part_ids.size()), 12, muted);
+            y += 14.f;
+            for (size_t i = 0; i < shown_parts && y + 24.f < py0 + ph - 12.f; ++i) {
+                const std::string& pid = part_ids[i];
+                const bool is_sel = (pid == cur_part_id);
+                const bool is_frm = (!cur_frame_id.empty() && pid == cur_frame_id);
+                const auto pose = world::view_part_pose(design, pid);
+                const json& pg = is_assembly ? vdata.at("parts_geometry").at(i) : vdata.at("geometry");
+                const double mass = pg.at("mass_kg").get<double>();
+                const Color row_bg = is_sel ? Color(32, 74, 88) : (hot(px0 + 10, y, pw - 20, 23) ? Color(28, 46, 60) : Color(22, 35, 48));
+                panel(Overlay::part_row_select, px0 + 10, y, pw - 20, 23, row_bg, 4, pid);
+                std::wstring row_lbl = wide(pid) + (is_frm ? L" [机架]" : L"");
+                text(px0 + 18, y + 11.5f, row_lbl, 12, is_frm ? amber : (is_sel ? mint : white), mono);
+                text(px0 + pw - 16, y + 11.5f,
+                     std::format(L"({:.0f},{:.0f}) {:.0f}° · {:.3f}kg",
+                                 pose.position_mm[0], pose.position_mm[1], pose.rotation_deg, mass),
+                     11, muted, mono, wi::font::WIFALIGN_RIGHT);
+                y += 25.f;
+            }
+            if (part_ids.size() > shown_parts && y + 16.f < py0 + ph - 8.f) {
+                text(px0 + 14, y + 6, std::format(L"… 其余 {} 件请用 Tab 切换", part_ids.size() - shown_parts), 11, muted);
+                y += 16.f;
+            }
+
+            // Project BOM Section
+            if (y + 34.f < py0 + ph - 8.f) {
+                y += 4.f;
+                box(px0 + 12, y, pw - 24, 1, Color(48, 70, 88));
+                y += 14.f;
+                const int pk = proj.at("total_kind_count").get<int>();
+                const int pi = proj.at("total_instance_count").get<int>();
+                const std::wstring pplan = wide(proj.at("total_planned_qty_display").get<std::string>());
+                text(px0 + 12, y, std::format(L"项目 BOM：{} 种 · {} 件（计划 {}）", pk, pi, pplan), 13, mint);
+                y += 16.f;
+                text(px0 + 14, y, L"名称 / 编号", 11, muted);
+                text(px0 + pw - 14, y, L"计划 / 实例", 11, muted, chinese, wi::font::WIFALIGN_RIGHT);
+                y += 14.f;
+                for (const auto& g : proj.at("groups")) {
+                    if (y + 20.f >= py0 + ph - 8.f) break;
+                    const std::wstring gcat = wide(g.at("category").get<std::string>());
+                    const int gk = g.at("kind_count").get<int>();
+                    const int gi = g.at("instance_count").get<int>();
+                    box(px0 + 10, y - 2, pw - 20, 19, Color(24, 42, 56), 3);
+                    text(px0 + 16, y + 7.5f, gcat, 12, gcat == L"待确认" ? amber : white);
+                    text(px0 + pw - 16, y + 7.5f, std::format(L"{} 种 · {} 件", gk, gi),
+                         11, muted, mono, wi::font::WIFALIGN_RIGHT);
+                    y += 21.f;
+                    for (const auto& r : g.at("rows")) {
+                        if (y + 18.f >= py0 + ph - 8.f) break;
+                        const std::wstring rn = wide(r.at("name").get<std::string>()).substr(0, 10);
+                        const std::wstring rno = wide(r.at("part_number").get<std::string>()).substr(0, 10);
+                        const std::wstring rpl = wide(r.at("planned_qty_display").get<std::string>());
+                        const int rins = r.at("instance_count").get<int>();
+                        text(px0 + 18, y + 7, rn + L" · " + rno, 11, white);
+                        text(px0 + pw - 16, y + 7, std::format(L"{} / {}件", rpl, rins),
+                             11, blue, mono, wi::font::WIFALIGN_RIGHT);
+                        y += 18.f;
+                    }
+                }
+            }
+
+            // Separate Example/Demo Section (strictly isolated from Project BOM!)
+            if (ex.at("total_kind_count").get<int>() > 0 && y + 36.f < py0 + ph - 8.f) {
+                y += 4.f;
+                box(px0 + 12, y, pw - 24, 1, Color(78, 62, 34));
+                y += 14.f;
+                const int ek = ex.at("total_kind_count").get<int>();
+                const int ei = ex.at("total_instance_count").get<int>();
+                text(px0 + 12, y, std::format(L"示例（单列不计入项目）：{} 种 · {} 件", ek, ei), 12, amber);
+                y += 16.f;
+                for (const auto& g : ex.at("groups")) {
+                    if (g.at("kind_count").get<int>() == 0) continue;
+                    if (y + 20.f >= py0 + ph - 8.f) break;
+                    const std::wstring gcat = wide(g.at("category").get<std::string>());
+                    text(px0 + 16, y + 6, L"[示例] " + gcat + std::format(L"  {} 种 · {} 件",
+                         g.at("kind_count").get<int>(), g.at("instance_count").get<int>()), 11, amber);
+                    y += 18.f;
+                }
+            }
+        }
+    }
+
+    // 6a. M2.3/M2.4 Right-Side Part Edit Inspector Panel
     if (part_edit_active()) {
         const auto& ed = *part_edit;
         const float pw = 332.f;
-        const float ph = ed.base_has_hinge ? 536.f : 496.f;
+        const float ph = ed.base_has_hinge ? 574.f : 536.f;
         const float px0 = W - pw - 20.f;
         const float py0 = std::max(72.f, std::min(76.f, H - ph - 58.f));
         panel(Overlay::block, px0, py0, pw, ph, ink, 8);
@@ -858,6 +1036,18 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         btn(Overlay::edit_preset_sample, px0 + 222, y, 96, 25, L"示例 2500", btn_bg, white, 12);
         y += 32.f;
         text(px0 + 14, y + 6, L"来源：" + wide(ed.density_source), 12, muted);
+        y += 22.f;
+        const std::string cur_cat = ed.category.value_or("待确认");
+        auto cat_btn = [&](Overlay ov, float bx, float bw, const wchar_t* lbl, const char* match) {
+            const bool active_c = (cur_cat == match);
+            btn(ov, bx, y, bw, 23, lbl, active_c ? Color(34, 78, 84) : btn_bg, active_c ? mint : muted, 11);
+        };
+        cat_btn(Overlay::edit_cat_machined, px0 + 14, 56, L"加工件", "加工件");
+        cat_btn(Overlay::edit_cat_standard, px0 + 74, 56, L"标准件", "标准件");
+        cat_btn(Overlay::edit_cat_purchased, px0 + 134, 62, L"采购总成", "采购总成");
+        cat_btn(Overlay::edit_cat_internal, px0 + 200, 56, L"内部件", "内部件");
+        cat_btn(Overlay::edit_cat_pending, px0 + 260, 58, L"待确认", "待确认");
+        y += 16.f;
 
         // Section 3: Pose (Translate & Rotate)
         y += 24.f;
@@ -1338,18 +1528,20 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     } else {
         box(22, H - 38, 70, 26, active ? mint : (has_hinge ? key : Color(30, 44, 56)), 4);
         text(57, H - 25, L"SPACE", 17, active ? ink : (has_hinge ? white : dim), mono, wi::font::WIFALIGN_CENTER);
-        text(103, H - 25, active ? L"松开复位" : (has_hinge ? L"按住试摆" : L"先放试摆轴"), 18, has_hinge ? white : muted);
-        text(208, H - 25, L"右键旋转    滚轮缩放    1 正视    Home 复原视角", 16, muted);
+        text(103, H - 25, active ? L"松开复位" : (is_assembly ? L"多件待M2.5" : (has_hinge ? L"按住试摆" : L"先放试摆轴")),
+             17, has_hinge ? white : muted);
+        text(208, H - 25, L"右键旋转    滚轮缩放    1 正视    Home 复原视角", 15, muted);
         std::wstring hint;
         if (active) hint = L"试摆时支点锁定";
         else if (is_empty) hint = L"左键在 XY 创作面点下第一点   /   E 精确输入   /   Ctrl+O 打开";
-        else if (has_part && !has_hinge) hint = L"G 编辑零件   /   P 放试摆轴   /   Ctrl+S 保存   /   Ctrl+O 打开";
+        else if (is_assembly) hint = L"A 添加零件  K 复制  G 编辑  M 机架  Del 删除  Tab 切件  B BOM  Ctrl+S 保存";
+        else if (has_part && !has_hinge) hint = L"G 编辑  A 添加  K 复制  M 机架  P 放试摆轴  Ctrl+S 保存";
         else if (selected) hint = std::format(L"X {:.7g}    Y {:.7g} mm     /     E 编辑轴     G 编辑零件", pivot[0], pivot[1]);
         else if (hover) hint = wide(viewport.hinge_id) + L"   /   拖动转轴    E 输入坐标";
-        else if (!viewport.selected.empty()) hint = L"已选中   " + wide(viewport.selected) + L"   /   G 编辑零件";
+        else if (!viewport.selected.empty()) hint = L"已选中   " + wide(viewport.selected) + L"   /   G 编辑   K 复制   M 机架";
         else if (!viewport.hover.empty()) hint = L"悬停   " + wide(viewport.hover);
-        else if (has_hinge) hint = L"G 编辑零件   /   拖动圆环移轴   /   Ctrl+S 保存";
-        text(W - 22, H - 25, hint, 17, (selected || hover || is_empty || (has_part && !has_hinge)) ? mint : muted,
+        else if (has_hinge) hint = L"G 编辑   A 添加   K 复制   /   拖动圆环移轴   /   Ctrl+S 保存";
+        text(W - 22, H - 25, hint, 15, (selected || hover || is_empty || is_assembly || (has_part && !has_hinge)) ? mint : muted,
              chinese, wi::font::WIFALIGN_RIGHT);
     }
 

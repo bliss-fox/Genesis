@@ -53,6 +53,8 @@ class Client final : public wi::Application {
     std::optional<PendingPickableTiming> pending_pickable;
     std::unordered_map<std::string, json> part_raw_inputs;
     std::string work_id;
+    std::string active_part_id;
+    bool bom_panel_open = true;
     fs::path exe_dir;
     fs::path current_work_path;
     std::optional<std::string> saved_design_fingerprint;
@@ -148,7 +150,8 @@ class Client final : public wi::Application {
     void key_down(HWND h, WPARAM key);
     // M2.2 creation workflow (apps/world_viewer/creation.cpp)
     bool creation_numeric_active() const;
-    void begin_sketch(bool open_numeric = false);
+    void begin_sketch(bool open_numeric = false, bool add_to_world = false);
+    void begin_add_part(bool open_numeric = false);
     void begin_place_hinge(bool open_numeric = false);
     void cancel_creation(const char* reason);
     void reject_creation(const std::string& reason);
@@ -210,6 +213,14 @@ class Client final : public wi::Application {
     void part_edit_apply_overall_wh(double target_w, double target_h);
     void part_edit_apply_edge_length(double target_len);
     void part_edit_select_preset(double density, const std::string& source);
+    void part_edit_set_category(const std::optional<std::string>& cat);
+    // M2.4 multi-part world operations
+    std::string resolved_active_part_id() const;
+    void select_part(const std::string& pid, const char* source);
+    void duplicate_selected_part();
+    void delete_selected_part();
+    void toggle_selected_frame();
+    void cycle_selected_part();
     void part_edit_open_numeric(PartEditNumeric kind, int field = 0);
     bool part_edit_parse_entry(bool confirming = false);
     void part_edit_edit_char(wchar_t c, unsigned count = 1);

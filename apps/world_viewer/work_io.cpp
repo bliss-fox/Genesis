@@ -68,14 +68,31 @@ bool Client::save_work_to_path(const fs::path& path) {
         return false;
     }
     const auto& vdata = world::view_data(design);
-    const std::string pid = vdata.at("design").at("part").at("id").get<std::string>();
-    json prov{
-        {"origin", sample_mode ? "sample_derived" : "user_created"},
-        {"density_source", vdata.at("design").at("part").at("density_source")}
-    };
-    if (auto it = part_raw_inputs.find(pid); it != part_raw_inputs.end()) {
-        if (it->second.contains("thickness_source") && it->second.at("thickness_source").is_string())
-            prov["thickness_source"] = it->second.at("thickness_source");
+    const bool is_asm = world::view_is_assembly(design);
+    json prov;
+    if (is_asm) {
+        json prov_parts = json::object();
+        for (const auto& p : vdata.at("design").at("parts")) {
+            const std::string pid = p.at("id").get<std::string>();
+            json pentry{{"density_source", p.at("density_source")}};
+            if (auto it = part_raw_inputs.find(pid); it != part_raw_inputs.end() &&
+                it->second.contains("thickness_source") && it->second.at("thickness_source").is_string()) {
+                pentry["thickness_source"] = it->second.at("thickness_source");
+            }
+            prov_parts[pid] = std::move(pentry);
+        }
+        prov = {{"origin", sample_mode ? "sample_derived" : "user_created"},
+                {"parts", std::move(prov_parts)}};
+    } else {
+        const std::string pid = vdata.at("design").at("part").at("id").get<std::string>();
+        prov = {
+            {"origin", sample_mode ? "sample_derived" : "user_created"},
+            {"density_source", vdata.at("design").at("part").at("density_source")}
+        };
+        if (auto it = part_raw_inputs.find(pid); it != part_raw_inputs.end()) {
+            if (it->second.contains("thickness_source") && it->second.at("thickness_source").is_string())
+                prov["thickness_source"] = it->second.at("thickness_source");
+        }
     }
     const bool fail_once = std::exchange(test_save_fail_once, false);
     try {
@@ -92,15 +109,20 @@ bool Client::save_work_to_path(const fs::path& path) {
     edit_error.clear();
     update_window_title();
     show_notice("已保存作品：" + wide_to_utf8(path.filename().wstring()), 3000);
-    record("work_saved", {
+    json ev{
         {"path", wide_to_utf8(path.wstring())},
         {"work_id", work_id},
         {"session_id", session},
-        {"part_id", pid},
+        {"format_version", is_asm ? 2 : 1},
+        {"part_ids", world::view_part_ids(design)},
+        {"part_count", world::view_part_count(design)},
+        {"frame_part_id", world::view_frame_part_id(design)},
         {"revision", vdata.at("revision")},
-        {"geometry_revision", vdata.at("geometry").at("revision")},
+        {"geometry_revision", is_asm ? vdata.at("geometry_revision") : vdata.at("geometry").at("revision")},
         {"design_fingerprint", *saved_design_fingerprint}
-    });
+    };
+    if (!is_asm) ev["part_id"] = vdata.at("design").at("part").at("id");
+    record("work_saved", std::move(ev));
     return true;
 }
 
@@ -199,17 +221,26 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
     part_raw_inputs.clear();
 
     const auto dstate = world::view_state(design);
-    if (dstate == world::DesignState::hinged) {
+    const auto pids = world::view_part_ids(design);
+    active_part_id = pids.empty() ? std::string{} : pids.front();
+    viewport.selected = active_part_id;
+    if (dstate == world::DesignState::assembly) {
+        pivot = {};
+        hinge_outside_part = false;
+        state = "assembly";
+        initial = {0, data.at("parts_geometry").at(0).at("com_m").get<XYZ>(), {1, 0, 0, 0}};
+    } else if (dstate == world::DesignState::hinged) {
         pivot = data.at("design").at("hinge").at("pivot_mm").get<XYZ>();
         hinge_outside_part = !world::point_in_part_interior(design, pivot[0], pivot[1]);
         state = "design";
+        initial = {0, data.at("geometry").at("com_m").get<XYZ>(), {1, 0, 0, 0}};
     } else {
         pivot = {};
         hinge_outside_part = false;
         state = "part_only";
+        initial = {0, data.at("geometry").at("com_m").get<XYZ>(), {1, 0, 0, 0}};
     }
     previous_pin.reset();
-    initial = {0, data.at("geometry").at("com_m").get<XYZ>(), {1, 0, 0, 0}};
     frame = initial;
     step_us = data.at("simulation").at("step_us").get<int>();
     end_s = step_us * 1e-6 * data.at("simulation").at("steps").get<int>();
@@ -223,7 +254,7 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
     ++generation;
 
     if (!startup) {
-        viewport.pose(frame);
+        if (dstate != world::DesignState::assembly) viewport.pose(frame);
         viewport.fit_part();
         update_window_title();
         show_notice("已打开作品（新会话，旧试算与授权已清零）：" + wide_to_utf8(path.filename().wstring()), 3200);
@@ -231,21 +262,33 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
 
     const auto rev = data.at("revision").get<size_t>();
     save_design_artifact(rev, design);
-    record("work_opened", {
+    const auto bom = world::view_assembly_bom(design, /*sample_mode=*/false);
+    json opened_ev{
         {"path", wide_to_utf8(current_work_path.wstring())},
+        {"format_version", loaded.meta.format_version},
         {"work_id", work_id},
         {"restored_work_id", true},
         {"saved_from_session_id", loaded.meta.saved_from_session_id},
         {"previous_session_id", previous_session},
         {"session_id", session},
         {"session_renewed", session != loaded.meta.saved_from_session_id},
-        {"part_id", data.at("design").at("part").at("id")},
+        {"part_ids", pids},
+        {"part_count", pids.size()},
+        {"frame_part_id", world::view_frame_part_id(design)},
         {"design_state", design_state_name()},
         {"revision", rev},
-        {"geometry_revision", data.at("geometry").at("revision")},
+        {"geometry_revision", dstate == world::DesignState::assembly
+            ? data.at("geometry_revision")
+            : data.at("geometry").at("revision")},
+        {"bom_project_kinds", bom.at("project").at("total_kind_count")},
+        {"bom_project_instances", bom.at("project").at("total_instance_count")},
+        {"bom_example_kinds", bom.at("example").at("total_kind_count")},
+        {"bom_example_instances", bom.at("example").at("total_instance_count")},
         {"old_trials_revived", false},
         {"old_authorizations_revived", false}
-    });
+    };
+    if (!pids.empty()) opened_ev["part_id"] = pids.front();
+    record("work_opened", std::move(opened_ev));
     return true;
 }
 
@@ -375,6 +418,154 @@ bool Client::guard_key_down(HWND h, WPARAM key) {
     if (key == 'S') return guard_resolve(h, "save");
     if (key == 'D') return guard_resolve(h, "discard");
     return true;
+}
+
+std::string Client::resolved_active_part_id() const {
+    if (!design || !world::view_has_part(design)) return {};
+    if (!active_part_id.empty() && world::view_has_part_id(design, active_part_id))
+        return active_part_id;
+    if (!viewport.selected.empty() && world::view_has_part_id(design, viewport.selected))
+        return viewport.selected;
+    const auto ids = world::view_part_ids(design);
+    return ids.empty() ? std::string{} : ids.front();
+}
+
+void Client::select_part(const std::string& pid, const char* source) {
+    if (!design || pid.empty() || !world::view_has_part_id(design, pid)) return;
+    active_part_id = pid;
+    viewport.selected = pid;
+    record("part_selected", {{"part_id", pid}, {"source", source},
+                             {"is_frame", pid == world::view_frame_part_id(design)}});
+}
+
+void Client::cycle_selected_part() {
+    if (!design || !world::view_has_part(design)) return;
+    const auto ids = world::view_part_ids(design);
+    if (ids.empty()) return;
+    const std::string cur = resolved_active_part_id();
+    size_t next_idx = 0;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (ids[i] == cur) {
+            next_idx = (i + 1) % ids.size();
+            break;
+        }
+    }
+    select_part(ids[next_idx], "tab_cycle");
+}
+
+void Client::duplicate_selected_part() {
+    if (!design || !world::view_has_part(design) || sample_mode) {
+        show_notice("当前无可复制的自创零件");
+        return;
+    }
+    if (active || draft || creation || part_edit || active_build || orbiting ||
+        comparison_active() || unsaved_prompt_active()) return;
+    const std::string src_id = resolved_active_part_id();
+    if (src_id.empty()) return;
+
+    const bool had_hinge = world::view_has_hinge(design);
+    world::PreparedPartCommit prepared;
+    std::string new_id;
+    try {
+        world::DuplicatePartOptions opts{};
+        opts.new_part_id = history.next_part_id();
+        opts.offset_mm = {30.0, 0.0, 0.0};
+        new_id = opts.new_part_id;
+        prepared = history.prepare_duplicate_part(design, src_id, opts);
+    } catch (const std::exception& ex) {
+        reject_edit(std::string("复制零件失败：") + ex.what());
+        return;
+    }
+    double upload_ms = 0.0;
+    if (!publish_geometry(prepared, "duplicate_part", nullptr, upload_ms)) return;
+    if (auto it = part_raw_inputs.find(src_id); it != part_raw_inputs.end()) {
+        json copied_raw = it->second;
+        copied_raw["part_id"] = new_id;
+        copied_raw["copied_from_id"] = src_id;
+        part_raw_inputs[new_id] = std::move(copied_raw);
+    }
+    active_part_id = new_id;
+    viewport.selected = new_id;
+    if (had_hinge) {
+        record("single_part_hinge_cleared", {{"reason", "duplicated_into_assembly"},
+                                             {"source_part_id", src_id}, {"new_part_id", new_id}});
+    }
+    record("part_duplicated", {
+        {"source_part_id", src_id},
+        {"new_part_id", new_id},
+        {"offset_mm", {30.0, 0.0, 0.0}},
+        {"part_count", world::view_part_count(design)},
+        {"revision", world::view_data(design).at("revision")}
+    });
+    show_notice("已复制 " + src_id + " → " + new_id + "（独立身份，修改副本不影响原件）", 3200);
+}
+
+void Client::delete_selected_part() {
+    if (!design || !world::view_has_part(design) || sample_mode) {
+        show_notice("当前无可删除的自创零件");
+        return;
+    }
+    if (active || draft || creation || part_edit || active_build || orbiting ||
+        comparison_active() || unsaved_prompt_active()) return;
+    const std::string target_id = resolved_active_part_id();
+    if (target_id.empty()) return;
+
+    const bool was_frame = (target_id == world::view_frame_part_id(design));
+    world::PreparedPartCommit prepared;
+    try {
+        prepared = history.prepare_delete_part(design, target_id);
+    } catch (const std::exception& ex) {
+        reject_edit(std::string("删除零件失败：") + ex.what());
+        return;
+    }
+    double upload_ms = 0.0;
+    if (!publish_geometry(prepared, "delete_part", nullptr, upload_ms)) return;
+    const auto ids = world::view_part_ids(design);
+    active_part_id = ids.empty() ? std::string{} : ids.front();
+    viewport.selected = active_part_id;
+    record("part_deleted", {
+        {"deleted_part_id", target_id},
+        {"was_frame", was_frame},
+        {"remaining_part_count", ids.size()},
+        {"frame_part_id", world::view_frame_part_id(design)},
+        {"revision", world::view_data(design).at("revision")}
+    });
+    show_notice(was_frame
+        ? ("已删除机架零件 " + target_id + "（机架引用已清除，按 Z 可撤销）")
+        : ("已删除零件 " + target_id + "（按 Z 可撤销）"), 3000);
+}
+
+void Client::toggle_selected_frame() {
+    if (!design || !world::view_has_part(design) || sample_mode) {
+        show_notice("当前无可指定机架的自创零件");
+        return;
+    }
+    if (active || draft || creation || part_edit || active_build || orbiting ||
+        comparison_active() || unsaved_prompt_active()) return;
+    const std::string target_id = resolved_active_part_id();
+    if (target_id.empty()) return;
+
+    const std::string prev_frame = world::view_frame_part_id(design);
+    const std::string next_frame = (prev_frame == target_id) ? std::string{} : target_id;
+    world::PreparedPartCommit prepared;
+    try {
+        prepared = history.prepare_set_frame(design, next_frame);
+    } catch (const std::exception& ex) {
+        reject_edit(std::string("指定机架失败：") + ex.what());
+        return;
+    }
+    double upload_ms = 0.0;
+    if (!publish_geometry(prepared, "set_frame", nullptr, upload_ms)) return;
+    active_part_id = target_id;
+    viewport.selected = target_id;
+    record("frame_changed", {
+        {"previous_frame_part_id", prev_frame},
+        {"frame_part_id", next_frame},
+        {"revision", world::view_data(design).at("revision")}
+    });
+    show_notice(next_frame.empty()
+        ? ("已取消 " + prev_frame + " 的机架固定")
+        : ("已将 " + next_frame + " 固定为机架"), 2800);
 }
 
 }  // namespace genesis

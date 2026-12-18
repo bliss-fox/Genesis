@@ -47,9 +47,14 @@ void Client::record(const char* kind, json data, Clock::time_point time) {
         const auto& source = world::view_data(design);
         data["work_id"] = work_id;
         data["design_state"] = design_state_name();
-        data["part_id"] = viewport.part_id;
+        data["part_id"] = active_part_id.empty() ? viewport.part_id : active_part_id;
         data["hinge_id"] = viewport.hinge_id;
-        if (world::view_has_part(design)) {
+        if (world::view_is_assembly(design)) {
+            data["part_ids"] = world::view_part_ids(design);
+            data["frame_part_id"] = world::view_frame_part_id(design);
+            data["geometry_revision"] = source.at("geometry_revision");
+            data["assembly_geometry_key"] = source.at("assembly_geometry_key");
+        } else if (world::view_has_part(design)) {
             data["geometry_key"] = source.at("mesh").at("geometry_key");
             data["geometry_revision"] = source.at("geometry").at("revision");
         }
@@ -75,10 +80,18 @@ void Client::save_design_artifact(size_t revision, const world::View& view, cons
         {"simulation_fingerprint", data.at("simulation_fingerprint")},
         {"experiment_fingerprint", data.at("experiment_fingerprint")}
     };
-    if (world::view_has_part(view)) {
+    if (world::view_is_assembly(view)) {
+        doc["part_ids"] = world::view_part_ids(view);
+        doc["part_count"] = world::view_part_count(view);
+        doc["frame_part_id"] = world::view_frame_part_id(view);
+        doc["geometry_revision"] = data.at("geometry_revision");
+        doc["assembly_geometry_key"] = data.at("assembly_geometry_key");
+        doc["assembly_bom"] = world::view_assembly_bom(view, sample_mode);
+    } else if (world::view_has_part(view)) {
         const auto pid = data.at("design").at("part").at("id").get<std::string>();
         doc["geometry_revision"] = data.at("geometry").at("revision");
         doc["geometry_key"] = data.at("mesh").at("geometry_key");
+        doc["assembly_bom"] = world::view_assembly_bom(view, sample_mode);
         if (raw_override) doc["raw_input"] = *raw_override;
         else if (auto it = part_raw_inputs.find(pid); it != part_raw_inputs.end())
             doc["raw_input"] = it->second;
@@ -381,7 +394,20 @@ void Client::render_frame() {
     }
     if (design) {
         data["assist_mode"] = assist_mode;
-        if (world::view_has_part(design)) {
+        data["active_part_id"] = resolved_active_part_id();
+        data["part_ids"] = world::view_part_ids(design);
+        data["frame_part_id"] = world::view_frame_part_id(design);
+        data["bom_panel_open"] = bom_panel_open;
+        if (world::view_is_assembly(design)) {
+            const auto& v = world::view_data(design);
+            data["geometry_revision"] = v.at("geometry_revision");
+            data["assembly_geometry_key"] = v.at("assembly_geometry_key");
+            const auto bom = world::view_assembly_bom(design, sample_mode);
+            data["bom_project_kinds"] = bom.at("project").at("total_kind_count");
+            data["bom_project_instances"] = bom.at("project").at("total_instance_count");
+            data["bom_example_kinds"] = bom.at("example").at("total_kind_count");
+            data["bom_example_instances"] = bom.at("example").at("total_instance_count");
+        } else if (world::view_has_part(design)) {
             const auto& v = world::view_data(design);
             data["geometry_revision"] = v.at("geometry").at("revision");
             data["geometry_key"] = v.at("mesh").at("geometry_key");
