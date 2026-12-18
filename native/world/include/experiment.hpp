@@ -64,6 +64,7 @@ WORLD_API bool view_has_hinge(const View& view);
 WORLD_API bool view_is_assembly(const View& view);
 WORLD_API std::size_t view_part_count(const View& view);
 WORLD_API std::vector<std::string> view_part_ids(const View& view);
+WORLD_API std::vector<std::string> view_issued_part_ids(const View& view);
 WORLD_API bool view_has_part_id(const View& view, const std::string& part_id);
 WORLD_API std::string view_frame_part_id(const View& view);
 WORLD_API nlohmann::json view_assembly_bom(const View& view, bool sample_mode = false);
@@ -135,6 +136,7 @@ struct WorkArchiveMeta {
     std::string thickness_source;
     std::string density_source;
     std::string provenance_json;
+    std::vector<std::string> issued_part_ids;
 };
 
 struct LoadedWorkArchive {
