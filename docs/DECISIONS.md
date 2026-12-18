@@ -335,3 +335,23 @@
 5. **可编辑作品存档 `genesis.work` v1 与原子保存**：`serialize_work_archive` / `save_work_archive` / `load_work_archive` 仅保存继续编辑所需的设计真值数据（格式版本 `1`、稳定 `work_id`、`saved_revision`、`saved_geometry_revision`、显式单位 `mm / deg / kg/m^3`、完整 `design` 含 `pose` 与试摆轴局部参考、`simulation`、`provenance` 与 SHA-256 `integrity` 指纹），`provenance` 实施读写一致的字段白名单（仅允许 `origin`、`thickness_source`、`density_source` 三个合法 UTF-8 字符串，且 `origin` 限定 `user_created`/`sample_derived`、`density_source` 与 `design.part.density_source` 一致），严禁写入或接受缓存网格、未知字段及嵌套授权、评价或试算数据。保存采用同目录临时文件 + `FlushFileBuffers` + Win32 `ReplaceFileW`/`MoveFileExW` 原子替换；打开失败零破坏当前作品；离线重开强制通过 OCCT 从零重建实体与网格，保留 `work_id` 与零件身份并分配全新 `session_id`，旧试算与旧授权清零不复活；存在未保存修改时，关闭、打开与新建共用 `UnsavedGuard` 状态机弹窗保护，重复或竞争触发（如连续 `WM_CLOSE`）一律阻断不绕过确认，仅保存成功且作品归于干净或明确放弃后才放行。
 
 **代价与复审**　本版限单件平面刚体（均质等厚直边闭合轮廓、平面平移与绕 `+Z` 旋转），不跨进程恢复历史操作栈（重开后新编辑可正常撤销重做）。进入 M2.4 多零件世界时，将在同一 `genesis.work` 格式上显式递增或扩展多零件数组与每件独立位姿，并复审机架固定语义与 BOM 分组展示。
+
+---
+
+## ADR-019
+
+### M2.4 多零件世界、独立身份与机架指定、同版 BOM 分组展示及 `genesis.work` v2 存档
+
+**状态**　2026-12-18 完成开发自验，按[冻结工单](M2_4.md)与[阶段放行表](ARCHITECTURE.md#genesis-release)登记为「待独立验收」，停止扩展，等待 Codex 独立复验（M2.5 尚未启动）。
+
+**动因**　M2.3 仅支持单件造形与存档。要通向 M2.5 自由连接与 M3 亲手造出第一台机械，必须在同一作品中建立统一的多零件世界模型：让创作者关闭 AI 从空台创建多个不同零件、复制并独立修改/移动/旋转任意零件、任选一件固定为机架、在同版 BOM 视图下清晰核对项目零件与示例件，并能保存、完全退出、离线重开继续迭代。
+
+**决定**
+
+1. **统一多零件世界模型（`DesignState::assembly`）**：`PreparedView` 与 `History::State` 统一采用不可变 `std::vector<std::shared_ptr<const CompiledPart>>` 存储全部零件（`empty` 为 0 件、`part_only`/`hinged` 为 1 件、`assembly` 为多件或含机架/BOM 的装配体）。每件拥有独立稳定 `part.id`（单调发放并永久记入 `issued_part_ids`，删除/撤销/重做/重开绝不复用）、独立局部轮廓坐标 `outline_mm` 与世界位姿 `pose`，由 OCCT 确定性建形、直接积分与三角化；修改或新增某件时，其余未改动零件复用原不可变编译结果，零串改且 `geometry_key` 保持不变。单件历史输入与 M1.1–M2.3 线格式保持 100% 向后兼容。
+2. **多零件可逆历史与机架固定语义**：`world::History` 新增 `prepare_add_part`/`add_part`、`prepare_duplicate_part`/`duplicate_part`、`prepare_delete_part`/`delete_part`、`prepare_set_frame`/`set_frame` 与 `prepare_set_bom`/`set_bom`，并扩展 `prepare_part_edit`/`edit_part` 按 `part.id` 精准定位目标件。复制件分配独立稳定 ID 与可选位姿偏移，未绑定显式 `bom_id` 的副本仅移位时共享同一物理定义（计 1 种多件），一旦独立改形/改厚/改密即分叉 `definition_id`（计多件不同种），且绝不修改原件。`frame_part_id` 必须指向当前存在的零件（或为 `null`）；删除当前机架件时自动清除 `frame_part_id` 为 `null`（撤销可同时恢复零件与机架指定），杜绝悬空引用。在既有带轴单件上添加或复制出第二件时显式剥离单件试摆轴进入 `assembly`（撤销可完整恢复原带轴单件）。
+3. **单件专用试算与比较入口严禁静默算第一件**：`assembly` 视图在数据结构上使用 `parts_geometry` / `parts_mesh`（不暴露单件 `geometry`/`mesh`）；`run_experiment`（`View` 与 JSON 两重载）、`world_release.exe`、`prepare_view`、`check_comparison_base`、`prepare_pivot_candidate`、`ComparisonSession::open`、`History::place_hinge`、`History::move`、`view_part_pose(view)` 及原生窗口 `Space` / `P` / `C` 均对多零件输入给出明确拒绝与诊断，严禁静默只计算第一件。
+4. **同版装配 BOM 分组展示（`world::view_assembly_bom`）**：绑定当前 `revision` 与 `design_fingerprint`。项目部分始终分列「加工件」与「标准件」两组，保留「采购总成」「内部件」等原类别，逐行展示名称、编号、计划用量与当前装配实例数并分别汇总种数与件数；缺失类别、编号或计划用量一律显式标为「待确认」（未知计划量绝不按 0 求和）；示例/演示数据（`is_example` 或 `sample_mode`）独立归入「示例」区单列单计，零混入项目种数与件数。
+5. **`genesis.work` v2 多件原子存档与 v1 向后兼容**：`serialize_work_archive` / `save_work_archive` 对 `assembly` 写出 `format_version: 2`（含 `parts`、显式 `pose`、`frame_part_id`、可选 `bom`、`saved_part_geometry_revisions`、白名单 `provenance: {origin, parts}` 与 SHA-256 `integrity`），对单件继续写出兼容的 `format_version: 1`；`load_work_archive_json` 同时支持 v1 与 v2，严格拒绝跨版本错配、重复 `part.id`、悬空 `frame_part_id` / `bom_id`、矛盾 BOM 字段、未知或嵌套试算/评价/授权字段及 `format_version` 为 `0`/`3`/`99`/缺失等非法存档，且打开失败不破坏当前作品。继续沿用临时文件 + `FlushFileBuffers` + `ReplaceFileW`/`MoveFileExW` 原子替换、`UnsavedGuard` 未保存保护、离线重开新会话分配与旧试算/旧授权归零失效机制。
+
+**代价与复审**　本阶段不含零件间固定连接、旋转副、多体动力学、电机、负载、接触碰撞及完整 AI 验收；多件模式下 `Space`/`P`/`C` 显式拒绝并指引等待 M2.5。待 Codex 完成 M2.4 独立复验与实窗验收后，再在 M2.5 于同一多零件模型与稳定 `part.id` 之上引入自由连接与多体求解。

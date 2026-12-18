@@ -241,3 +241,20 @@ M2.1c 将原有的同轴判定提取为只读接口 `different_axis(base, from_m
 .\.venv\Scripts\python.exe -B -m pytest tests/test_m23_headless.py -p no:cacheprovider -q
 .\.venv\Scripts\python.exe -B scripts\recheck_m23.py
 ```
+
+<a id="m24"></a>
+
+## M2.4：多零件世界、独立身份、机架指定、同版 BOM 与 `genesis.work` v2 存档
+
+对应 [ADR-019](../../docs/DECISIONS.md#adr-019) 与 [docs/M2_4.md](../../docs/M2_4.md)。
+
+- **统一多零件设计模型与不可变编译复用**（[experiment.hpp](include/experiment.hpp)、[experiment.cpp](src/experiment.cpp)）：新增 `DesignState::assembly` 及 `prepare_assembly_view`、`view_is_assembly`、`view_part_count`、`view_part_ids`、`view_has_part_id`、`view_frame_part_id`、`view_part_pose(view, part_id)`、`point_in_part_interior(view, part_id, ...)`。每件由 OCCT 独立拉伸、旋转、直接积分与三角化，未改动零件跨修订复用原不可变 `CompiledPart` 与 `geometry_key`。
+- **多零件可逆历史与保护边界**：`History` 新增 `prepare_add_part`/`add_part`、`prepare_duplicate_part`/`duplicate_part`、`prepare_delete_part`/`delete_part`、`prepare_set_frame`/`set_frame`、`prepare_set_bom`/`set_bom`，并扩展 `prepare_part_edit`/`edit_part` 按 `part.id` 精准修改目标件；删除零件永不复用旧 ID，删除机架自动清空 `frame_part_id`；全部单件试算与比较入口（`run_experiment`、`world_release.exe`、`prepare_view`、`check_comparison_base`、`prepare_pivot_candidate`、`ComparisonSession::open`、`place_hinge`、`move`）显式拒绝多件输入。
+- **同版装配 BOM 与 `genesis.work` v2 存档**：`view_assembly_bom(view, sample_mode)` 输出绑定当前修订与 `design_fingerprint` 的分组汇总（项目始终分列加工件/标准件，保留采购总成/内部件等原类别，缺失项标「待确认」，示例单列单计）；`serialize_work_archive` / `load_work_archive_json` 支持 `format_version: 2` 多件存档并完整兼容 M2.3 `format_version: 1` 单件存档。
+
+```powershell
+.\scripts\build_world.ps1
+.\build\world\world_m24_contract.exe
+.\.venv\Scripts\python.exe -B -m pytest tests/test_m24_headless.py -p no:cacheprovider -q
+.\.venv\Scripts\python.exe -B scripts\recheck_m24.py
+```
