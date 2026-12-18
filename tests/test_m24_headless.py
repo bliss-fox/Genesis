@@ -692,6 +692,49 @@ def test_m24_r1_part_id_permanence_across_delete_undo_branch_and_reopen(tmp_path
     assert res["corrupt_issued_ids_empty_rejected"] is True
     assert res["corrupt_issued_ids_missing_existing_rejected"] is True
     assert res["corrupt_issued_ids_duplicate_rejected"] is True
+    assert res["corrupt_issued_ids_missing_field_rejected"] is True
+    assert res["corrupt_issued_ids_drop_deleted_rejected"] is True
+    assert res["corrupt_issued_ids_missing_fp_rejected"] is True
+    assert res["corrupt_issued_ids_missing_both_v2_rejected"] is True
+    assert res["corrupt_issued_ids_tampered_fp_rejected"] is True
+    assert res["corrupt_issued_ids_v1_tampered_rejected"] is True
+    assert res["corrupt_ledger_preserves_active_work_and_undo_redo"] is True
+
+    # Direct file-level counterexamples against the saved deleted-highest-ID v2 archive
+    # (design_fingerprint & simulation_fingerprint stay untouched and valid!)
+    saved_v2 = tmp_path / "r1_deleted.genesis.json"
+    base_doc = json.loads(saved_v2.read_text(encoding="utf-8"))
+    assert base_doc["issued_part_ids"] == ["part-01", "part-02", "part-03"]
+    assert "issued_part_ids_fingerprint" in base_doc["integrity"]
+
+    bad_ledgers: list[tuple[str, dict]] = []
+    d_drop_field = json.loads(json.dumps(base_doc))
+    del d_drop_field["issued_part_ids"]
+    bad_ledgers.append(("missing_ids", d_drop_field))
+
+    d_drop_deleted = json.loads(json.dumps(base_doc))
+    d_drop_deleted["issued_part_ids"] = ["part-01", "part-02"]
+    bad_ledgers.append(("short_ids", d_drop_deleted))
+
+    d_drop_fp = json.loads(json.dumps(base_doc))
+    del d_drop_fp["integrity"]["issued_part_ids_fingerprint"]
+    bad_ledgers.append(("missing_fp", d_drop_fp))
+
+    d_drop_both = json.loads(json.dumps(base_doc))
+    del d_drop_both["issued_part_ids"]
+    del d_drop_both["integrity"]["issued_part_ids_fingerprint"]
+    bad_ledgers.append(("missing_both_legacy_v2", d_drop_both))
+
+    d_bad_fp = json.loads(json.dumps(base_doc))
+    d_bad_fp["integrity"]["issued_part_ids_fingerprint"] = "0" * 64
+    bad_ledgers.append(("tampered_fp", d_bad_fp))
+
+    for name, doc_obj in bad_ledgers:
+        p = tmp_path / f"bad_ledger_{name}.genesis.json"
+        p.write_text(json.dumps(doc_obj, ensure_ascii=False), encoding="utf-8")
+        r = _run_contract({"op": "load_archive_expect_fail", "archive_path": str(p)}, expect_ok=False)
+        assert r["diagnostic"], f"Empty diagnostic for {name}"
+        assert "issued_part_ids" in r["diagnostic"], f"Unexpected diagnostic for {name}: {r['diagnostic']}"
 
 
 def test_m24_r2_duplicate_category_only_change_and_bom_layout():

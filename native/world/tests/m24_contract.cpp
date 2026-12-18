@@ -781,7 +781,7 @@ json op_r1_identity_permanence(const json& req) {
         expect_throw([&] { h8.create_part(h8.current(), make_rect_part("part-01", 40, 40, 8, 1000)); }) &&
         expect_throw([&] { h8.create_part(h8.current(), make_rect_part("part-02", 40, 40, 8, 1000)); });
 
-    // E. Corrupt issued_part_ids validation in load_work_archive_json
+    // E. Corrupt issued_part_ids & ledger integrity validation in load_work_archive_json
     const json valid_doc = world::serialize_work_archive(h1.current(), "work-r1-corrupt", "sess-c");
     json bad_empty = valid_doc;
     bad_empty["issued_part_ids"] = json::array();
@@ -794,6 +794,58 @@ json op_r1_identity_permanence(const json& req) {
     json bad_dup = valid_doc;
     bad_dup["issued_part_ids"] = json::array({"part-01", "part-01", "part-02"});
     const bool bad_dup_rej = expect_throw([&] { (void)world::load_work_archive_json(bad_dup); });
+
+    // Counterexample 1: remove entire issued_part_ids (design & simulation fingerprints untouched!)
+    json bad_missing_field = valid_doc;
+    bad_missing_field.erase("issued_part_ids");
+    const bool bad_missing_field_rej = expect_throw([&] { (void)world::load_work_archive_json(bad_missing_field); });
+
+    // Counterexample 2: drop ONLY deleted part-03 from issued_part_ids (design & simulation fingerprints untouched!)
+    json bad_drop_deleted = valid_doc;
+    bad_drop_deleted["issued_part_ids"] = json::array({"part-01", "part-02"});
+    const bool bad_drop_deleted_rej = expect_throw([&] { (void)world::load_work_archive_json(bad_drop_deleted); });
+
+    // Counterexample 3: remove issued_part_ids_fingerprint
+    json bad_missing_fp = valid_doc;
+    bad_missing_fp["integrity"].erase("issued_part_ids_fingerprint");
+    const bool bad_missing_fp_rej = expect_throw([&] { (void)world::load_work_archive_json(bad_missing_fp); });
+
+    // Counterexample 4: remove BOTH issued_part_ids and issued_part_ids_fingerprint (incomplete dev v2)
+    json bad_missing_both = valid_doc;
+    bad_missing_both.erase("issued_part_ids");
+    bad_missing_both["integrity"].erase("issued_part_ids_fingerprint");
+    const bool bad_missing_both_rej = expect_throw([&] { (void)world::load_work_archive_json(bad_missing_both); });
+
+    // Counterexample 5: tamper issued_part_ids_fingerprint
+    json bad_tampered_fp = valid_doc;
+    bad_tampered_fp["integrity"]["issued_part_ids_fingerprint"] = std::string(64, '0');
+    const bool bad_tampered_fp_rej = expect_throw([&] { (void)world::load_work_archive_json(bad_tampered_fp); });
+
+    // Counterexample 6: tamper v1 archive that carries multi-part undo ledger (remove field or drop undone part-02)
+    const json v1_doc_orig = world::serialize_work_archive(h4.current(), "work-r1-v1-check", "sess-v1c");
+    json v1_drop_field = v1_doc_orig;
+    v1_drop_field.erase("issued_part_ids");
+    json v1_drop_undone = v1_doc_orig;
+    v1_drop_undone["issued_part_ids"] = json::array({"part-01"});
+    const bool v1_tampered_rej =
+        expect_throw([&] { (void)world::load_work_archive_json(v1_drop_field); }) &&
+        expect_throw([&] { (void)world::load_work_archive_json(v1_drop_undone); });
+
+    // Counterexample 7: rejecting corrupt ledger leaves an active History with BOTH undo & redo intact!
+    world::History h_guard;
+    h_guard.reset(world::prepare_empty_view());
+    h_guard.add_part(h_guard.current(), make_rect_part("part-01", 80, 40, 10, 1000));
+    h_guard.add_part(h_guard.current(), make_rect_part("part-02", 60, 40, 10, 2700, {100, 0, 0}, 0));
+    h_guard.set_frame(h_guard.current(), "part-01");
+    require(h_guard.undo(), "setup undo for active history guard failed");
+    const auto guard_before = h_guard.current();
+    require(h_guard.can_undo() && h_guard.can_redo(), "active history must have both undo and redo");
+    (void)expect_throw([&] { (void)world::load_work_archive_json(bad_missing_field); });
+    (void)expect_throw([&] { (void)world::load_work_archive_json(bad_drop_deleted); });
+    const bool guard_preserved =
+        h_guard.current() == guard_before && h_guard.can_undo() && h_guard.can_redo() &&
+        h_guard.redo() && world::view_frame_part_id(h_guard.current()) == "part-01" &&
+        h_guard.undo() && world::view_frame_part_id(h_guard.current()).empty();
 
     return {
         {"ok", true},
@@ -811,7 +863,14 @@ json op_r1_identity_permanence(const json& req) {
         {"delete_all_to_empty_old_id_rejected", empty_old_rej},
         {"corrupt_issued_ids_empty_rejected", bad_empty_rej},
         {"corrupt_issued_ids_missing_existing_rejected", bad_missing_rej},
-        {"corrupt_issued_ids_duplicate_rejected", bad_dup_rej}
+        {"corrupt_issued_ids_duplicate_rejected", bad_dup_rej},
+        {"corrupt_issued_ids_missing_field_rejected", bad_missing_field_rej},
+        {"corrupt_issued_ids_drop_deleted_rejected", bad_drop_deleted_rej},
+        {"corrupt_issued_ids_missing_fp_rejected", bad_missing_fp_rej},
+        {"corrupt_issued_ids_missing_both_v2_rejected", bad_missing_both_rej},
+        {"corrupt_issued_ids_tampered_fp_rejected", bad_tampered_fp_rej},
+        {"corrupt_issued_ids_v1_tampered_rejected", v1_tampered_rej},
+        {"corrupt_ledger_preserves_active_work_and_undo_redo", guard_preserved}
     };
 }
 

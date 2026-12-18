@@ -409,6 +409,13 @@ def run_all_checks() -> dict:
             and r1.get("corrupt_issued_ids_empty_rejected") is True
             and r1.get("corrupt_issued_ids_missing_existing_rejected") is True
             and r1.get("corrupt_issued_ids_duplicate_rejected") is True
+            and r1.get("corrupt_issued_ids_missing_field_rejected") is True
+            and r1.get("corrupt_issued_ids_drop_deleted_rejected") is True
+            and r1.get("corrupt_issued_ids_missing_fp_rejected") is True
+            and r1.get("corrupt_issued_ids_missing_both_v2_rejected") is True
+            and r1.get("corrupt_issued_ids_tampered_fp_rejected") is True
+            and r1.get("corrupt_issued_ids_v1_tampered_rejected") is True
+            and r1.get("corrupt_ledger_preserves_active_work_and_undo_redo") is True
         )
         r2_layout_ok = (
             rc_r2 == 0
