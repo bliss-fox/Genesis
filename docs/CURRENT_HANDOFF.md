@@ -1,43 +1,29 @@
-# Genesis 当前交接｜M2.6 动力与负载（待独立验收）
+# Genesis 当前交接｜M2.6 动力与负载（独立退回）
 
-2026-12-18 · [放行表](ARCHITECTURE.md#genesis-release) · [当前规划](GENESIS_ROADMAP.md#m26) · [冻结工单](M2_6.md) · [ADR-021](DECISIONS.md#adr-021) · [前置签署](reviews/M2.5.md) · [换机说明](PROJECT_MEMORY.md#move)
+2026-12-18 · [放行表](ARCHITECTURE.md#genesis-release) · [当前规划](GENESIS_ROADMAP.md#m26) · [冻结工单](M2_6.md) · [ADR-017](DECISIONS.md#adr-017) · [ADR-021](DECISIONS.md#adr-021) · [前置签署](reviews/M2.5.md) · [换机说明](PROJECT_MEMORY.md#move)
 
-**M2.6 动力与负载已完成开发自验并登记为「待独立验收」，M3 保持未启动。** 下一责任角色为 **Codex 独立验收者**。严禁开发自签、提前开发 M3 / M3.1（接触与摩擦）或恢复 M2.2-AI（A01–A10）。本轮严格沿用 [M2.5](reviews/M2.5.md) 及此前全部有效证据。
+**创作和保护均未通过，下一责任角色为 M2.6 开发者。** 本次只记录独立退回，放行表保留开发交付时的「待独立验收」与空签署栏。M3 未启动。集中修复下列四组阻断与实窗测试驱动后再交独立复验。禁止提前开发 M3、M3.1 或恢复 A01–A10。
 
-## 创作者现在可以试什么
+## 目前能试什么
 
-在匹配构建的仓库根目录运行 `& .\build\world_viewer\Genesis.exe --assist off`（操作说明见 [apps/world_viewer/README.md#m26](../apps/world_viewer/README.md#m26)）：
+运行 `& .\build\world_viewer\Genesis.exe --assist off`，用自己搭建的有效平面机构副本按 T 配置输入旋转副、有限转矩和输出阻尼。用 F5 启动、F6 暂停或继续、F7 停止、F9 复位，修改后可撤销重做、保存 v4、退出重开。只覆盖平面刚体、理想固定连接和旋转副、恒转矩及粘性阻尼。请用临时副本，方向损坏的存档可能替换当前作品，断能计功和部分通过结论存在错误。见[操作说明](../apps/world_viewer/README.md#m26)。
 
-1. 从空台画多件、设机架（`M`）并用 `J` 建立有效旋转副与固定连接，或按 `Ctrl+O` 打开既有 v1/v2/v3/v4 作品；
-2. 按 **`T`** 打开右侧动力与负载面板，任选有效旋转副配置有限转矩、方向（`+1`/`-1`）、通断/定时断能（`cutoff_time_s`）及输出轴可调粘性阻尼，按 `Enter` 单笔原子提交（`Esc` 取消零污染，`Z`/`Y` 撤销重做）；
-3. 按 **`F5` 启动、`F6` 暂停/继续、`F7` 停止、`F9` 复位**（亦保留 M2.5 按住 `Space` 试动），实时查看右侧输入/输出轴角度、转速（rad/s & rpm）、实际转矩、输入功率、负载功率与能量收支残差；复位后同初态改转矩、断能或阻尼即可重新求解对比；
-4. 按 `Ctrl+S` 保存为 `genesis.work` v4（不含动力/负载继续写 v1–v3），彻底退出后离线重开继续编辑与重算。
+## 本轮独立证据
 
-**当前限制**：仅限平面 XY 刚体（`g_z = 0`）、理想 `±Z` 旋转副/固定连接、恒定有限转矩（含可选定时断能）与线性粘性阻尼；不含接触碰撞、干摩擦（M3.1）、柔性体或电机特性曲线。开发自验与试用体验均不替代独立放行。
+- 实测时本地 HEAD、origin/main 与 GitHub main 均为 `c198164c9a1ac49f388669d4a2a0f68f91886d0e`。相对 `f9035483dad9` 只改 5 份文档。Genesis.exe 与两处 world.dll 摘要符合交接，实窗已核实际加载模块。未修改产品与测试，无待交付的本地代码差异。
+- 主仓本机回执 `build/verification/c198164c9a1a/M2.6/independent-review/`。先读 `REPORT.md`、`verdict.json`。清单 `SHA256SUMS.txt` 已逐项核对 423 个文件，清单 SHA-256 为 `6b9e9ee3c19f88f13dc0d924248be47ee036de477d7bc8b0839cb8a31214aa59`。原始回执、临时作品留证与窗口截图不上传。换机需另带这份回执。
+- `tests/test_m26_headless.py` 13 项通过，`scripts/recheck_m26.py` 自验返回 true。另独立比对 15 个冻结工况的 90030 帧主半步，主体运动和约束通过。实窗完成同轴与异轴配置、暂停恢复、停止、复位、撤销重做、保存退出重开和迟到结果隔离。四杆重开 4001 帧逐项相同，冻结双摆 2001 帧与 CLI 一致。1 s 额外双摆正确报告超差。v1–v3 兼容、发号、保存故障和普通坏档保护有效。以上结果仅适用于已核对的路径。
+- 沿用 [M2.5 独立签署](reviews/M2.5.md)及更早无关通过项。D12、D14 仍未验，不补测。下轮实窗操作须另获当次桌面授权。
 
-## 已确认的版本与证据
+## 集中修复与限定复验
 
-- **产品与测试受测提交**：`f9035483dad901286537e1503ff4850e41a60c4f`（基于 M2.5 独立通过基线 `aeab5ae27269` / 文档签署 `516bcf580e8a`；内核与冻结工单提交 `b011a06`）。
-- **本机构建产物与二进制一致校验**：
-  - `build\world\world.dll` 与 `build\world_viewer\world.dll` SHA-256 完全一致：`61E12FA05E786CBA057FC5AF513BD34C8E1FA288A21783B01E4C5379947EFF79`
-  - `build\world_viewer\Genesis.exe` SHA-256：`27B271C747E251C36D57FD04034DE2E44B2BA87921234535276CF8B6E89D6C0E`
-- **已验证项（无窗口独立自验与直接受影响回归）**：
-  - `.\.venv\Scripts\python.exe -B -m pytest tests/test_m26_headless.py -p no:cacheprovider -v` → **13 passed**（完整覆盖 C1–C5 与 P1–P6：M1-a 精确解析、M1-b 断能惯性续转、M2 五组同初态对照、M3 2-DOF 双摆浮动阻尼、M4 1-DOF 闭环四杆六组对照及目标不变性逐字节一致、M5 0-DOF 锁死停滞、24+ 非法参数/错轴拒绝、七态 P5 结论、v4 篡改矩阵与 v1–v3 兼容）；
-  - `.\.venv\Scripts\python.exe -B scripts/recheck_m26.py` → **`"overall_passed": true`**（纯 Python `Fraction` + 解析/10 μs RK4 参照，M4 闭环四杆最大转角误差 `0.0068°` ≤ `0.35°`、质心误差 `0.0033 mm` ≤ `0.35 mm`、能量相对误差 `< 6e-6` ≤ `0.5%`、主半步能量残差收敛比 `~0.25` ≤ `0.70`、源码审计零 `ChLinkMotorRotationAngle`/`ChLinkMotorRotationSpeed` 或硬编码机构）；
-  - 直接受影响回归 `.\.venv\Scripts\python.exe -B -m pytest tests/test_m23_headless.py tests/test_m24_headless.py tests/test_m25_headless.py tests/test_m26_window.py -p no:cacheprovider -q` → **50 passed, 3 skipped**（`test_m26_window.py` 3 项按 `GENESIS_WINDOW=1` 门控跳过）；
-  - 架构门禁 `.\.venv\Scripts\python.exe -B -m pytest tests/test_architecture_gates.py -k test_gate_genesis -p no:cacheprovider -q` → **4 passed**。
-- **未验证缺口与授权边界**：
-  - **实窗自动化测试（`tests/test_m26_window.py`）尚未执行**：需另获当次桌面授权后以 `$env:GENESIS_WINDOW='1'` 运行；
-  - **Codex 独立复验尚未执行**：独立放行记录栏保持 `—`，M2.6 尚未通过；
-  - 沿用证据：[M2.5 独立签署](reviews/M2.5.md)（`aeab5ae27269`）及更早 M2.4/M2.3/M2.2-AI-S1 签署原件位置与摘要不变；M2.2 的 D12、D14 仍保留未验、不补测。
+1. **R1 非法数值与作品保护（P1、P6）**　`direction=18446744073709551615` 被转成 −1，CLI 实际反向施矩，历史编辑丢失重做，重算指纹的坏档在实窗替换当前作品。数值框还把 `−0.085`（U+2212）提交为正值，把 31 个 0 后接 `12e99` 截成 1。统一拒绝非法、越界和残缺输入，保留作品、修订和历史，验证合法 ±1。见 `archive/direction.json`、`live2/open/`、`live4/space_cut/`。
+2. **R2 入口与只读目标（P1、P3、P5）**　CLI 漏检 `trajectory_limits.prescribed_angle_deg`。原生 View 丢弃 `target`，不可达目标与 `target.forced_output_angle_deg` 均可通过。共用校验，拒绝禁用字段，目标须正确评估或明确拒绝，复核目标不改轨迹。见 `guards/summary.json`。
+3. **R3 断能计功（C4、P2）**　M1-b、M4-cutoff 在 0.25 s 后的首个零功率帧分别多计约 1.16×10⁻⁵ J、3.95×10⁻⁴ J。主半步均超 10⁻⁶ J。按事件分段，比较断能点、下一帧与末值，检查快照、窗口、汇总、收支和收敛，保留惯性续转。见 `physics/event.json`。
+4. **R4 判定（P2、P5）**　M2 转矩 0.0317804 N·m 时全程反转、输入功为负却判正转通过。按冻结条件判动力不足并保留锁止对照。半步 Newton 失败应报 computation_failed，关闭必需半步且主步超差应报 not_checked 并保留超差明细，两者均为 incomplete。见 `physics/M2weak_250.in.json`、`guards/half_solver.input.json`、`guards/unchecked_out.input.json`。
+5. **实窗驱动**　`tests/test_m26_window.py` 开门控后 3 项失败。按真实 LiveDriver 接口、位置参数、事件与关闭流程修复，区分延迟和扣留，补齐保存重开、新旧结果、坏档诊断与退出码断言。见 `window.log`、`live_audit.json`。另行授权后以 `GENESIS_WINDOW=1` 执行这 3 项，不接受跳过。
 
-## 下一项独立复验与停点
-
-1. **最小复现入口（Codex 独立复验）**：
-   - 无窗口独立复算与存档核验：`.\.venv\Scripts\python.exe -B scripts\recheck_m26.py` 与 `.\.venv\Scripts\python.exe -B -m pytest tests/test_m26_headless.py -p no:cacheprovider -v`
-   - 单个存档独立检查：`.\.venv\Scripts\python.exe -B scripts\recheck_m26.py --inspect-archive "<路径>.genesis.json"`
-   - 实窗复验（另获当次桌面授权后）：`$env:GENESIS_WINDOW='1'; .\.venv\Scripts\python.exe -B -m pytest tests/test_m26_window.py -p no:cacheprovider -v`
-2. **停点**：等待 Codex 对 M2.6 创作（C1–C5）与保护（P1–P6）两出口独立复验并出具 `docs/reviews/M2.6.md`。**M2.6 独立签署通过前严禁启动 M3，禁止提前开发 M3.1 接触碰撞/摩擦或恢复 M2.2-AI。**
+最小复现可从回执中的 `physics/M2weak_250.in.json` 或 `guards/half_solver.input.json` 读取原始字节送入 `build\world\world_release.exe --assembly -`。其余原题、实窗和独立参照操作见回执报告。只复验原题及共用机制的直接影响，不重复已通过的无关项目。统一推送并核实 GitHub main，停在 M2.6 等待独立签署。
 
 ## 换机须另带的 M2.2 材料
 
