@@ -337,6 +337,13 @@ def _parse_events_jsonl(path: Path, mismatches: list[dict[str, Any]]) -> tuple[b
     return True, rows
 
 
+VALID_SLOTS = ("O", "A", "B")
+
+
+def _is_valid_generation(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val >= 1
+
+
 def _run_sort_key(run_id: str) -> tuple[int, str]:
     # cmp-run-<slot>-<4-digit-serial>-<hex>
     parts = run_id.split("-")
@@ -708,80 +715,434 @@ def verify_bundle(
                     )
 
             # 4. Reconstruct full task timeline from events.jsonl (candidates, generations, partial retries, deliveries)
-            scheduled_meta: dict[str, dict[str, Any]] = {}  # run_id -> {slot, request_generation, retry_only}
+            events_path_str = str(task_dir / "events.jsonl")
+            scheduled_meta: dict[str, dict[str, Any]] = {}  # run_id -> {task_id, slot, request_generation, retry_only_incomplete, event_line}
             delivered_meta: dict[str, list[dict[str, Any]]] = {}  # run_id -> list of delivery events
             start_events: list[dict[str, Any]] = []
             partial_retry_reused: list[dict[str, Any]] = []
+            verified_reuses_by_gen: dict[int, dict[str, dict[str, Any]]] = {}
+            reuse_audit_records: list[dict[str, Any]] = []
             last_applied_by_slot: dict[str, dict[str, Any]] = {}
+            active_slot_result: dict[str, dict[str, Any]] = {}
+            expected_slot_run: dict[str, dict[str, Any]] = {}
+            applied_run_ids: set[str] = set()
+            active_candidate_by_slot: dict[str, dict[str, Any]] = {}
+            if isinstance(cands.get("O"), dict) and cands["O"].get("candidate_id"):
+                active_candidate_by_slot["O"] = {
+                    "candidate_id": str(cands["O"]["candidate_id"]),
+                    "candidate_generation": cands["O"].get("candidate_generation"),
+                    "experiment_fingerprint": cands["O"].get("experiment_fingerprint"),
+                }
+            task_invalidated_in_events = False
+            last_start_gen = 0
             superseded_by: dict[str, str] = {}
 
-            for ev_row in events_rows:
+            for ev_line_no, ev_row in enumerate(events_rows, start=1):
+                if not isinstance(ev_row, dict):
+                    add_mismatch(
+                        "invalid_events_jsonl", events_path_str,
+                        f"events.jsonl line {ev_line_no}: event row must be a JSON object",
+                        "dict", type(ev_row).__name__, target_list=task_mismatches,
+                    )
+                    continue
                 kind = ev_row.get("event")
-                if kind == "comparison_candidate_set" and ev_row.get("candidate_id"):
-                    candidate_history[str(ev_row["candidate_id"])] = ev_row
+                ev_task_id = ev_row.get("task_id")
+                if ev_task_id is not None and str(ev_task_id) != task_id:
+                    add_mismatch(
+                        "event_task_id_mismatch", events_path_str,
+                        f"events.jsonl line {ev_line_no}: event {kind!r} task_id disagrees with task.json",
+                        task_id, ev_task_id, target_list=task_mismatches,
+                    )
+
+                if kind == "comparison_open":
+                    active_slot_result.clear()
+                    expected_slot_run.clear()
+                    applied_run_ids.clear()
+                    task_invalidated_in_events = False
+                elif kind == "comparison_candidate_set":
+                    if ev_row.get("candidate_id"):
+                        candidate_history[str(ev_row["candidate_id"])] = ev_row
+                    s_key = str(ev_row.get("slot", ""))
+                    if s_key in ("A", "B"):
+                        active_candidate_by_slot[s_key] = {
+                            "candidate_id": str(ev_row.get("candidate_id", "")),
+                            "candidate_generation": ev_row.get("candidate_generation"),
+                            "experiment_fingerprint": ev_row.get("experiment_fingerprint"),
+                        }
+                        # Candidate edits displace/archive any prior active result and expected run for this slot
+                        active_slot_result.pop(s_key, None)
+                        expected_slot_run.pop(s_key, None)
+                elif kind in ("comparison_invalidate", "comparison_close"):
+                    task_invalidated_in_events = True
                 elif kind == "comparison_start":
-                    gen = int(ev_row.get("request_generation", 0))
+                    raw_gen = ev_row.get("request_generation")
+                    gen = int(raw_gen) if _is_valid_generation(raw_gen) else None
+                    if gen is None:
+                        add_mismatch(
+                            "request_generation_mismatch", events_path_str,
+                            f"events.jsonl line {ev_line_no}: comparison_start request_generation must be positive integer",
+                            last_start_gen + 1, raw_gen, target_list=task_mismatches,
+                        )
+                    else:
+                        if last_start_gen > 0 and gen <= last_start_gen:
+                            add_mismatch(
+                                "request_generation_mismatch", events_path_str,
+                                f"events.jsonl line {ev_line_no}: comparison_start request_generation ({gen}) is not greater than prior generation ({last_start_gen})",
+                                last_start_gen + 1, gen, target_list=task_mismatches,
+                            )
+                        if isinstance(task_req_gen, int) and gen > task_req_gen:
+                            add_mismatch(
+                                "request_generation_mismatch", events_path_str,
+                                f"events.jsonl line {ev_line_no}: comparison_start request_generation ({gen}) exceeds task.request_generation ({task_req_gen})",
+                                task_req_gen, gen, target_list=task_mismatches,
+                            )
+
+                    if task_invalidated_in_events:
+                        add_mismatch(
+                            "start_after_invalidation", events_path_str,
+                            f"events.jsonl line {ev_line_no}: comparison_start occurred after task invalidation/close",
+                            False, True, target_list=task_mismatches,
+                        )
+
                     retry_only = bool(ev_row.get("retry_only_incomplete", False))
-                    sched = ev_row.get("scheduled_runs") or {}
-                    explicit_reused = ev_row.get("reused_slots") or {}
+                    raw_sched = ev_row.get("scheduled_runs")
+                    if not isinstance(raw_sched, dict):
+                        add_mismatch(
+                            "invalid_scheduled_runs", events_path_str,
+                            f"events.jsonl line {ev_line_no}: comparison_start scheduled_runs must be an object",
+                            "dict", type(raw_sched).__name__, target_list=task_mismatches,
+                        )
+                        sched: dict[str, Any] = {}
+                    else:
+                        sched = raw_sched
+
+                    if not sched:
+                        add_mismatch(
+                            "empty_scheduled_runs", events_path_str,
+                            f"events.jsonl line {ev_line_no}: comparison_start gen {gen} has empty scheduled_runs",
+                            "non-empty", sched, target_list=task_mismatches,
+                        )
+
+                    has_explicit_reused = "reused_slots" in ev_row
+                    raw_explicit_reused = ev_row.get("reused_slots")
+                    explicit_reused_valid_dict = True
+                    if has_explicit_reused:
+                        if not isinstance(raw_explicit_reused, dict):
+                            explicit_reused_valid_dict = False
+                            add_mismatch(
+                                "reused_slot_invalid_format", events_path_str,
+                                f"events.jsonl line {ev_line_no}: gen {gen} reused_slots must be an object",
+                                "dict", type(raw_explicit_reused).__name__, target_list=task_mismatches,
+                            )
+                            explicit_reused: dict[str, Any] = {}
+                        else:
+                            explicit_reused = raw_explicit_reused
+                    else:
+                        explicit_reused = {}
+
                     start_events.append(ev_row)
-                    if retry_only:
-                        for s_key in ("O", "A", "B"):
+
+                    for rk in explicit_reused:
+                        if rk not in VALID_SLOTS:
+                            add_mismatch(
+                                "reused_slot_invalid_slot", events_path_str,
+                                f"events.jsonl line {ev_line_no}: gen {gen} reused_slots contains invalid slot {rk!r}",
+                                list(VALID_SLOTS), rk, target_list=task_mismatches,
+                            )
+
+                    if not retry_only:
+                        if has_explicit_reused and explicit_reused:
+                            add_mismatch(
+                                "reused_slot_unexpected", events_path_str,
+                                f"events.jsonl line {ev_line_no}: full comparison_start (gen {gen}, retry_only_incomplete=false) must not declare reused_slots",
+                                {}, explicit_reused, target_list=task_mismatches,
+                            )
+                        missing_full_slots = [s for s in VALID_SLOTS if not sched.get(s)]
+                        if missing_full_slots:
+                            add_mismatch(
+                                "missing_scheduled_slot", events_path_str,
+                                f"events.jsonl line {ev_line_no}: full comparison_start (gen {gen}) missing scheduled slots {missing_full_slots}",
+                                list(VALID_SLOTS), sorted(sched.keys()), target_list=task_mismatches,
+                            )
+                    else:
+                        # Partial retry: scheduled_runs and reused_slots must be disjoint
+                        for s_key in VALID_SLOTS:
+                            if s_key in sched and s_key in explicit_reused:
+                                add_mismatch(
+                                    "reused_slot_conflict", events_path_str,
+                                    f"events.jsonl line {ev_line_no}: gen {gen} slot {s_key} appears in both scheduled_runs and reused_slots",
+                                    "disjoint",
+                                    {"scheduled_run_id": sched.get(s_key), "reused": explicit_reused.get(s_key)},
+                                    target_list=task_mismatches,
+                                )
+
+                        # Unified cross-generation reuse verification (for BOTH explicit reused_slots and legacy reconstruction)
+                        for s_key in VALID_SLOTS:
                             if s_key in sched:
                                 continue
-                            if s_key in explicit_reused:
-                                rinfo = explicit_reused[s_key]
-                                partial_retry_reused.append({
+                            eff = active_slot_result.get(s_key)
+                            cur_cand = active_candidate_by_slot.get(s_key)
+                            decl_present = has_explicit_reused and explicit_reused_valid_dict and (s_key in explicit_reused)
+                            decl_obj = explicit_reused.get(s_key) if decl_present else None
+                            provenance = "explicit_event" if has_explicit_reused else "reconstructed_from_events"
+
+                            # Ground-truth eligibility: slot must hold an active, applied, completed run
+                            # belonging to the same task/slot/active-candidate from an earlier generation.
+                            ineligible_reasons: list[str] = []
+                            if task_invalidated_in_events:
+                                ineligible_reasons.append("task already invalidated before partial retry")
+                            if eff is None:
+                                ineligible_reasons.append(f"slot {s_key} has no currently effective applied result prior to gen {gen}")
+                            else:
+                                if eff.get("applied") is not True:
+                                    ineligible_reasons.append("prior result was not applied")
+                                if eff.get("run_status") != "completed":
+                                    ineligible_reasons.append(f"prior run status is {eff.get('run_status')!r}, not 'completed'")
+                                if eff.get("task_id") != task_id:
+                                    ineligible_reasons.append(f"prior run task_id {eff.get('task_id')!r} != {task_id!r}")
+                                if eff.get("slot") != s_key:
+                                    ineligible_reasons.append(f"prior run slot {eff.get('slot')!r} != {s_key!r}")
+                                eff_rid = str(eff.get("run_id") or "")
+                                eff_cid = str(eff.get("candidate_id") or "")
+                                eff_gen = eff.get("request_generation")
+                                if not eff_rid:
+                                    ineligible_reasons.append("prior run_id is empty")
+                                elif eff_rid not in scheduled_meta:
+                                    ineligible_reasons.append(f"prior run {eff_rid} was never scheduled in this task")
+                                else:
+                                    smeta = scheduled_meta[eff_rid]
+                                    if smeta["slot"] != s_key:
+                                        ineligible_reasons.append(f"prior run {eff_rid} was scheduled for slot {smeta['slot']!r}, not {s_key!r}")
+                                    if smeta["request_generation"] != eff_gen:
+                                        ineligible_reasons.append(f"prior run {eff_rid} delivery gen ({eff_gen!r}) != scheduled gen ({smeta['request_generation']!r})")
+                                if not eff_cid:
+                                    ineligible_reasons.append("prior candidate_id is empty")
+                                elif cur_cand is None:
+                                    ineligible_reasons.append(f"slot {s_key} has no active candidate")
+                                elif eff_cid != cur_cand.get("candidate_id"):
+                                    ineligible_reasons.append(f"prior candidate_id {eff_cid!r} != active candidate {cur_cand.get('candidate_id')!r}")
+                                if not _is_valid_generation(eff_gen):
+                                    ineligible_reasons.append(f"prior source request_generation {eff_gen!r} is invalid")
+                                elif gen is not None and eff_gen >= gen:
+                                    ineligible_reasons.append(f"prior source request_generation ({eff_gen}) is not strictly earlier than gen {gen}")
+
+                            if ineligible_reasons:
+                                add_mismatch(
+                                    "reused_slot_not_eligible", events_path_str,
+                                    f"events.jsonl line {ev_line_no}: gen {gen} slot {s_key} cannot be reused ({'; '.join(ineligible_reasons)})",
+                                    "active completed run matching task/slot/candidate from generation < current",
+                                    {"declared": decl_obj, "prior_effective_result": eff, "active_candidate": cur_cand},
+                                    target_list=task_mismatches,
+                                )
+                                failed_rec: dict[str, Any] = {
                                     "generation": gen,
                                     "slot": s_key,
-                                    "run_id": rinfo.get("run_id"),
-                                    "source_generation": rinfo.get("request_generation"),
-                                    "candidate_id": rinfo.get("candidate_id"),
-                                    "provenance": "explicit_event",
-                                })
-                            elif s_key in last_applied_by_slot:
-                                prev = last_applied_by_slot[s_key]
-                                partial_retry_reused.append({
-                                    "generation": gen,
-                                    "slot": s_key,
-                                    "run_id": prev["run_id"],
-                                    "source_generation": prev["request_generation"],
-                                    "candidate_id": prev["candidate_id"],
-                                    "provenance": "reconstructed_from_events",
-                                })
+                                    "run_id": eff["run_id"] if eff else None,
+                                    "source_generation": eff["request_generation"] if eff else None,
+                                    "candidate_id": eff["candidate_id"] if eff else None,
+                                    "provenance": provenance,
+                                    "status": "failed",
+                                }
+                                if decl_present:
+                                    failed_rec["declared"] = decl_obj
+                                partial_retry_reused.append(failed_rec)
+                                active_slot_result.pop(s_key, None)
+                                continue
+
+                            assert eff is not None
+                            reuse_mm_before = len(task_mismatches)
+
+                            # Never trust explicit reused_slots declarations blindly; verify every field against ground truth
+                            if has_explicit_reused:
+                                if not decl_present:
+                                    add_mismatch(
+                                        "reused_slot_missing_declaration", events_path_str,
+                                        f"events.jsonl line {ev_line_no}: gen {gen} partial retry omits slot {s_key} from scheduled_runs without declaring it in reused_slots",
+                                        {
+                                            "run_id": eff["run_id"],
+                                            "candidate_id": eff["candidate_id"],
+                                            "request_generation": eff["request_generation"],
+                                        },
+                                        None,
+                                        target_list=task_mismatches,
+                                    )
+                                elif not isinstance(decl_obj, dict):
+                                    add_mismatch(
+                                        "reused_slot_invalid_format", events_path_str,
+                                        f"events.jsonl line {ev_line_no}: gen {gen} reused_slots.{s_key} must be an object",
+                                        "dict", type(decl_obj).__name__, target_list=task_mismatches,
+                                    )
+                                else:
+                                    if "task_id" in decl_obj and decl_obj.get("task_id") != task_id:
+                                        add_mismatch(
+                                            "reused_slot_task_mismatch", events_path_str,
+                                            f"events.jsonl line {ev_line_no}: gen {gen} reused_slots.{s_key}.task_id disagrees with task {task_id}",
+                                            task_id, decl_obj.get("task_id"), target_list=task_mismatches,
+                                        )
+                                    if "slot" in decl_obj and decl_obj.get("slot") != s_key:
+                                        add_mismatch(
+                                            "reused_slot_slot_mismatch", events_path_str,
+                                            f"events.jsonl line {ev_line_no}: gen {gen} reused_slots.{s_key}.slot disagrees with slot {s_key}",
+                                            s_key, decl_obj.get("slot"), target_list=task_mismatches,
+                                        )
+                                    decl_rid = decl_obj.get("run_id")
+                                    if not isinstance(decl_rid, str) or not decl_rid or decl_rid != eff["run_id"]:
+                                        add_mismatch(
+                                            "reused_slot_run_id_mismatch", events_path_str,
+                                            f"events.jsonl line {ev_line_no}: gen {gen} reused_slots.{s_key}.run_id disagrees with active completed run",
+                                            eff["run_id"], decl_rid, target_list=task_mismatches,
+                                        )
+                                    decl_cid = decl_obj.get("candidate_id")
+                                    if not isinstance(decl_cid, str) or not decl_cid or decl_cid != eff["candidate_id"]:
+                                        add_mismatch(
+                                            "reused_slot_candidate_mismatch", events_path_str,
+                                            f"events.jsonl line {ev_line_no}: gen {gen} reused_slots.{s_key}.candidate_id disagrees with active candidate",
+                                            eff["candidate_id"], decl_cid, target_list=task_mismatches,
+                                        )
+                                    decl_gen = decl_obj.get("request_generation")
+                                    if (
+                                        not _is_valid_generation(decl_gen)
+                                        or (gen is not None and decl_gen >= gen)
+                                        or decl_gen != eff["request_generation"]
+                                    ):
+                                        add_mismatch(
+                                            "reused_slot_generation_mismatch", events_path_str,
+                                            f"events.jsonl line {ev_line_no}: gen {gen} reused_slots.{s_key}.request_generation ({decl_gen!r}) disagrees with active completed run {eff['run_id']} from generation {eff['request_generation']}",
+                                            eff["request_generation"], decl_gen, target_list=task_mismatches,
+                                        )
+
+                            reuse_ok = (len(task_mismatches) == reuse_mm_before)
+                            rec: dict[str, Any] = {
+                                "generation": gen,
+                                "slot": s_key,
+                                "run_id": eff["run_id"],
+                                "source_generation": eff["request_generation"],
+                                "candidate_id": eff["candidate_id"],
+                                "provenance": provenance,
+                                "status": "verified" if reuse_ok else "failed",
+                            }
+                            if not reuse_ok and decl_present:
+                                rec["declared"] = decl_obj
+                            partial_retry_reused.append(rec)
+                            reuse_audit_records.append({
+                                "ledger_entry": rec,
+                                "event_line": ev_line_no,
+                                "expected_candidate": dict(cur_cand) if cur_cand else None,
+                            })
+                            if reuse_ok and gen is not None:
+                                verified_reuses_by_gen.setdefault(gen, {})[s_key] = rec
+
                     for s_key, rid in sched.items():
+                        if s_key not in VALID_SLOTS:
+                            add_mismatch(
+                                "invalid_scheduled_slot", events_path_str,
+                                f"events.jsonl line {ev_line_no}: gen {gen} scheduled_runs contains invalid slot {s_key!r}",
+                                list(VALID_SLOTS), s_key, target_list=task_mismatches,
+                            )
+                            continue
                         if rid:
                             scheduled_meta[str(rid)] = {
+                                "task_id": str(ev_task_id or task_id),
                                 "slot": str(s_key),
-                                "request_generation": gen,
+                                "request_generation": gen if gen is not None else raw_gen,
                                 "retry_only_incomplete": retry_only,
+                                "event_line": ev_line_no,
+                            }
+                            expected_slot_run[str(s_key)] = {
+                                "run_id": str(rid),
+                                "request_generation": gen if gen is not None else raw_gen,
+                                "slot": str(s_key),
                             }
                             if s_key in last_applied_by_slot and last_applied_by_slot[s_key]["run_id"] != rid:
                                 superseded_by[last_applied_by_slot[s_key]["run_id"]] = str(rid)
+                        else:
+                            expected_slot_run.pop(s_key, None)
+                        # Rescheduling a slot immediately displaces/archives its prior active result
+                        active_slot_result.pop(s_key, None)
+                    if not retry_only:
+                        active_slot_result.clear()
+                        for s_clear in VALID_SLOTS:
+                            if not sched.get(s_clear):
+                                expected_slot_run.pop(s_clear, None)
+                    if gen is not None:
+                        last_start_gen = gen
                 elif kind == "comparison_run_issued":
                     rid = str(ev_row.get("run_id", ""))
+                    s_key = str(ev_row.get("slot", ""))
+                    raw_gen = ev_row.get("request_generation")
                     if rid:
                         scheduled_meta[rid] = {
-                            "slot": str(ev_row.get("slot", "")),
-                            "request_generation": int(ev_row.get("request_generation", 0)),
+                            "task_id": str(ev_task_id or task_id),
+                            "slot": s_key,
+                            "request_generation": int(raw_gen) if _is_valid_generation(raw_gen) else raw_gen,
                             "retry_only_incomplete": False,
+                            "event_line": ev_line_no,
                         }
+                        if s_key in VALID_SLOTS:
+                            active_slot_result.pop(s_key, None)
+                            expected_slot_run[s_key] = {
+                                "run_id": rid,
+                                "request_generation": int(raw_gen) if _is_valid_generation(raw_gen) else raw_gen,
+                                "slot": s_key,
+                            }
+                            if s_key in last_applied_by_slot and last_applied_by_slot[s_key]["run_id"] != rid:
+                                superseded_by[last_applied_by_slot[s_key]["run_id"]] = rid
                 elif kind == "comparison_result_delivered":
                     rid = str(ev_row.get("run_id", ""))
                     if rid:
                         delivered_meta.setdefault(rid, []).append(ev_row)
                         if ev_row.get("applied") is True:
                             s_key = str(ev_row.get("slot", ""))
+                            deliv_gen = ev_row.get("request_generation")
+                            deliv_cid = str(ev_row.get("candidate_id", ""))
+                            deliv_status = str(ev_row.get("run_status", ""))
+                            deliv_tid = str(ev_row.get("task_id", "") or task_id)
+                            deliv_mm_before = len(task_mismatches)
+                            if rid in applied_run_ids:
+                                add_mismatch(
+                                    "duplicate_applied_delivery", events_path_str,
+                                    f"events.jsonl line {ev_line_no}: run {rid} was applied more than once",
+                                    "single_applied_delivery", rid, target_list=task_mismatches,
+                                )
+                            if s_key in VALID_SLOTS:
+                                exp_run = expected_slot_run.get(s_key)
+                                if exp_run is None or exp_run.get("run_id") != rid:
+                                    add_mismatch(
+                                        "unexpected_applied_delivery", events_path_str,
+                                        f"events.jsonl line {ev_line_no}: applied delivery for slot {s_key} run {rid} does not match currently expected scheduled run",
+                                        exp_run.get("run_id") if exp_run else None, rid, target_list=task_mismatches,
+                                    )
+                            if rid in scheduled_meta:
+                                smeta = scheduled_meta[rid]
+                                if smeta["slot"] and s_key != smeta["slot"]:
+                                    add_mismatch(
+                                        "delivery_slot_mismatch", events_path_str,
+                                        f"events.jsonl line {ev_line_no}: delivered run {rid} slot {s_key!r} disagrees with scheduled slot {smeta['slot']!r}",
+                                        smeta["slot"], s_key, target_list=task_mismatches,
+                                    )
+                                if _is_valid_generation(smeta["request_generation"]) and deliv_gen != smeta["request_generation"]:
+                                    add_mismatch(
+                                        "delivery_generation_mismatch", events_path_str,
+                                        f"events.jsonl line {ev_line_no}: delivered run {rid} request_generation ({deliv_gen!r}) disagrees with scheduled generation ({smeta['request_generation']!r})",
+                                        smeta["request_generation"], deliv_gen, target_list=task_mismatches,
+                                    )
+                            applied_run_ids.add(rid)
                             prev = last_applied_by_slot.get(s_key)
                             if prev and prev["run_id"] != rid:
                                 superseded_by[prev["run_id"]] = rid
-                            last_applied_by_slot[s_key] = {
-                                "run_id": rid,
+                            eff_rec = {
+                                "task_id": deliv_tid,
                                 "slot": s_key,
-                                "candidate_id": str(ev_row.get("candidate_id", "")),
-                                "request_generation": int(ev_row.get("request_generation", 0)),
-                                "run_status": str(ev_row.get("run_status", "")),
+                                "run_id": rid,
+                                "candidate_id": deliv_cid,
+                                "request_generation": deliv_gen,
+                                "run_status": deliv_status,
+                                "applied": True,
+                                "delivery_line": ev_line_no,
                             }
+                            last_applied_by_slot[s_key] = eff_rec
+                            if s_key in VALID_SLOTS and len(task_mismatches) == deliv_mm_before:
+                                active_slot_result[s_key] = eff_rec
 
             # Identify all disk runs belonging to this task
             task_disk_runs: list[str] = []
@@ -827,26 +1188,59 @@ def verify_bundle(
 
             # Determine active slot provenance (current generation vs validly reused prior slot)
             last_start = start_events[-1] if start_events else None
+            last_start_gen_val = last_start.get("request_generation") if isinstance(last_start, dict) else None
+            last_start_sched = (
+                last_start.get("scheduled_runs")
+                if isinstance(last_start, dict) and isinstance(last_start.get("scheduled_runs"), dict)
+                else {}
+            )
+            last_start_is_partial = bool(
+                last_start is not None
+                and _is_valid_generation(last_start_gen_val)
+                and last_start_gen_val == task_req_gen
+                and bool(last_start.get("retry_only_incomplete", False))
+            )
             active_slot_sources: dict[str, dict[str, Any]] = {}
-            for s in ("O", "A", "B"):
+            for s in VALID_SLOTS:
                 rid = active_run_map[s]
                 if not rid:
                     active_slot_sources[s] = {"run_id": "", "source": "missing", "reused_from_generation": None}
                     continue
-                sched_gen = scheduled_meta.get(rid, {}).get("request_generation")
-                is_reused = False
-                if last_start and bool(last_start.get("retry_only_incomplete", False)):
-                    if s not in (last_start.get("scheduled_runs") or {}):
-                        is_reused = True
-                elif isinstance(sched_gen, int) and isinstance(task_req_gen, int) and sched_gen < task_req_gen:
-                    # Could only be reused if partial retry occurred
-                    if any(pr["slot"] == s and pr["run_id"] == rid for pr in partial_retry_reused):
-                        is_reused = True
-                active_slot_sources[s] = {
-                    "run_id": rid,
-                    "source": "reused_prior_valid_slot" if is_reused else "current_generation",
-                    "reused_from_generation": sched_gen if is_reused else None,
-                }
+                if last_start_is_partial and s not in last_start_sched:
+                    verified_reuse = (
+                        verified_reuses_by_gen.get(int(task_req_gen), {}).get(s)
+                        if isinstance(task_req_gen, int)
+                        else None
+                    )
+                    if verified_reuse is not None and verified_reuse["run_id"] == rid:
+                        active_slot_sources[s] = {
+                            "run_id": rid,
+                            "source": "reused_prior_valid_slot",
+                            "reused_from_generation": verified_reuse["source_generation"],
+                        }
+                    elif verified_reuse is not None:
+                        active_slot_sources[s] = {
+                            "run_id": rid,
+                            "source": "reused_slot_mismatch",
+                            "reused_from_generation": None,
+                        }
+                        add_mismatch(
+                            "active_reused_slot_mismatch", str(task_dir / "comparison.json"),
+                            f"comparison.run_ids.{s} ({rid}) disagrees with verified reused run ({verified_reuse['run_id']}) for generation {task_req_gen}",
+                            verified_reuse["run_id"], rid, target_list=task_mismatches,
+                        )
+                    else:
+                        active_slot_sources[s] = {
+                            "run_id": rid,
+                            "source": "invalid_reuse",
+                            "reused_from_generation": None,
+                        }
+                else:
+                    active_slot_sources[s] = {
+                        "run_id": rid,
+                        "source": "current_generation",
+                        "reused_from_generation": None,
+                    }
 
             # 5. Deep verification of EVERY run in the task (active + historical superseded/cancelled/rejected!)
             run_verified_map: dict[str, dict[str, Any]] = {}
@@ -868,9 +1262,13 @@ def verify_bundle(
                 # Determine role & disposition
                 if is_active:
                     slot_ref = active_slots_for_rid[0]
-                    if active_slot_sources[slot_ref]["source"] == "reused_prior_valid_slot":
+                    src_kind = active_slot_sources[slot_ref]["source"]
+                    if src_kind == "reused_prior_valid_slot":
                         role = "active_reused_prior_slot"
                         disposition = f"active_reused_from_gen_{active_slot_sources[slot_ref]['reused_from_generation']}"
+                    elif src_kind in ("invalid_reuse", "reused_slot_mismatch"):
+                        role = "active_reused_invalid"
+                        disposition = f"invalid_reuse_for_gen_{task_req_gen}"
                     else:
                         role = "active_current"
                         disposition = "active_current_comparison"
@@ -1312,10 +1710,19 @@ def verify_bundle(
 
                 run_info = {
                     "run_id": rid,
+                    "task_id": ident.get("task_id"),
                     "slot": expected_slot or run_slot,
+                    "identity_slot": run_slot,
+                    "eval_slot": ev.get("slot"),
+                    "eval_run_id": ev.get("run_id"),
+                    "eval_candidate_id": ev.get("candidate_id"),
                     "candidate_id": run_cid,
+                    "candidate_generation": ident.get("candidate_generation"),
+                    "candidate_experiment_fingerprint": ident.get("candidate_experiment_fingerprint"),
                     "request_generation": run_req_gen,
                     "run_status": declared_status,
+                    "applied": ev.get("applied"),
+                    "diag_applied": diag_doc.get("applied"),
                     "cancel_stage": cancel_stage,
                     "startup_ok": startup_ok,
                     "startup_check_status": startup_check_status,
@@ -1372,6 +1779,109 @@ def verify_bundle(
                     entry["mismatch"] = r_mismatches[0]
                     entry["mismatches"] = r_mismatches
                 ledger_items.append(entry)
+
+            # 5b. Cross-verify every cross-generation reuse relation against on-disk run artifacts
+            for ra in reuse_audit_records:
+                rec = ra["ledger_entry"]
+                if rec.get("status") != "verified":
+                    continue
+                ev_line_no = ra["event_line"]
+                exp_cand = ra["expected_candidate"]
+                target_gen = rec["generation"]
+                s_key = rec["slot"]
+                rid = rec["run_id"]
+                src_gen = rec["source_generation"]
+                cid = rec["candidate_id"]
+                rinfo = run_verified_map.get(rid)
+                disk_mm_before = len(task_mismatches)
+                if rinfo is None:
+                    add_mismatch(
+                        "reused_slot_run_missing", events_path_str,
+                        f"events.jsonl line {ev_line_no}: gen {target_gen} reused slot {s_key} run {rid} is missing or unreadable on disk",
+                        rid, None, target_list=task_mismatches,
+                    )
+                else:
+                    if rinfo.get("task_id") != task_id:
+                        add_mismatch(
+                            "reused_slot_disk_task_mismatch", str(bundle / "runs" / rid / "identity.json"),
+                            f"gen {target_gen} reused slot {s_key} run {rid} identity.task_id disagrees with task {task_id}",
+                            task_id, rinfo.get("task_id"), target_list=task_mismatches,
+                        )
+                    if rinfo.get("identity_slot") != s_key or (rinfo.get("eval_slot") is not None and rinfo.get("eval_slot") != s_key):
+                        add_mismatch(
+                            "reused_slot_disk_slot_mismatch", str(bundle / "runs" / rid / "identity.json"),
+                            f"gen {target_gen} reused slot {s_key} run {rid} disk slot disagrees with slot {s_key}",
+                            s_key, {"identity_slot": rinfo.get("identity_slot"), "eval_slot": rinfo.get("eval_slot")},
+                            target_list=task_mismatches,
+                        )
+                    if rinfo.get("eval_run_id") is not None and rinfo.get("eval_run_id") != rid:
+                        add_mismatch(
+                            "reused_slot_disk_run_id_mismatch", str(bundle / "runs" / rid / "evaluation.json"),
+                            f"gen {target_gen} reused slot {s_key} run {rid} evaluation.run_id disagrees with {rid}",
+                            rid, rinfo.get("eval_run_id"), target_list=task_mismatches,
+                        )
+                    if rinfo.get("candidate_id") != cid or (rinfo.get("eval_candidate_id") is not None and rinfo.get("eval_candidate_id") != cid):
+                        add_mismatch(
+                            "reused_slot_disk_candidate_mismatch", str(bundle / "runs" / rid / "identity.json"),
+                            f"gen {target_gen} reused slot {s_key} run {rid} disk candidate_id disagrees with reused candidate {cid}",
+                            cid, {"identity_candidate_id": rinfo.get("candidate_id"), "eval_candidate_id": rinfo.get("eval_candidate_id")},
+                            target_list=task_mismatches,
+                        )
+                    if isinstance(exp_cand, dict):
+                        if exp_cand.get("candidate_generation") is not None and rinfo.get("candidate_generation") != exp_cand.get("candidate_generation"):
+                            add_mismatch(
+                                "reused_slot_disk_candidate_mismatch", str(bundle / "runs" / rid / "identity.json"),
+                                f"gen {target_gen} reused slot {s_key} run {rid} candidate_generation disagrees with active candidate",
+                                exp_cand.get("candidate_generation"), rinfo.get("candidate_generation"),
+                                target_list=task_mismatches,
+                            )
+                        if exp_cand.get("experiment_fingerprint") and rinfo.get("candidate_experiment_fingerprint") != exp_cand.get("experiment_fingerprint"):
+                            add_mismatch(
+                                "reused_slot_disk_candidate_mismatch", str(bundle / "runs" / rid / "identity.json"),
+                                f"gen {target_gen} reused slot {s_key} run {rid} candidate_experiment_fingerprint disagrees with active candidate",
+                                exp_cand.get("experiment_fingerprint"), rinfo.get("candidate_experiment_fingerprint"),
+                                target_list=task_mismatches,
+                            )
+                    if (
+                        not _is_valid_generation(rinfo.get("request_generation"))
+                        or rinfo.get("request_generation") != src_gen
+                        or (target_gen is not None and rinfo.get("request_generation") >= target_gen)
+                    ):
+                        add_mismatch(
+                            "reused_slot_disk_generation_mismatch", str(bundle / "runs" / rid / "identity.json"),
+                            f"gen {target_gen} reused slot {s_key} run {rid} disk request_generation disagrees with source generation {src_gen}",
+                            src_gen, rinfo.get("request_generation"), target_list=task_mismatches,
+                        )
+                    if (
+                        rinfo.get("run_status") != "completed"
+                        or rinfo.get("applied") is not True
+                        or (rinfo.get("diag_applied") is not None and rinfo.get("diag_applied") is not True)
+                    ):
+                        add_mismatch(
+                            "reused_slot_disk_status_mismatch", str(bundle / "runs" / rid / "evaluation.json"),
+                            f"gen {target_gen} reused slot {s_key} run {rid} disk evidence is not an applied completed run",
+                            {"run_status": "completed", "applied": True},
+                            {
+                                "run_status": rinfo.get("run_status"),
+                                "applied": rinfo.get("applied"),
+                                "diag_applied": rinfo.get("diag_applied"),
+                            },
+                            target_list=task_mismatches,
+                        )
+                if len(task_mismatches) > disk_mm_before:
+                    rec["status"] = "failed"
+                    if target_gen in verified_reuses_by_gen and s_key in verified_reuses_by_gen[target_gen]:
+                        del verified_reuses_by_gen[target_gen][s_key]
+                    if (
+                        active_slot_sources.get(s_key, {}).get("source") == "reused_prior_valid_slot"
+                        and active_slot_sources[s_key].get("run_id") == rid
+                    ):
+                        active_slot_sources[s_key]["source"] = "invalid_reuse"
+                        active_slot_sources[s_key]["reused_from_generation"] = None
+                        for li in ledger_items:
+                            if li.get("task_id") == task_id and li.get("run_id") == rid:
+                                li["role"] = "active_reused_invalid"
+                                li["disposition"] = f"invalid_reuse_for_gen_{task_req_gen}"
 
             # 6. Active comparison cross-checks (per-slot reversal E1, overall status E2, generation, completeness)
             active_slots_info: dict[str, dict[str, Any] | None] = {}

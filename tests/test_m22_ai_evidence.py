@@ -290,3 +290,226 @@ def test_r4_multi_round_6_runs_and_7_runs_cancelled_and_partial_retry(tmp_path: 
     # Partial retry gen 2 reused O and A from gen 1 must be recorded
     assert led7["reconciliation"]["partial_retry_reused_slots"]
 
+
+@pytest.fixture(scope="module")
+def r4_7run_source_bundle(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("r4_7run_src")
+    b6 = root / "bundle_6runs_aux"
+    b7 = root / "bundle_7runs_src"
+    res = run_comparison_contract(
+        {
+            "op": "export_r4_scenarios",
+            "part": rect_part(),
+            "pivot_o": [30, 30, 0],
+            "pivot_a": [90, 30, 0],
+            "pivot_a_edit": [105, 30, 0],
+            "pivot_b": [45, 30, 0],
+            "simulation": default_sim(step_us=250, steps=400),
+            "trajectory_limits": TRAJECTORY_LIMITS,
+            "export_6_dir": str(b6),
+            "export_7_dir": str(b7),
+        }
+    )
+    assert res["bundle7_runs"] == 7
+    return b7
+
+
+def _load_events(events_path: Path) -> list[dict]:
+    return [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _write_events(events_path: Path, rows: list[dict]) -> None:
+    text = "\n".join(json.dumps(r, ensure_ascii=False, separators=(",", ":"), sort_keys=True) for r in rows) + "\n"
+    events_path.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "tamper_case,expected_code,expect_verified_runs",
+    [
+        ("forged_future_source_generation", "reused_slot_generation_mismatch", 7),
+        ("same_generation_source", "reused_slot_generation_mismatch", 7),
+        ("boolean_source_generation", "reused_slot_generation_mismatch", 7),
+        ("wrong_run_id", "reused_slot_run_id_mismatch", 7),
+        ("wrong_candidate_id", "reused_slot_candidate_mismatch", 7),
+        ("wrong_task_id_in_reuse", "reused_slot_task_mismatch", 7),
+        ("wrong_slot_in_reuse", "reused_slot_slot_mismatch", 7),
+        ("reuse_after_candidate_modified", "reused_slot_not_eligible", 7),
+        ("spoofed_delivery_after_candidate_edit", "duplicate_applied_delivery", 7),
+        ("reuse_cancelled_run_in_events", "reused_slot_not_eligible", 7),
+        ("reuse_unapplied_run_in_events", "reused_slot_not_eligible", 7),
+        ("reuse_disk_evaluation_not_applied", "reused_slot_disk_status_mismatch", 7),
+        ("reuse_on_full_run", "reused_slot_unexpected", 7),
+        ("missing_reuse_declaration_in_new_format", "reused_slot_missing_declaration", 7),
+        ("slot_in_both_scheduled_and_reused", "reused_slot_conflict", 7),
+        ("resurrect_previously_reused_run_in_full_gen", "request_generation_mismatch", 6),
+    ],
+)
+def test_r4_partial_retry_reuse_tamper_rejected_with_valid_hashes(
+    tmp_path: Path, r4_7run_source_bundle: Path, tamper_case: str, expected_code: str, expect_verified_runs: int
+):
+    """R4: Every forged/invalid cross-generation reuse declaration MUST be rejected at content layer after hashes pass."""
+    mut = tmp_path / f"mut_{tamper_case}"
+    shutil.copytree(r4_7run_source_bundle, mut)
+
+    task_dir, _task, cands, comp, _run_map = _locate_task_and_runs(mut)
+    events_path = task_dir / "events.jsonl"
+    rows = _load_events(events_path)
+
+    gen2_idx = next(
+        i for i, r in enumerate(rows)
+        if r.get("event") == "comparison_start" and r.get("retry_only_incomplete") is True
+    )
+    gen3_idx = next(
+        i for i, r in enumerate(rows)
+        if r.get("event") == "comparison_start" and r.get("request_generation") == 3
+    )
+    gen1_a_deliv_idx = next(
+        i for i, r in enumerate(rows)
+        if r.get("event") == "comparison_result_delivered"
+        and r.get("slot") == "A"
+        and r.get("request_generation") == 1
+    )
+    gen1_a_run_id = rows[gen2_idx]["reused_slots"]["A"]["run_id"]
+
+    if tamper_case == "forged_future_source_generation":
+        rows[gen2_idx]["reused_slots"]["A"]["request_generation"] = 99
+        _write_events(events_path, rows)
+    elif tamper_case == "same_generation_source":
+        rows[gen2_idx]["reused_slots"]["A"]["request_generation"] = 2
+        _write_events(events_path, rows)
+    elif tamper_case == "boolean_source_generation":
+        rows[gen2_idx]["reused_slots"]["A"]["request_generation"] = True
+        _write_events(events_path, rows)
+    elif tamper_case == "wrong_run_id":
+        rows[gen2_idx]["reused_slots"]["A"]["run_id"] = rows[gen2_idx]["reused_slots"]["O"]["run_id"]
+        _write_events(events_path, rows)
+    elif tamper_case == "wrong_candidate_id":
+        rows[gen2_idx]["reused_slots"]["A"]["candidate_id"] = cands["B"]["candidate_id"]
+        _write_events(events_path, rows)
+    elif tamper_case == "wrong_task_id_in_reuse":
+        rows[gen2_idx]["reused_slots"]["A"]["task_id"] = "cmp-task-9999-forged"
+        _write_events(events_path, rows)
+    elif tamper_case == "wrong_slot_in_reuse":
+        rows[gen2_idx]["reused_slots"]["A"]["slot"] = "B"
+        _write_events(events_path, rows)
+    elif tamper_case == "reuse_after_candidate_modified":
+        # Insert a candidate_set event for A right before gen 2 partial retry, invalidating gen 1 A's active result.
+        cand_ev = copy.deepcopy(next(r for r in rows if r.get("event") == "comparison_candidate_set" and r.get("slot") == "A"))
+        cand_ev["candidate_generation"] = int(cand_ev["candidate_generation"]) + 1
+        cand_ev["candidate_id"] = "cand-A-g2-modified"
+        cand_ev["request_generation"] = 1
+        rows.insert(gen2_idx, cand_ev)
+        _write_events(events_path, rows)
+    elif tamper_case == "spoofed_delivery_after_candidate_edit":
+        # Even if an attacker replays an applied delivery event after candidate modification, it MUST be rejected.
+        cand_ev = copy.deepcopy(next(r for r in rows if r.get("event") == "comparison_candidate_set" and r.get("slot") == "A"))
+        cand_ev["candidate_generation"] = int(cand_ev["candidate_generation"]) + 1
+        cand_ev["candidate_id"] = "cand-A-g2-modified"
+        cand_ev["request_generation"] = 1
+        spoof_deliv = copy.deepcopy(rows[gen1_a_deliv_idx])
+        spoof_deliv["candidate_id"] = "cand-A-g2-modified"
+        rows.insert(gen2_idx, cand_ev)
+        rows.insert(gen2_idx + 1, spoof_deliv)
+        _write_events(events_path, rows)
+    elif tamper_case == "reuse_cancelled_run_in_events":
+        rows[gen1_a_deliv_idx]["run_status"] = "cancelled"
+        _write_events(events_path, rows)
+    elif tamper_case == "reuse_unapplied_run_in_events":
+        rows[gen1_a_deliv_idx]["applied"] = False
+        _write_events(events_path, rows)
+    elif tamper_case == "reuse_disk_evaluation_not_applied":
+        ev_path = mut / "runs" / gen1_a_run_id / "evaluation.json"
+        ev_doc = json.loads(ev_path.read_text(encoding="utf-8"))
+        ev_doc["applied"] = False
+        ev_path.write_text(json.dumps(ev_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    elif tamper_case == "reuse_on_full_run":
+        rows[gen3_idx]["reused_slots"] = {"A": copy.deepcopy(rows[gen2_idx]["reused_slots"]["A"])}
+        _write_events(events_path, rows)
+    elif tamper_case == "missing_reuse_declaration_in_new_format":
+        del rows[gen2_idx]["reused_slots"]["A"]
+        _write_events(events_path, rows)
+    elif tamper_case == "slot_in_both_scheduled_and_reused":
+        rows[gen2_idx]["reused_slots"]["B"] = copy.deepcopy(rows[gen2_idx]["reused_slots"]["A"])
+        _write_events(events_path, rows)
+    elif tamper_case == "resurrect_previously_reused_run_in_full_gen":
+        # Gen 2 validly reused gen 1 A, but Gen 3 was a full run; resurrecting gen 1 A as active in Gen 3 MUST fail.
+        comp["run_ids"]["A"] = gen1_a_run_id
+        comp["slots"]["A"]["run_id"] = gen1_a_run_id
+        (task_dir / "comparison.json").write_text(json.dumps(comp, ensure_ascii=False, indent=2), encoding="utf-8")
+    else:
+        raise AssertionError(f"unhandled {tamper_case}")
+
+    _regen_sha256sums(mut)
+    out = tmp_path / f"out_{tamper_case}"
+    proc = _run_recheck(mut, out, check_hashes=True, verify_half_step=False)
+    assert proc.returncode != 0, f"{tamper_case} unexpectedly passed!"
+    res = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    ledger = json.loads((out / "run-ledger.json").read_text(encoding="utf-8"))
+    assert res["hash_check"]["status"] == "passed"
+    assert res["content_check"]["status"] == "failed"
+    assert res["passed"] is False
+    assert res["first_mismatch"]["code"] == expected_code
+    assert ledger["verified"] == expect_verified_runs
+    assert ledger["failed"] >= 1
+    if tamper_case == "forged_future_source_generation":
+        reused = ledger["reconciliation"]["partial_retry_reused_slots"]
+        assert not any(
+            item.get("slot") == "A" and item.get("source_generation") == 99 and item.get("status") != "failed"
+            for item in reused
+        )
+
+
+def test_r4_legacy_event_reconstruction_compatibility_and_validation(
+    tmp_path: Path, r4_7run_source_bundle: Path
+):
+    """Legacy bundles omitting reused_slots MUST reconstruct valid partial retries AND reject ineligible ones."""
+    # 1. Valid legacy format (reused_slots omitted from every comparison_start) -> MUST PASS
+    legacy_ok = tmp_path / "legacy_ok"
+    shutil.copytree(r4_7run_source_bundle, legacy_ok)
+    task_dir, *_ = _locate_task_and_runs(legacy_ok)
+    rows = _load_events(task_dir / "events.jsonl")
+    for r in rows:
+        if r.get("event") == "comparison_start":
+            r.pop("reused_slots", None)
+    _write_events(task_dir / "events.jsonl", rows)
+    _regen_sha256sums(legacy_ok)
+
+    out_ok = tmp_path / "out_legacy_ok"
+    p_ok = _run_recheck(legacy_ok, out_ok, check_hashes=True, verify_half_step=False)
+    assert p_ok.returncode == 0, f"valid legacy bundle failed:\n{p_ok.stdout}\n{p_ok.stderr}"
+    res_ok = json.loads((out_ok / "results.json").read_text(encoding="utf-8"))
+    led_ok = json.loads((out_ok / "run-ledger.json").read_text(encoding="utf-8"))
+    assert res_ok["passed"] is True
+    assert res_ok["hash_check"]["status"] == "passed"
+    assert led_ok["verified"] == 7
+    assert led_ok["failed"] == 0
+    reused_ok = led_ok["reconciliation"]["partial_retry_reused_slots"]
+    assert len(reused_ok) == 2
+    assert {r["slot"] for r in reused_ok} == {"O", "A"}
+    assert all(r["provenance"] == "reconstructed_from_events" and r["source_generation"] == 1 for r in reused_ok)
+
+    # 2. Invalid legacy format (prior slot A was not completed, yet omitted from gen 2 scheduled_runs) -> MUST FAIL
+    legacy_bad = tmp_path / "legacy_bad"
+    shutil.copytree(legacy_ok, legacy_bad)
+    task_dir_bad, *_ = _locate_task_and_runs(legacy_bad)
+    rows_bad = _load_events(task_dir_bad / "events.jsonl")
+    for r in rows_bad:
+        if r.get("event") == "comparison_result_delivered" and r.get("slot") == "A" and r.get("request_generation") == 1:
+            r["run_status"] = "cancelled"
+            break
+    _write_events(task_dir_bad / "events.jsonl", rows_bad)
+    _regen_sha256sums(legacy_bad)
+
+    out_bad = tmp_path / "out_legacy_bad"
+    p_bad = _run_recheck(legacy_bad, out_bad, check_hashes=True, verify_half_step=False)
+    assert p_bad.returncode != 0, "legacy bundle reusing cancelled slot unexpectedly passed!"
+    res_bad = json.loads((out_bad / "results.json").read_text(encoding="utf-8"))
+    led_bad = json.loads((out_bad / "run-ledger.json").read_text(encoding="utf-8"))
+    assert res_bad["hash_check"]["status"] == "passed"
+    assert res_bad["content_check"]["status"] == "failed"
+    assert res_bad["passed"] is False
+    assert res_bad["first_mismatch"]["code"] == "reused_slot_not_eligible"
+    assert led_bad["verified"] == 7
+    assert led_bad["failed"] >= 1
+
+
