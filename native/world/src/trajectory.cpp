@@ -9,6 +9,7 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace world {
 namespace {
@@ -171,6 +172,326 @@ json check_trajectory(const MassProperties& props, const Hinge& hinge, const Sim
             }
         }
         result["convergence"] = std::move(convergence);
+        if (!result["violations"].empty()) result["status"] = "failed";
+    } catch (const Cancelled&) {
+        throw;
+    } catch (const std::exception& error) {
+        result["status"] = "incomplete";
+        result["limits"] = limits;
+        result["diagnostic"] = error.what();
+    }
+    return result;
+}
+
+namespace {
+
+struct AssemblyPeak {
+    double error = 0.0;
+    std::int64_t time_ns = 0;
+    std::string entity_id;
+
+    void observe(double value, std::int64_t t_ns, const std::string& id = {}) {
+        if (!std::isfinite(value)) throw std::runtime_error("non-finite multi-body trajectory metric");
+        const double mag = std::abs(value);
+        if (mag > error) {
+            error = mag;
+            time_ns = t_ns;
+            entity_id = id;
+        }
+    }
+
+    json report(double limit) const {
+        json out{{"max_error", error}, {"peak_us", time_ns / 1000.0}, {"limit", limit},
+                 {"status", error <= limit ? "passed" : "failed"}};
+        if (!entity_id.empty()) out["peak_id"] = entity_id;
+        return out;
+    }
+};
+
+struct AssemblyMeasureResult {
+    json summary;
+    double max_energy_drift_j = 0.0;
+    double energy_scale_j = 0.0;
+};
+
+AssemblyMeasureResult measure_assembly(
+    const std::vector<AssemblyBodyInput>& bodies,
+    const std::vector<Connection>& connections,
+    const TopologyReport& topology,
+    const Simulation& sim,
+    const std::vector<AssemblySnapshot>& frames,
+    const json& limits,
+    std::stop_token stop) {
+    if (frames.empty()) throw std::runtime_error("no assembly snapshots to evaluate");
+    const std::size_t nb = bodies.size();
+    std::unordered_map<std::string, std::size_t> body_idx;
+    body_idx.reserve(nb);
+    std::vector<Eigen::Matrix3d> inertias(nb);
+    std::vector<Vector> com0_m(nb);
+    for (std::size_t i = 0; i < nb; ++i) {
+        body_idx.emplace(bodies[i].part.id, i);
+        for (int r = 0; r < 3; ++r)
+            inertias[i].row(r) = vector(bodies[i].props.inertia_kg_m2[r]).transpose();
+        com0_m[i] = vector(frames.front().bodies.at(i).com_m);
+    }
+
+    struct ConnGeom {
+        std::size_t ia;
+        std::size_t ib;
+        Vector ra_body_m;
+        Vector rb_body_m;
+        Vector rel_com0_m;
+        bool is_fixed;
+        bool in_cycle;
+        std::string id;
+    };
+    std::vector<ConnGeom> cgeoms;
+    cgeoms.reserve(connections.size());
+    for (std::size_t k = 0; k < connections.size(); ++k) {
+        const auto& c = connections[k];
+        if (c.status != ConnectionStatus::valid) continue;
+        const std::size_t ia = body_idx.at(c.part_a_id);
+        const std::size_t ib = body_idx.at(c.part_b_id);
+        const Vec3 wa_mm = pose_local_to_world_mm(bodies[ia].part.pose, c.local_anchor_a_mm);
+        const Vec3 wb_mm = pose_local_to_world_mm(bodies[ib].part.pose, c.local_anchor_b_mm);
+        const Vector wa_m(wa_mm[0] * 1e-3, wa_mm[1] * 1e-3, wa_mm[2] * 1e-3);
+        const Vector wb_m(wb_mm[0] * 1e-3, wb_mm[1] * 1e-3, wb_mm[2] * 1e-3);
+        cgeoms.push_back({
+            ia, ib,
+            wa_m - com0_m[ia],
+            wb_m - com0_m[ib],
+            com0_m[ib] - com0_m[ia],
+            c.type == ConnectionType::fixed,
+            k < topology.connection_in_cycle.size() && topology.connection_in_cycle[k],
+            c.id
+        });
+    }
+
+    const Vector g = vector(sim.gravity_m_s2);
+    AssemblyPeak joint_res, loop_res, fixed_pos, fixed_ang, oop_mm, oop_deg, frame_mm, frame_deg;
+    AssemblyPeak max_disp, max_ang, energy_abs;
+    double max_kinetic_j = 0.0;
+    double max_potential_j = 0.0;
+    std::vector<double> unwrapped(nb, 0.0);
+
+    for (const auto& snap : frames) {
+        if (stop.stop_requested()) throw Cancelled{};
+        if (snap.bodies.size() != nb) throw std::runtime_error("assembly snapshot body count mismatch");
+
+        std::vector<Eigen::Quaterniond> rots(nb);
+        std::vector<Eigen::Matrix3d> rmats(nb);
+        std::vector<Vector> coms(nb);
+        double kinetic_j = 0.0;
+        double potential_j = 0.0;
+
+        for (std::size_t i = 0; i < nb; ++i) {
+            const auto& bs = snap.bodies[i];
+            const auto& q = bs.rotation_wxyz;
+            rots[i] = Eigen::Quaterniond(q[0], q[1], q[2], q[3]);
+            rmats[i] = rots[i].toRotationMatrix();
+            coms[i] = vector(bs.com_m);
+
+            const double twist = 2.0 * std::atan2(rots[i].z(), rots[i].w());
+            unwrapped[i] += std::remainder(twist - unwrapped[i], 2.0 * pi);
+            const double ang_deg = std::abs(unwrapped[i]) * 180.0 / pi;
+            const double disp_mm = (coms[i] - com0_m[i]).norm() * 1000.0;
+
+            const double dz_mm = std::abs(coms[i].z() - com0_m[i].z()) * 1000.0;
+            const double tilt_deg = std::acos(std::clamp(rmats[i](2, 2), -1.0, 1.0)) * 180.0 / pi;
+            oop_mm.observe(dz_mm, snap.time_ns, bodies[i].part.id);
+            oop_deg.observe(tilt_deg, snap.time_ns, bodies[i].part.id);
+
+            if (bodies[i].fixed) {
+                frame_mm.observe(disp_mm, snap.time_ns, bodies[i].part.id);
+                frame_deg.observe(ang_deg, snap.time_ns, bodies[i].part.id);
+            } else {
+                max_disp.observe(disp_mm, snap.time_ns, bodies[i].part.id);
+                max_ang.observe(ang_deg, snap.time_ns, bodies[i].part.id);
+                const double m = bodies[i].props.mass_kg;
+                const Vector v = vector(bs.velocity_m_s);
+                const Vector w = vector(bs.omega_body_rad_s);
+                kinetic_j += 0.5 * (m * v.squaredNorm() + w.dot(inertias[i] * w));
+                potential_j += -m * g.dot(coms[i] - com0_m[i]);
+            }
+        }
+
+        max_kinetic_j = std::max(max_kinetic_j, kinetic_j);
+        max_potential_j = std::max(max_potential_j, std::abs(potential_j));
+        energy_abs.observe(kinetic_j + potential_j, snap.time_ns);
+
+        for (const auto& cg : cgeoms) {
+            const Vector wa = coms[cg.ia] + rmats[cg.ia] * cg.ra_body_m;
+            const Vector wb = coms[cg.ib] + rmats[cg.ib] * cg.rb_body_m;
+            const double err_mm = (wa - wb).norm() * 1000.0;
+            joint_res.observe(err_mm, snap.time_ns, cg.id);
+            if (cg.in_cycle) {
+                loop_res.observe(err_mm, snap.time_ns, cg.id);
+            }
+            if (cg.is_fixed) {
+                const Vector rel_pos = rmats[cg.ia].transpose() * (coms[cg.ib] - coms[cg.ia]);
+                const double fpos_mm = (rel_pos - cg.rel_com0_m).norm() * 1000.0;
+                const Eigen::Matrix3d rel_r = rmats[cg.ia].transpose() * rmats[cg.ib];
+                const double cos_ang = std::clamp(0.5 * (rel_r.trace() - 1.0), -1.0, 1.0);
+                const double fang_deg = std::acos(cos_ang) * 180.0 / pi;
+                fixed_pos.observe(fpos_mm, snap.time_ns, cg.id);
+                fixed_ang.observe(fang_deg, snap.time_ns, cg.id);
+            }
+        }
+    }
+
+    const double energy_scale = std::max(max_kinetic_j, max_potential_j);
+    const double lim_joint = limits.value("joint_residual_mm", 0.01);
+    const double lim_loop = limits.value("loop_residual_mm", 0.01);
+    const double lim_fpos = limits.value("fixed_pos_error_mm", 0.01);
+    const double lim_fang = limits.value("fixed_angle_error_deg", 0.01);
+    const double lim_oop_mm = limits.value("out_of_plane_mm", 1e-4);
+    const double lim_oop_deg = limits.value("out_of_plane_deg", 1e-4);
+    const double lim_frame_mm = limits.value("frame_drift_mm", 1e-9);
+    const double lim_energy_frac = limits.value("energy_fraction", 0.005);
+
+    json energy_metric;
+    if (energy_scale > 1e-12) {
+        const double frac = energy_abs.error / energy_scale;
+        energy_metric = {
+            {"max_error", frac},
+            {"peak_us", energy_abs.time_ns / 1000.0},
+            {"limit", lim_energy_frac},
+            {"status", frac <= lim_energy_frac ? "passed" : "failed"}
+        };
+    } else {
+        // Static / zero-gravity control: verify absolute energy drift <= 1e-12 J.
+        energy_metric = {
+            {"max_error", 0.0},
+            {"max_energy_drift_j", energy_abs.error},
+            {"peak_us", energy_abs.time_ns / 1000.0},
+            {"limit", lim_energy_frac},
+            {"static_energy_limit_j", 1e-12},
+            {"status", energy_abs.error <= 1e-12 ? "passed" : "failed"}
+        };
+    }
+
+    json metrics{
+        {"joint_residual_mm", joint_res.report(lim_joint)},
+        {"loop_residual_mm", loop_res.report(lim_loop)},
+        {"fixed_pos_error_mm", fixed_pos.report(lim_fpos)},
+        {"fixed_angle_error_deg", fixed_ang.report(lim_fang)},
+        {"out_of_plane_mm", oop_mm.report(lim_oop_mm)},
+        {"out_of_plane_deg", oop_deg.report(lim_oop_deg)},
+        {"frame_drift_mm", frame_mm.report(lim_frame_mm)},
+        {"frame_drift_deg", frame_deg.report(lim_frame_mm)},
+        {"energy_fraction", energy_metric}
+    };
+    json violations = json::array();
+    for (const auto& [key, m] : metrics.items()) {
+        if (m.at("status") != "passed") violations.push_back(key);
+    }
+
+    json summary{
+        {"status", violations.empty() ? "passed" : "failed"},
+        {"violations", violations},
+        {"energy_scale_j", energy_scale},
+        {"max_energy_change_j", energy_abs.error},
+        {"max_displacement_mm", max_disp.error},
+        {"max_angle_change_deg", max_ang.error},
+        {"metrics", std::move(metrics)}
+    };
+    return {std::move(summary), energy_abs.error, energy_scale};
+}
+
+}  // namespace
+
+json check_assembly_trajectory(
+    const std::vector<AssemblyBodyInput>& bodies,
+    const std::vector<Connection>& connections,
+    const TopologyReport& topology,
+    const Simulation& simulation,
+    const std::vector<AssemblySnapshot>& frames,
+    const json& limits,
+    std::stop_token stop) {
+    json result{
+        {"start_us", frames.empty() ? 0.0 : frames.front().time_ns / 1000.0},
+        {"end_us", frames.empty() ? 0.0 : frames.back().time_ns / 1000.0},
+        {"steps", simulation.steps},
+        {"step_us", simulation.step_ns / 1000.0}
+    };
+    try {
+        const auto main_m = measure_assembly(bodies, connections, topology, simulation, frames, limits, stop);
+        result.update(main_m.summary);
+
+        const bool run_half = limits.value("verify_half_step", true) && (simulation.step_ns >= 2) &&
+                              (static_cast<std::int64_t>(simulation.steps) * 2 <= 200000);
+        if (run_half) {
+            Simulation refined{simulation.gravity_m_s2, simulation.step_ns / 2, simulation.steps * 2};
+            std::vector<AssemblySnapshot> fine;
+            release_assembly(bodies, connections, refined, fine, stop);
+            const auto half_m = measure_assembly(bodies, connections, topology, refined, fine, limits, stop);
+
+            json half_obj{
+                {"start_us", fine.front().time_ns / 1000.0},
+                {"end_us", fine.back().time_ns / 1000.0},
+                {"steps", refined.steps},
+                {"step_us", refined.step_ns / 1000.0}
+            };
+            half_obj.update(half_m.summary);
+            if (half_obj.at("status") != "passed") {
+                result["violations"].push_back("half_step");
+            }
+
+            const std::size_t nb = bodies.size();
+            std::vector<double> u_main(nb, 0.0), u_fine(nb, 0.0);
+            AssemblyPeak com_diff, ang_diff;
+            for (std::size_t k = 0; k < frames.size(); ++k) {
+                if (stop.stop_requested()) throw Cancelled{};
+                const auto& sm = frames[k];
+                const auto& sf = fine.at(k * 2);
+                for (std::size_t i = 0; i < nb; ++i) {
+                    const auto& qm = sm.bodies[i].rotation_wxyz;
+                    const auto& qf = sf.bodies[i].rotation_wxyz;
+                    const double tm = 2.0 * std::atan2(qm[3], qm[0]);
+                    const double tf = 2.0 * std::atan2(qf[3], qf[0]);
+                    u_main[i] += std::remainder(tm - u_main[i], 2.0 * pi);
+                    u_fine[i] += std::remainder(tf - u_fine[i], 2.0 * pi);
+                    if (!bodies[i].fixed) {
+                        const double dc_mm = (vector(sm.bodies[i].com_m) - vector(sf.bodies[i].com_m)).norm() * 1000.0;
+                        const double da_deg = std::abs(u_main[i] - u_fine[i]) * 180.0 / pi;
+                        com_diff.observe(dc_mm, sm.time_ns, bodies[i].part.id);
+                        ang_diff.observe(da_deg, sm.time_ns, bodies[i].part.id);
+                    }
+                }
+            }
+            const double lim_com_diff = limits.value("half_step_com_diff_mm", 0.10);
+            const double lim_ang_diff = limits.value("half_step_angle_diff_deg", 0.10);
+            const double energy_bound = std::max(1e-10, 0.70 * main_m.max_energy_drift_j);
+            const bool energy_conv_ok = half_m.max_energy_drift_j <= energy_bound;
+
+            json conv{
+                {"status", "passed"},
+                {"ratio_limit", 0.70},
+                {"com_diff_mm", com_diff.report(lim_com_diff)},
+                {"angle_diff_deg", ang_diff.report(lim_ang_diff)},
+                {"energy_drift_j", {
+                    {"coarse_j", main_m.max_energy_drift_j},
+                    {"fine_j", half_m.max_energy_drift_j},
+                    {"limit_j", energy_bound},
+                    {"floor_j", 1e-10},
+                    {"status", energy_conv_ok ? "passed" : "failed"}
+                }}
+            };
+            if (conv["com_diff_mm"]["status"] != "passed") {
+                conv["status"] = "failed";
+                result["violations"].push_back("convergence.com_diff_mm");
+            }
+            if (conv["angle_diff_deg"]["status"] != "passed") {
+                conv["status"] = "failed";
+                result["violations"].push_back("convergence.angle_diff_deg");
+            }
+            if (!energy_conv_ok) {
+                conv["status"] = "failed";
+                result["violations"].push_back("convergence.energy_drift_j");
+            }
+            result["half_step"] = std::move(half_obj);
+            result["convergence"] = std::move(conv);
+        }
         if (!result["violations"].empty()) result["status"] = "failed";
     } catch (const Cancelled&) {
         throw;

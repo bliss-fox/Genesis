@@ -1,0 +1,317 @@
+#include "world.hpp"
+
+#include <Eigen/Dense>
+#include <Eigen/QR>
+#include <Eigen/SVD>
+
+#include <algorithm>
+#include <cmath>
+#include <format>
+#include <limits>
+#include <queue>
+#include <set>
+#include <unordered_map>
+
+namespace world {
+namespace {
+
+bool finite_vec3(const Vec3& v) {
+    return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+}
+
+}  // namespace
+
+std::string check_connection_geometry_reason(const Connection& conn, const Part& part_a, const Part& part_b) {
+    if (!finite_vec3(conn.local_anchor_a_mm)) {
+        return std::format("连接 {} 在零件 {} 上的局部连接点包含非有限数值", conn.id, part_a.id);
+    }
+    if (!finite_vec3(conn.local_anchor_b_mm)) {
+        return std::format("连接 {} 在零件 {} 上的局部连接点包含非有限数值", conn.id, part_b.id);
+    }
+    if (std::abs(conn.local_anchor_a_mm[2]) > connection_midplane_tol_mm) {
+        return std::format("连接 {} 在零件 {} 上的局部连接点偏离中面 z=0（|z|={:.6f} mm > {:.1e} mm）",
+                           conn.id, part_a.id, std::abs(conn.local_anchor_a_mm[2]), connection_midplane_tol_mm);
+    }
+    if (std::abs(conn.local_anchor_b_mm[2]) > connection_midplane_tol_mm) {
+        return std::format("连接 {} 在零件 {} 上的局部连接点偏离中面 z=0（|z|={:.6f} mm > {:.1e} mm）",
+                           conn.id, part_b.id, std::abs(conn.local_anchor_b_mm[2]), connection_midplane_tol_mm);
+    }
+    if (!point_in_part_strict(part_a, conn.local_anchor_a_mm[0], conn.local_anchor_a_mm[1])) {
+        return std::format("连接 {} 在零件 {} 上的局部连接点 ({:.3f}, {:.3f}) 落在零件轮廓之外或边界上",
+                           conn.id, part_a.id, conn.local_anchor_a_mm[0], conn.local_anchor_a_mm[1]);
+    }
+    if (!point_in_part_strict(part_b, conn.local_anchor_b_mm[0], conn.local_anchor_b_mm[1])) {
+        return std::format("连接 {} 在零件 {} 上的局部连接点 ({:.3f}, {:.3f}) 落在零件轮廓之外或边界上",
+                           conn.id, part_b.id, conn.local_anchor_b_mm[0], conn.local_anchor_b_mm[1]);
+    }
+    const Vec3 wa = pose_local_to_world_mm(part_a.pose, conn.local_anchor_a_mm);
+    const Vec3 wb = pose_local_to_world_mm(part_b.pose, conn.local_anchor_b_mm);
+    if (!finite_vec3(wa) || !finite_vec3(wb)) {
+        return std::format("连接 {} 的世界坐标连接点溢出", conn.id);
+    }
+    const double gap_mm = std::hypot(wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]);
+    if (!std::isfinite(gap_mm) || gap_mm > connection_coincidence_tol_mm) {
+        return std::format("连接 {} 两端连接点在世界坐标下不重合（{}→({:.3f},{:.3f},{:.3f}) vs {}→({:.3f},{:.3f},{:.3f})，偏差 {:.4f} mm > {:.3f} mm）",
+                           conn.id, part_a.id, wa[0], wa[1], wa[2],
+                           part_b.id, wb[0], wb[1], wb[2],
+                           gap_mm, connection_coincidence_tol_mm);
+    }
+    if (conn.type == ConnectionType::fixed) {
+        if (!std::isfinite(conn.relative_rotation_deg)) {
+            return std::format("固定连接 {} 缺少有限相对转角 relative_rotation_deg", conn.id);
+        }
+        const double actual_rel = std::remainder(part_b.pose.rotation_deg - part_a.pose.rotation_deg, 360.0);
+        const double diff_deg = std::abs(std::remainder(actual_rel - conn.relative_rotation_deg, 360.0));
+        if (!std::isfinite(diff_deg) || diff_deg > connection_fixed_angle_tol_deg) {
+            return std::format("固定连接 {} 的相对转角不匹配（当前 {:.4f}° vs 声明 {:.4f}°，偏差 {:.5f}° > {:.4f}°）",
+                               conn.id, actual_rel, conn.relative_rotation_deg,
+                               diff_deg, connection_fixed_angle_tol_deg);
+        }
+    }
+    return {};
+}
+
+TopologyReport analyze_assembly_topology(
+    const std::vector<Part>& parts,
+    const std::vector<MassProperties>& props,
+    const std::string& frame_part_id,
+    const std::vector<Connection>& connections) {
+    TopologyReport rep{};
+    rep.part_count = parts.size();
+    rep.connection_count = connections.size();
+    rep.frame_part_id = frame_part_id;
+    rep.connection_in_cycle.assign(connections.size(), false);
+
+    std::unordered_map<std::string, std::size_t> part_index;
+    part_index.reserve(parts.size());
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        part_index.emplace(parts[i].id, i);
+    }
+
+    std::unordered_map<std::size_t, int> moving_slot;
+    int next_slot = 0;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        if (parts[i].id != frame_part_id) {
+            moving_slot.emplace(i, next_slot++);
+        }
+    }
+    rep.moving_body_count = static_cast<std::size_t>(next_slot);
+    rep.planar_coordinates = 3 * next_slot;
+
+    // Graph over valid connections for connected components, cyclomatic number & Tarjan bridges.
+    struct AdjEdge {
+        std::size_t to;
+        std::size_t conn_idx;
+    };
+    std::vector<std::vector<AdjEdge>> adj(parts.size());
+    std::vector<std::size_t> valid_indices;
+    int total_rows = 0;
+    for (std::size_t k = 0; k < connections.size(); ++k) {
+        const auto& c = connections[k];
+        if (c.status != ConnectionStatus::valid) {
+            ++rep.invalid_connection_count;
+            continue;
+        }
+        ++rep.valid_connection_count;
+        if (c.type == ConnectionType::fixed) {
+            ++rep.fixed_count;
+            total_rows += 3;
+        } else {
+            ++rep.revolute_count;
+            total_rows += 2;
+        }
+        valid_indices.push_back(k);
+        const auto ia = part_index.at(c.part_a_id);
+        const auto ib = part_index.at(c.part_b_id);
+        adj[ia].push_back({ib, k});
+        adj[ib].push_back({ia, k});
+    }
+    rep.constraint_equations = total_rows;
+    rep.gruebler_dof = rep.planar_coordinates - rep.constraint_equations;
+
+    // Tarjan bridge-finding + connected components.
+    const std::size_t V = parts.size();
+    std::vector<int> disc(V, -1), low(V, -1);
+    std::vector<bool> is_bridge(connections.size(), false);
+    int timer = 0;
+    int components = 0;
+    std::function<void(std::size_t, std::size_t)> dfs = [&](std::size_t u, std::size_t parent_edge) {
+        disc[u] = low[u] = timer++;
+        for (const auto& e : adj[u]) {
+            if (e.conn_idx == parent_edge) continue;
+            if (disc[e.to] == -1) {
+                dfs(e.to, e.conn_idx);
+                low[u] = std::min(low[u], low[e.to]);
+                if (low[e.to] > disc[u]) {
+                    is_bridge[e.conn_idx] = true;
+                }
+            } else {
+                low[u] = std::min(low[u], disc[e.to]);
+            }
+        }
+    };
+    for (std::size_t i = 0; i < V; ++i) {
+        if (disc[i] == -1) {
+            ++components;
+            dfs(i, std::numeric_limits<std::size_t>::max());
+        }
+    }
+    for (std::size_t k : valid_indices) {
+        rep.connection_in_cycle[k] = !is_bridge[k];
+    }
+    rep.independent_loop_count = static_cast<int>(valid_indices.size()) - static_cast<int>(V) + components;
+    rep.has_closed_loop = rep.independent_loop_count > 0;
+
+    // Disconnected parts from frame (if frame is designated).
+    if (!frame_part_id.empty()) {
+        const auto fit = part_index.find(frame_part_id);
+        if (fit != part_index.end()) {
+            std::vector<bool> visited(V, false);
+            std::queue<std::size_t> q;
+            visited[fit->second] = true;
+            q.push(fit->second);
+            while (!q.empty()) {
+                const auto u = q.front();
+                q.pop();
+                for (const auto& e : adj[u]) {
+                    if (!visited[e.to]) {
+                        visited[e.to] = true;
+                        q.push(e.to);
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < V; ++i) {
+                if (!visited[i]) rep.disconnected_part_ids.push_back(parts[i].id);
+            }
+        }
+    }
+
+    if (total_rows == 0) {
+        rep.jacobian_rank = 0;
+        rep.redundant_constraints = 0;
+        rep.instantaneous_dof = rep.planar_coordinates;
+        rep.min_singular_value = 0.0;
+        rep.condition_number = 0.0;
+        return rep;
+    }
+
+    // Characteristic length for dimensionless Jacobian scaling.
+    double l_char_m = 0.0;
+    auto world_com_m = [&](std::size_t idx) -> Vec3 {
+        return {
+            props[idx].com_m[0] + props[idx].origin_mm[0] * 1e-3,
+            props[idx].com_m[1] + props[idx].origin_mm[1] * 1e-3,
+            props[idx].com_m[2] + props[idx].origin_mm[2] * 1e-3
+        };
+    };
+    for (std::size_t k : valid_indices) {
+        const auto& c = connections[k];
+        const auto ia = part_index.at(c.part_a_id);
+        const auto ib = part_index.at(c.part_b_id);
+        const Vec3 wa = pose_local_to_world_mm(parts[ia].pose, c.local_anchor_a_mm);
+        const Vec3 wb = pose_local_to_world_mm(parts[ib].pose, c.local_anchor_b_mm);
+        const Vec3 ca = world_com_m(ia);
+        const Vec3 cb = world_com_m(ib);
+        const double ra = std::hypot(wa[0] * 1e-3 - ca[0], wa[1] * 1e-3 - ca[1]);
+        const double rb = std::hypot(wb[0] * 1e-3 - cb[0], wb[1] * 1e-3 - cb[1]);
+        l_char_m = std::max({l_char_m, ra, rb});
+    }
+    l_char_m = std::clamp(l_char_m, 0.01, 100.0);
+
+    Eigen::MatrixXd J = Eigen::MatrixXd::Zero(total_rows, std::max(1, rep.planar_coordinates));
+    std::vector<std::size_t> row_owner;
+    row_owner.reserve(static_cast<std::size_t>(total_rows));
+
+    int row = 0;
+    for (std::size_t k : valid_indices) {
+        const auto& c = connections[k];
+        const auto ia = part_index.at(c.part_a_id);
+        const auto ib = part_index.at(c.part_b_id);
+        const Vec3 wa = pose_local_to_world_mm(parts[ia].pose, c.local_anchor_a_mm);
+        const Vec3 wb = pose_local_to_world_mm(parts[ib].pose, c.local_anchor_b_mm);
+        const Vec3 ca = world_com_m(ia);
+        const Vec3 cb = world_com_m(ib);
+        const double rAx = wa[0] * 1e-3 - ca[0];
+        const double rAy = wa[1] * 1e-3 - ca[1];
+        const double rBx = wb[0] * 1e-3 - cb[0];
+        const double rBy = wb[1] * 1e-3 - cb[1];
+
+        const auto slot_a = moving_slot.find(ia);
+        const auto slot_b = moving_slot.find(ib);
+
+        // c_x = (xA + rAx) - (xB + rBx) = 0
+        // c_y = (yA + rAy) - (yB + rBy) = 0
+        if (slot_a != moving_slot.end()) {
+            const int ca0 = 3 * slot_a->second;
+            J(row, ca0 + 0) = 1.0;
+            J(row, ca0 + 2) = -rAy / l_char_m;
+            J(row + 1, ca0 + 1) = 1.0;
+            J(row + 1, ca0 + 2) = rAx / l_char_m;
+        }
+        if (slot_b != moving_slot.end()) {
+            const int cb0 = 3 * slot_b->second;
+            J(row, cb0 + 0) = -1.0;
+            J(row, cb0 + 2) = rBy / l_char_m;
+            J(row + 1, cb0 + 1) = -1.0;
+            J(row + 1, cb0 + 2) = -rBx / l_char_m;
+        }
+        row_owner.push_back(k);
+        row_owner.push_back(k);
+        row += 2;
+
+        if (c.type == ConnectionType::fixed) {
+            if (slot_a != moving_slot.end()) J(row, 3 * slot_a->second + 2) = 1.0;
+            if (slot_b != moving_slot.end()) J(row, 3 * slot_b->second + 2) = -1.0;
+            row_owner.push_back(k);
+            row += 1;
+        }
+    }
+
+    if (rep.planar_coordinates == 0) {
+        rep.jacobian_rank = 0;
+        rep.redundant_constraints = total_rows;
+        rep.instantaneous_dof = 0;
+        rep.min_singular_value = 0.0;
+        rep.condition_number = std::numeric_limits<double>::infinity();
+        for (std::size_t k : valid_indices) rep.conflicting_connection_ids.push_back(connections[k].id);
+        return rep;
+    }
+
+    Eigen::JacobiSVD<Eigen::MatrixXd> svd(J);
+    const auto& sv = svd.singularValues();
+    const double s_max = sv.size() > 0 ? sv(0) : 0.0;
+    const double rank_tol = std::max(1e-12, 1e-9 * s_max);
+    int rank = 0;
+    for (Eigen::Index i = 0; i < sv.size(); ++i) {
+        if (sv(i) > rank_tol) ++rank;
+    }
+    rep.jacobian_rank = rank;
+    rep.redundant_constraints = total_rows - rank;
+    rep.instantaneous_dof = rep.planar_coordinates - rank;
+    if (total_rows <= rep.planar_coordinates && sv.size() >= total_rows) {
+        rep.min_singular_value = sv(total_rows - 1);
+    } else {
+        rep.min_singular_value = 0.0;
+    }
+    rep.condition_number = (rank == total_rows && rep.min_singular_value > 0.0)
+        ? (s_max / rep.min_singular_value)
+        : std::numeric_limits<double>::infinity();
+
+    if (rep.redundant_constraints > 0 || rep.condition_number > connection_max_condition_number) {
+        // Identify dependent / near-dependent constraint rows via pivoted QR on J^T.
+        Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qr(J.transpose());
+        const auto perm = qr.colsPermutation().indices();
+        const int pivot_start = std::min(std::max(0, rank), total_rows);
+        std::set<std::string> conflicts;
+        for (int r = pivot_start; r < total_rows; ++r) {
+            conflicts.insert(connections[row_owner[static_cast<std::size_t>(perm(r))]].id);
+        }
+        if (conflicts.empty() && total_rows > 0) {
+            conflicts.insert(connections[row_owner[static_cast<std::size_t>(perm(total_rows - 1))]].id);
+        }
+        rep.conflicting_connection_ids.assign(conflicts.begin(), conflicts.end());
+    }
+    return rep;
+}
+
+}  // namespace world

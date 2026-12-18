@@ -89,6 +89,26 @@ struct Part {
 constexpr std::size_t max_outline_vertices = 4096;
 constexpr double min_edge_length_mm = 1e-6;
 constexpr double min_thickness_mm = 1e-6;
+constexpr double connection_coincidence_tol_mm = 1e-3;
+constexpr double connection_fixed_angle_tol_deg = 1e-4;
+constexpr double connection_midplane_tol_mm = 1e-5;
+constexpr double connection_max_condition_number = 1e8;
+
+enum class ConnectionType { fixed, revolute };
+enum class ConnectionStatus { valid, invalid };
+
+struct Connection {
+    std::string id;
+    ConnectionType type = ConnectionType::revolute;
+    std::string part_a_id;
+    std::string part_b_id;
+    Vec3 local_anchor_a_mm{0.0, 0.0, 0.0};
+    Vec3 local_anchor_b_mm{0.0, 0.0, 0.0};
+    Vec3 axis{0.0, 0.0, 1.0};
+    double relative_rotation_deg = 0.0;
+    ConnectionStatus status = ConnectionStatus::valid;
+    std::string invalid_reason;
+};
 
 struct MassProperties {
     double volume_mm3;
@@ -99,6 +119,49 @@ struct MassProperties {
     std::array<Vec3, 3> inertia_kg_m2;
     Vec3 origin_mm;
     double com_input_error_m;
+};
+
+struct AssemblyBodyInput {
+    Part part;
+    MassProperties props{};
+    bool fixed = false;
+};
+
+struct AssemblyBodySnapshot {
+    std::string part_id;
+    Vec3 com_m;
+    std::array<double, 4> rotation_wxyz;
+    Vec3 velocity_m_s;
+    Vec3 omega_body_rad_s;
+};
+
+struct AssemblySnapshot {
+    std::int64_t time_ns;
+    std::vector<AssemblyBodySnapshot> bodies;
+};
+
+struct TopologyReport {
+    std::size_t part_count = 0;
+    std::size_t moving_body_count = 0;
+    std::size_t connection_count = 0;
+    std::size_t valid_connection_count = 0;
+    std::size_t invalid_connection_count = 0;
+    std::size_t fixed_count = 0;
+    std::size_t revolute_count = 0;
+    int planar_coordinates = 0;
+    int constraint_equations = 0;
+    int gruebler_dof = 0;
+    int jacobian_rank = 0;
+    int redundant_constraints = 0;
+    int instantaneous_dof = 0;
+    int independent_loop_count = 0;
+    bool has_closed_loop = false;
+    double min_singular_value = 0.0;
+    double condition_number = 0.0;
+    std::string frame_part_id;
+    std::vector<std::string> conflicting_connection_ids;
+    std::vector<std::string> disconnected_part_ids;
+    std::vector<bool> connection_in_cycle;
 };
 
 struct Hinge {
@@ -147,5 +210,19 @@ struct Cancelled : std::runtime_error {
 void release(const MassProperties& body, const Hinge& hinge, const Simulation& simulation,
              std::vector<Snapshot>& snapshots, std::stop_token stop,
              const std::function<void(const Snapshot&)>& on_step = {});
+
+std::string check_connection_geometry_reason(const Connection& conn, const Part& part_a, const Part& part_b);
+TopologyReport analyze_assembly_topology(
+    const std::vector<Part>& parts,
+    const std::vector<MassProperties>& props,
+    const std::string& frame_part_id,
+    const std::vector<Connection>& connections);
+void release_assembly(
+    const std::vector<AssemblyBodyInput>& bodies,
+    const std::vector<Connection>& connections,
+    const Simulation& simulation,
+    std::vector<AssemblySnapshot>& snapshots,
+    std::stop_token stop,
+    const std::function<void(const AssemblySnapshot&)>& on_step = {});
 
 }  // namespace world

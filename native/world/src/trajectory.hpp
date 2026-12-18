@@ -10,4 +10,13 @@ nlohmann::json check_trajectory(const MassProperties& props, const Hinge& hinge,
                                 const Simulation& simulation, const std::vector<Snapshot>& frames,
                                 const nlohmann::json& limits, std::stop_token stop);
 
+nlohmann::json check_assembly_trajectory(
+    const std::vector<AssemblyBodyInput>& bodies,
+    const std::vector<Connection>& connections,
+    const TopologyReport& topology,
+    const Simulation& simulation,
+    const std::vector<AssemblySnapshot>& frames,
+    const nlohmann::json& limits,
+    std::stop_token stop);
+
 }  // namespace world

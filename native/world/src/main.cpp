@@ -16,7 +16,16 @@ int wmain(int argc, wchar_t** argv) {
     using nlohmann::json;
     json result;
     try {
-        if (argc != 2) throw std::runtime_error("usage: world_release <experiment.json | ->");
+        bool assembly_mode = false;
+        const wchar_t* input_arg = nullptr;
+        if (argc == 2) {
+            input_arg = argv[1];
+        } else if (argc == 3 && std::wstring_view(argv[1]) == L"--assembly") {
+            assembly_mode = true;
+            input_arg = argv[2];
+        } else {
+            throw std::runtime_error("usage: world_release [--assembly] <experiment.json | ->");
+        }
         // Only load the build's adjacent native libraries and system dependencies.
         if (!LoadLibraryExW(L"world.dll", nullptr,
                             LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)) {
@@ -35,16 +44,17 @@ int wmain(int argc, wchar_t** argv) {
                                      + std::to_string(error));
         }
         std::string raw;
-        if (std::wstring_view(argv[1]) == L"-") {
+        if (std::wstring_view(input_arg) == L"-") {
             // Text mode treats SUB (0x1A) as EOF and folds CRLF before validation.
             const int fd = _fileno(stdin);
             if (fd < 0 || _setmode(fd, _O_BINARY) == -1)
                 throw std::runtime_error("cannot read stdin in binary mode");
             raw = world::read_document(stdin);
         } else {
-            raw = world::read_document(argv[1]);
+            raw = world::read_document(input_arg);
         }
-        result = world::run_experiment(world::parse_strict_json(raw));
+        const auto parsed = world::parse_strict_json(raw);
+        result = assembly_mode ? world::run_assembly_experiment(parsed) : world::run_experiment(parsed);
     } catch (const std::exception& error) {
         result = {{"records", json::array()}, {"evaluation", {{"status", "incomplete"}}},
                   {"trajectory", {{"status", "incomplete"}}},

@@ -41,7 +41,10 @@ struct PreparedView {
     nlohmann::json data;
     std::vector<std::shared_ptr<const CompiledPart>> parts;
     std::string frame_part_id;
+    std::vector<Connection> connections;
+    TopologyReport topology{};
     std::set<std::string> issued_part_ids;
+    std::set<std::string> issued_connection_ids;
     std::string archive_origin;
 
     const CompiledPart& single_part() const {
@@ -52,6 +55,12 @@ struct PreparedView {
     const CompiledPart* find_part(std::string_view id) const {
         for (const auto& cp : parts) {
             if (cp && cp->part.id == id) return cp.get();
+        }
+        return nullptr;
+    }
+    const Connection* find_connection(std::string_view id) const {
+        for (const auto& c : connections) {
+            if (c.id == id) return &c;
         }
         return nullptr;
     }
@@ -776,10 +785,282 @@ json exact_json_number(double x) {
     return x;
 }
 
+json connection_to_json(const Connection& c) {
+    json out{
+        {"id", c.id},
+        {"type", c.type == ConnectionType::fixed ? "fixed" : "revolute"},
+        {"part_a_id", c.part_a_id},
+        {"part_b_id", c.part_b_id},
+        {"local_anchor_a_mm", {exact_json_number(c.local_anchor_a_mm[0]),
+                               exact_json_number(c.local_anchor_a_mm[1]),
+                               exact_json_number(c.local_anchor_a_mm[2])}},
+        {"local_anchor_b_mm", {exact_json_number(c.local_anchor_b_mm[0]),
+                               exact_json_number(c.local_anchor_b_mm[1]),
+                               exact_json_number(c.local_anchor_b_mm[2])}},
+        {"status", c.status == ConnectionStatus::valid ? "valid" : "invalid"}
+    };
+    if (c.type == ConnectionType::revolute) {
+        out["axis"] = {exact_json_number(c.axis[0]),
+                       exact_json_number(c.axis[1]),
+                       exact_json_number(c.axis[2])};
+    } else {
+        out["relative_rotation_deg"] = exact_json_number(c.relative_rotation_deg);
+    }
+    if (c.status == ConnectionStatus::invalid) {
+        out["invalid_reason"] = c.invalid_reason;
+    }
+    return out;
+}
+
+json connections_to_json_array(const std::vector<Connection>& conns) {
+    json arr = json::array();
+    for (const auto& c : conns) arr.push_back(connection_to_json(c));
+    return arr;
+}
+
+json topology_to_json(const TopologyReport& t) {
+    return {
+        {"part_count", t.part_count},
+        {"moving_body_count", t.moving_body_count},
+        {"connection_count", t.connection_count},
+        {"valid_connection_count", t.valid_connection_count},
+        {"invalid_connection_count", t.invalid_connection_count},
+        {"fixed_count", t.fixed_count},
+        {"revolute_count", t.revolute_count},
+        {"planar_coordinates", t.planar_coordinates},
+        {"constraint_equations", t.constraint_equations},
+        {"gruebler_dof", t.gruebler_dof},
+        {"jacobian_rank", t.jacobian_rank},
+        {"redundant_constraints", t.redundant_constraints},
+        {"instantaneous_dof", t.instantaneous_dof},
+        {"independent_loop_count", t.independent_loop_count},
+        {"has_closed_loop", t.has_closed_loop},
+        {"min_singular_value", t.min_singular_value},
+        {"condition_number", std::isfinite(t.condition_number) ? json(t.condition_number) : json(nullptr)},
+        {"frame_part_id", t.frame_part_id.empty() ? json(nullptr) : json(t.frame_part_id)},
+        {"conflicting_connection_ids", t.conflicting_connection_ids},
+        {"disconnected_part_ids", t.disconnected_part_ids}
+    };
+}
+
+void validate_assembly_limits_json(const json& limits) {
+    fields(limits, {"joint_residual_mm", "loop_residual_mm",
+                    "fixed_pos_error_mm", "fixed_angle_error_deg",
+                    "out_of_plane_mm", "out_of_plane_deg",
+                    "frame_drift_mm", "energy_fraction",
+                    "half_step_com_diff_mm", "half_step_angle_diff_deg",
+                    "verify_half_step"});
+    for (const auto* key : {"joint_residual_mm", "loop_residual_mm",
+                            "fixed_pos_error_mm", "fixed_angle_error_deg",
+                            "out_of_plane_mm", "out_of_plane_deg",
+                            "frame_drift_mm", "energy_fraction",
+                            "half_step_com_diff_mm", "half_step_angle_diff_deg"}) {
+        if (limits.contains(key) && number(limits.at(key), key) <= 0.0) {
+            throw std::invalid_argument(std::string(key) + " limit must be positive");
+        }
+    }
+    if (limits.contains("verify_half_step") && !limits.at("verify_half_step").is_boolean()) {
+        throw std::invalid_argument("verify_half_step must be a boolean");
+    }
+}
+
+Connection parse_connection_json(
+    const json& c,
+    const std::unordered_map<std::string, const Part*>& part_map,
+    bool allow_auto_rel_rot,
+    const std::string* forced_id = nullptr) {
+    fields(c, {"id", "type", "part_a_id", "part_b_id",
+               "local_anchor_a_mm", "local_anchor_b_mm",
+               "axis", "relative_rotation_deg", "status", "invalid_reason"});
+
+    Connection conn{};
+    if (forced_id && !c.contains("id")) {
+        conn.id = *forced_id;
+    } else {
+        conn.id = text(c, "id");
+        if (forced_id && conn.id != *forced_id) {
+            throw std::invalid_argument("连接修改不允许更换稳定连接 ID：" + *forced_id);
+        }
+    }
+
+    const std::string type_s = text(c, "type");
+    if (type_s == "fixed") {
+        conn.type = ConnectionType::fixed;
+    } else if (type_s == "revolute") {
+        conn.type = ConnectionType::revolute;
+    } else {
+        throw std::invalid_argument("不支持的连接类型：" + type_s + "（仅支持 fixed / revolute）");
+    }
+
+    conn.part_a_id = text(c, "part_a_id");
+    conn.part_b_id = text(c, "part_b_id");
+    const auto ita = part_map.find(conn.part_a_id);
+    if (ita == part_map.end()) {
+        throw std::invalid_argument("连接 " + conn.id + " 引用了不存在的零件 part_a_id：" + conn.part_a_id);
+    }
+    const auto itb = part_map.find(conn.part_b_id);
+    if (itb == part_map.end()) {
+        throw std::invalid_argument("连接 " + conn.id + " 引用了不存在的零件 part_b_id：" + conn.part_b_id);
+    }
+    if (conn.part_a_id == conn.part_b_id) {
+        throw std::invalid_argument("连接 " + conn.id + " 禁止同件自连（part_a_id == part_b_id == " + conn.part_a_id + "）");
+    }
+    const Part& pa = *ita->second;
+    const Part& pb = *itb->second;
+
+    conn.local_anchor_a_mm = coordinates<3>(c.at("local_anchor_a_mm"), "local_anchor_a_mm");
+    conn.local_anchor_b_mm = coordinates<3>(c.at("local_anchor_b_mm"), "local_anchor_b_mm");
+
+    if (c.contains("status")) {
+        const std::string st = text(c, "status");
+        if (st == "valid") conn.status = ConnectionStatus::valid;
+        else if (st == "invalid") conn.status = ConnectionStatus::invalid;
+        else throw std::invalid_argument("连接 " + conn.id + " 的状态无效：" + st);
+    } else {
+        conn.status = ConnectionStatus::valid;
+    }
+
+    if (conn.type == ConnectionType::revolute) {
+        if (c.contains("relative_rotation_deg")) {
+            throw std::invalid_argument("旋转副 " + conn.id + " 不支持 relative_rotation_deg 字段");
+        }
+        if (c.contains("axis")) {
+            conn.axis = coordinates<3>(c.at("axis"), "axis");
+        } else {
+            conn.axis = {0.0, 0.0, 1.0};
+        }
+        const double norm = std::hypot(conn.axis[0], conn.axis[1], conn.axis[2]);
+        const bool is_unit_z = std::abs(norm - 1.0) <= 1e-12 &&
+                               std::abs(conn.axis[0]) <= 1e-12 &&
+                               std::abs(conn.axis[1]) <= 1e-12 &&
+                               std::abs(std::abs(conn.axis[2]) - 1.0) <= 1e-12;
+        if (!is_unit_z) {
+            throw std::invalid_argument(
+                "旋转副 " + conn.id + " 的转轴非法：M2.5 平面机构仅支持单位 Z 轴 [0,0,1] 或 [0,0,-1]");
+        }
+        conn.axis = {0.0, 0.0, conn.axis[2] >= 0.0 ? 1.0 : -1.0};
+    } else {
+        if (c.contains("axis")) {
+            throw std::invalid_argument("固定连接 " + conn.id + " 不支持 axis 字段");
+        }
+        if (c.contains("relative_rotation_deg")) {
+            conn.relative_rotation_deg = number(c.at("relative_rotation_deg"), "relative_rotation_deg");
+            if (std::abs(conn.relative_rotation_deg) > 180.0 + 1e-9) {
+                throw std::invalid_argument("固定连接 " + conn.id + " 的 relative_rotation_deg 超出 [-180, 180]");
+            }
+        } else if (allow_auto_rel_rot) {
+            conn.relative_rotation_deg = std::remainder(pb.pose.rotation_deg - pa.pose.rotation_deg, 360.0);
+        } else {
+            throw std::invalid_argument("固定连接 " + conn.id + " 缺少 relative_rotation_deg");
+        }
+    }
+
+    const std::string geom_reason = check_connection_geometry_reason(conn, pa, pb);
+    if (conn.status == ConnectionStatus::valid) {
+        if (c.contains("invalid_reason")) {
+            throw std::invalid_argument("有效连接 " + conn.id + " 不能携带 invalid_reason");
+        }
+        if (!geom_reason.empty()) {
+            throw std::invalid_argument(geom_reason);
+        }
+    } else {
+        if (!c.contains("invalid_reason")) {
+            throw std::invalid_argument("失效连接 " + conn.id + " 必须提供非空 invalid_reason");
+        }
+        conn.invalid_reason = text(c, "invalid_reason");
+        if (geom_reason.empty()) {
+            throw std::invalid_argument(
+                "连接 " + conn.id + " 声明为 invalid 但其局部连接点与重合/相对位姿均有效（拒绝伪造失效状态）");
+        }
+    }
+    return conn;
+}
+
+std::string format_conflict_list(const std::vector<std::string>& ids) {
+    std::string out;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        if (i) out += ", ";
+        out += ids[i];
+    }
+    return out;
+}
+
+TopologyReport validate_connections_and_topology(
+    const std::vector<Part>& parts,
+    const std::vector<MassProperties>& props,
+    const std::string& frame_part_id,
+    const std::vector<Connection>& conns) {
+    std::set<std::string> seen_ids;
+    std::map<std::pair<std::string, std::string>, std::string> seen_pairs;
+    for (const auto& c : conns) {
+        if (!seen_ids.insert(c.id).second) {
+            throw std::invalid_argument("装配中存在重复的连接 ID：" + c.id);
+        }
+        auto pair_key = (c.part_a_id < c.part_b_id)
+            ? std::make_pair(c.part_a_id, c.part_b_id)
+            : std::make_pair(c.part_b_id, c.part_a_id);
+        const auto [it, inserted] = seen_pairs.emplace(std::move(pair_key), c.id);
+        if (!inserted) {
+            throw std::invalid_argument(std::format(
+                "零件 {} 与 {} 之间已存在连接 {}，拒绝重复或矛盾连接 {}",
+                c.part_a_id, c.part_b_id, it->second, c.id));
+        }
+    }
+    auto topo = analyze_assembly_topology(parts, props, frame_part_id, conns);
+    if (topo.redundant_constraints > 0) {
+        throw std::invalid_argument(std::format(
+            "检测到矛盾/过约束或奇异锁死（约束方程数 {}，有效秩 {}，冗余数 {}；涉及连接：{}）",
+            topo.constraint_equations, topo.jacobian_rank, topo.redundant_constraints,
+            format_conflict_list(topo.conflicting_connection_ids)));
+    }
+    if (topo.constraint_equations > 0 &&
+        (!std::isfinite(topo.condition_number) || topo.condition_number > connection_max_condition_number)) {
+        throw std::invalid_argument(std::format(
+            "检测到奇异构型或近锁死约束（条件数 {:.3e} > {:.1e}；涉及连接：{}）",
+            topo.condition_number, connection_max_condition_number,
+            format_conflict_list(topo.conflicting_connection_ids)));
+    }
+    return topo;
+}
+
+std::vector<Connection> parse_connections_array(
+    const json& arr,
+    const std::vector<Part>& parts,
+    bool allow_auto_rel_rot) {
+    if (!arr.is_array()) {
+        throw std::invalid_argument("design.connections 必须为数组");
+    }
+    std::unordered_map<std::string, const Part*> part_map;
+    part_map.reserve(parts.size());
+    for (const auto& p : parts) part_map.emplace(p.id, &p);
+    std::vector<Connection> out;
+    out.reserve(arr.size());
+    for (const auto& item : arr) {
+        out.push_back(parse_connection_json(item, part_map, allow_auto_rel_rot));
+    }
+    return out;
+}
+
+void extract_parts_and_props(
+    const std::vector<std::shared_ptr<const CompiledPart>>& compiled,
+    std::vector<Part>& parts_out,
+    std::vector<MassProperties>& props_out) {
+    parts_out.clear();
+    props_out.clear();
+    parts_out.reserve(compiled.size());
+    props_out.reserve(compiled.size());
+    for (const auto& cp : compiled) {
+        parts_out.push_back(cp->part);
+        props_out.push_back(cp->props);
+    }
+}
+
 json normalize_sim_wrapper(const json& simulation_config) {
     if (simulation_config.is_null() || simulation_config.empty())
         return default_simulation_config();
     json wrapper = json::object();
+    json saved_assembly_limits;
+    bool has_assembly_limits = false;
     if (simulation_config.contains("simulation")) {
         wrapper["simulation"] = simulation_config.at("simulation");
         if (simulation_config.contains("trajectory_limits"))
@@ -788,12 +1069,20 @@ json normalize_sim_wrapper(const json& simulation_config) {
             wrapper["target_alpha_rad_s2"] = simulation_config.at("target_alpha_rad_s2");
         if (simulation_config.contains("observation_hz"))
             wrapper["observation_hz"] = simulation_config.at("observation_hz");
+        if (simulation_config.contains("assembly_limits")) {
+            validate_assembly_limits_json(simulation_config.at("assembly_limits"));
+            saved_assembly_limits = simulation_config.at("assembly_limits");
+            has_assembly_limits = true;
+        }
     } else {
         wrapper["simulation"] = simulation_config;
     }
     json probe = wrapper;
     probe["design"] = json::object();
     validate_request(probe);
+    if (has_assembly_limits) {
+        wrapper["assembly_limits"] = std::move(saved_assembly_limits);
+    }
     return wrapper;
 }
 
@@ -852,7 +1141,8 @@ std::shared_ptr<CompiledPart> rekey_compiled_part(const CompiledPart& src, const
 }
 
 json build_assembly_view_data(const json& input, std::size_t revision, std::size_t max_geom_rev,
-                              const std::vector<std::shared_ptr<const CompiledPart>>& parts) {
+                              const std::vector<std::shared_ptr<const CompiledPart>>& parts,
+                              const TopologyReport& topology) {
     const auto& design = input.at("design");
     const auto& sim = input.at("simulation");
     const std::string dfp = fingerprint(design);
@@ -885,7 +1175,8 @@ json build_assembly_view_data(const json& input, std::size_t revision, std::size
         {"parts_geometry", std::move(parts_geom)},
         {"parts_mesh", std::move(parts_mesh)},
         {"assembly_geometry_key", fingerprint(key_list)},
-        {"assembly_bom", compute_assembly_bom(design, revision, dfp, parts, /*sample_mode=*/false)}
+        {"assembly_bom", compute_assembly_bom(design, revision, dfp, parts, /*sample_mode=*/false)},
+        {"assembly_topology", topology_to_json(topology)}
     };
     if (revision > 1) {
         data["revision_fingerprint"] = fingerprint({revision, efp});
@@ -914,7 +1205,8 @@ json run(const json& input, const PreparedView* view, const Publish& publish, st
                 design.merge_patch(edit);
             }
             if (design.is_object() &&
-                (design.contains("parts") || design.contains("frame_part_id") || design.contains("bom"))) {
+                (design.contains("parts") || design.contains("frame_part_id") ||
+                 design.contains("bom") || design.contains("connections"))) {
                 throw std::invalid_argument(
                     "单件重力试摆仅支持单个带轴零件，明确拒绝多零件/装配输入（严禁静默只计算第一件）");
             }
@@ -1019,6 +1311,21 @@ json default_simulation_config() {
     };
 }
 
+json default_assembly_limits() {
+    return {
+        {"joint_residual_mm", 0.01},
+        {"loop_residual_mm", 0.01},
+        {"fixed_pos_error_mm", 0.01},
+        {"fixed_angle_error_deg", 0.01},
+        {"out_of_plane_mm", 1e-4},
+        {"out_of_plane_deg", 1e-4},
+        {"frame_drift_mm", 1e-9},
+        {"energy_fraction", 0.005},
+        {"half_step_com_diff_mm", 0.10},
+        {"half_step_angle_diff_deg", 0.10}
+    };
+}
+
 json parse_strict_json(std::string_view raw) {
     validate_json_lexemes(raw);
     try {
@@ -1045,7 +1352,8 @@ View prepare_view(const json& input) {
         throw std::invalid_argument("a live view requires a single design without edits");
     const auto& design = input.at("design");
     if (design.is_object() &&
-        (design.contains("parts") || design.contains("frame_part_id") || design.contains("bom"))) {
+        (design.contains("parts") || design.contains("frame_part_id") ||
+         design.contains("bom") || design.contains("connections"))) {
         throw std::invalid_argument(
             "单件实时试摆视图仅支持单个带轴零件，明确拒绝多零件/装配输入（请改用 prepare_assembly_view）");
     }
@@ -1119,7 +1427,7 @@ View prepare_assembly_view(const json& assembly_design, CompileTimings* timings)
 View prepare_assembly_view(const json& assembly_design, const json& simulation_config,
                            CompileTimings* timings) {
     json input = normalize_sim_wrapper(simulation_config);
-    fields(assembly_design, {"parts", "frame_part_id", "bom"});
+    fields(assembly_design, {"parts", "frame_part_id", "bom", "connections"});
     if (!assembly_design.contains("parts") || !assembly_design.at("parts").is_array() ||
         assembly_design.at("parts").empty())
         throw std::invalid_argument("assembly design requires a non-empty parts array");
@@ -1131,15 +1439,18 @@ View prepare_assembly_view(const json& assembly_design, const json& simulation_c
     if (timings) *timings = CompileTimings{};
     std::vector<std::shared_ptr<const CompiledPart>> compiled_parts;
     std::vector<Part> parsed_parts;
+    std::vector<MassProperties> parsed_props;
     std::set<std::string> seen_ids;
     compiled_parts.reserve(assembly_design.at("parts").size());
     parsed_parts.reserve(assembly_design.at("parts").size());
+    parsed_props.reserve(assembly_design.at("parts").size());
 
     for (const auto& pjson : assembly_design.at("parts")) {
         const auto cp = compile_part_artifact(pjson, 1, timings);
         if (!seen_ids.insert(cp->part.id).second)
             throw std::invalid_argument("duplicate part id in assembly: " + cp->part.id);
         parsed_parts.push_back(cp->part);
+        parsed_props.push_back(cp->props);
         compiled_parts.push_back(cp);
     }
     validate_parts_bom_refs(parsed_parts, bom);
@@ -1151,9 +1462,20 @@ View prepare_assembly_view(const json& assembly_design, const json& simulation_c
             throw std::invalid_argument("illegal frame_part_id: part does not exist (" + frame_id + ")");
     }
 
+    std::vector<Connection> parsed_conns;
+    std::set<std::string> seen_conn_ids;
+    if (assembly_design.contains("connections") && !assembly_design.at("connections").is_null()) {
+        parsed_conns = parse_connections_array(assembly_design.at("connections"), parsed_parts, /*allow_auto_rel_rot=*/true);
+        for (const auto& c : parsed_conns) seen_conn_ids.insert(c.id);
+    }
+    const auto topology = validate_connections_and_topology(parsed_parts, parsed_props, frame_id, parsed_conns);
+
     json normalized_design = assembly_design;
     if (!normalized_design.contains("frame_part_id"))
         normalized_design["frame_part_id"] = frame_id.empty() ? json(nullptr) : json(frame_id);
+    if (assembly_design.contains("connections") && !assembly_design.at("connections").is_null()) {
+        normalized_design["connections"] = connections_to_json_array(parsed_conns);
+    }
 
     input["design"] = std::move(normalized_design);
     auto view = std::make_shared<PreparedView>();
@@ -1161,8 +1483,11 @@ View prepare_assembly_view(const json& assembly_design, const json& simulation_c
     view->input = input;
     view->parts = std::move(compiled_parts);
     view->frame_part_id = std::move(frame_id);
+    view->connections = std::move(parsed_conns);
+    view->topology = topology;
     view->issued_part_ids = std::move(seen_ids);
-    view->data = build_assembly_view_data(view->input, 1, 1, view->parts);
+    view->issued_connection_ids = std::move(seen_conn_ids);
+    view->data = build_assembly_view_data(view->input, 1, 1, view->parts, view->topology);
     validate_view(view->input, view->data);
     return view;
 }
@@ -1215,6 +1540,58 @@ bool view_has_part_id(const View& view, const std::string& part_id) {
 std::string view_frame_part_id(const View& view) {
     if (!view) throw std::invalid_argument("missing prepared view");
     return view->frame_part_id;
+}
+
+std::size_t view_connection_count(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    return view->connections.size();
+}
+
+std::vector<std::string> view_connection_ids(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    std::vector<std::string> ids;
+    ids.reserve(view->connections.size());
+    for (const auto& c : view->connections) ids.push_back(c.id);
+    return ids;
+}
+
+std::vector<std::string> view_issued_connection_ids(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    std::set<std::string> all = view->issued_connection_ids;
+    for (const auto& c : view->connections) all.insert(c.id);
+    return std::vector<std::string>(all.begin(), all.end());
+}
+
+std::vector<std::string> view_invalid_connection_ids(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    std::vector<std::string> ids;
+    for (const auto& c : view->connections) {
+        if (c.status == ConnectionStatus::invalid) ids.push_back(c.id);
+    }
+    return ids;
+}
+
+std::vector<std::string> view_connections_for_part(const View& view, const std::string& part_id) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    std::vector<std::string> ids;
+    for (const auto& c : view->connections) {
+        if (c.part_a_id == part_id || c.part_b_id == part_id) ids.push_back(c.id);
+    }
+    return ids;
+}
+
+json view_assembly_topology(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    if (view->state == DesignState::assembly) {
+        return topology_to_json(view->topology);
+    }
+    TopologyReport empty{};
+    empty.part_count = view->parts.size();
+    empty.moving_body_count = view->parts.size();
+    empty.planar_coordinates = static_cast<int>(3 * view->parts.size());
+    empty.gruebler_dof = empty.planar_coordinates;
+    empty.instantaneous_dof = empty.planar_coordinates;
+    return topology_to_json(empty);
 }
 
 json view_assembly_bom(const View& view, bool sample_mode) {
@@ -1325,7 +1702,7 @@ void validate_view(const json& input, const json& data) {
         if (data.contains("geometry") || data.contains("mesh"))
             throw std::invalid_argument("assembly view cannot expose single-part geometry or mesh");
         const auto& design = input.at("design");
-        fields(design, {"parts", "frame_part_id", "bom"});
+        fields(design, {"parts", "frame_part_id", "bom", "connections"});
         if (!design.contains("parts") || !design.at("parts").is_array() || design.at("parts").empty())
             throw std::invalid_argument("assembly design requires non-empty parts array");
         const auto& parts_arr = design.at("parts");
@@ -1340,7 +1717,9 @@ void validate_view(const json& input, const json& data) {
 
         std::set<std::string> seen_ids;
         std::vector<Part> parsed_parts;
+        std::vector<MassProperties> parsed_props;
         parsed_parts.reserve(parts_arr.size());
+        parsed_props.reserve(parts_arr.size());
         json key_list = json::array();
         for (std::size_t i = 0; i < parts_arr.size(); ++i) {
             const auto& pjson = parts_arr.at(i);
@@ -1357,6 +1736,10 @@ void validate_view(const json& input, const json& data) {
                 pg.value("solid_count", 0) != 1 || !pg.value("brep_valid", false) ||
                 pg.at("part_id") != parsed.id || pm.at("part_id") != parsed.id)
                 throw std::invalid_argument("assembly part geometry/mesh identity mismatch");
+            MassProperties mp{};
+            mp.origin_mm = coordinates<3>(pg.at("origin_mm"), "origin_mm");
+            mp.com_m = coordinates<3>(pg.at("local_com_m"), "local_com_m");
+            parsed_props.push_back(mp);
             json core = pg;
             core.erase("part_id");
             if (pm.at("geometry_key") != compute_part_geometry_key(pjson, core, pm))
@@ -1365,15 +1748,20 @@ void validate_view(const json& input, const json& data) {
         }
         if (data.at("assembly_geometry_key") != fingerprint(key_list))
             throw std::invalid_argument("assembly_geometry_key mismatch");
+        std::string frame_id;
         if (design.contains("frame_part_id") && !design.at("frame_part_id").is_null()) {
-            const std::string fid = text(design, "frame_part_id");
-            if (!seen_ids.contains(fid))
-                throw std::invalid_argument("assembly frame_part_id is dangling: " + fid);
+            frame_id = text(design, "frame_part_id");
+            if (!seen_ids.contains(frame_id))
+                throw std::invalid_argument("assembly frame_part_id is dangling: " + frame_id);
         }
         std::optional<BomSpec> bom;
         if (design.contains("bom") && !design.at("bom").is_null())
             bom = parse_bom_spec(design.at("bom"));
         validate_parts_bom_refs(parsed_parts, bom);
+        if (design.contains("connections") && !design.at("connections").is_null()) {
+            const auto parsed_conns = parse_connections_array(design.at("connections"), parsed_parts, /*allow_auto_rel_rot=*/false);
+            (void)validate_connections_and_topology(parsed_parts, parsed_props, frame_id, parsed_conns);
+        }
         if (!data.contains("assembly_bom") || !data.at("assembly_bom").is_object() ||
             data.at("assembly_bom").at("design_revision") != revision ||
             data.at("assembly_bom").at("design_fingerprint") != data.at("design_fingerprint"))
@@ -1406,6 +1794,7 @@ struct History::State {
         json input;
         std::vector<std::shared_ptr<const CompiledPart>> parts;
         std::string frame_part_id;
+        std::vector<Connection> connections;
         std::size_t geometry_revision = 0;
     };
 
@@ -1413,11 +1802,13 @@ struct History::State {
     Entry current_entry;
     std::vector<Entry> past, future;
     std::set<std::string> issued_part_ids;
+    std::set<std::string> issued_connection_ids;
     std::string archive_origin;
     std::size_t revision_serial = 1;
     std::size_t geom_serial = 0;
     std::size_t part_serial = 0;
     std::size_t hinge_serial = 0;
+    std::size_t conn_serial = 0;
 
     static std::size_t parse_serial(const std::string& id, std::string_view prefix) {
         if (!id.starts_with(prefix)) return 0;
@@ -1434,7 +1825,9 @@ struct History::State {
         current_entry.input = current->input;
         current_entry.parts = current->parts;
         current_entry.frame_part_id = current->frame_part_id;
+        current_entry.connections = current->connections;
         issued_part_ids = current->issued_part_ids;
+        issued_connection_ids = current->issued_connection_ids;
         archive_origin = current->archive_origin;
         revision_serial = current->data.at("revision").get<std::size_t>();
         if (current->state == DesignState::assembly) {
@@ -1443,6 +1836,9 @@ struct History::State {
             for (const auto& cp : current->parts) {
                 geom_serial = std::max(geom_serial, cp->geometry_revision);
                 issued_part_ids.insert(cp->part.id);
+            }
+            for (const auto& c : current->connections) {
+                issued_connection_ids.insert(c.id);
             }
         } else if (current->state != DesignState::empty) {
             const auto& cp = current->single_part();
@@ -1457,18 +1853,25 @@ struct History::State {
         for (const auto& id : issued_part_ids) {
             part_serial = std::max(part_serial, parse_serial(id, "part-"));
         }
+        for (const auto& id : issued_connection_ids) {
+            conn_serial = std::max(conn_serial, parse_serial(id, "conn-"));
+        }
     }
 
     static View materialize(const Entry& entry, std::size_t next_revision,
                             const std::set<std::string>& issued_ids,
+                            const std::set<std::string>& issued_conn_ids,
                             const std::string& origin) {
         auto view = std::make_shared<PreparedView>();
         view->state = entry.state;
         view->input = entry.input;
         view->parts = entry.parts;
         view->frame_part_id = entry.frame_part_id;
+        view->connections = entry.connections;
         view->issued_part_ids = issued_ids;
         for (const auto& cp : entry.parts) view->issued_part_ids.insert(cp->part.id);
+        view->issued_connection_ids = issued_conn_ids;
+        for (const auto& c : entry.connections) view->issued_connection_ids.insert(c.id);
         view->archive_origin = origin;
         const auto& design = view->input.at("design");
         const auto& sim = view->input.at("simulation");
@@ -1488,8 +1891,12 @@ struct History::State {
                     fingerprint({next_revision, view->data.at("experiment_fingerprint")});
             }
         } else if (entry.state == DesignState::assembly) {
+            std::vector<Part> p_list;
+            std::vector<MassProperties> mp_list;
+            extract_parts_and_props(entry.parts, p_list, mp_list);
+            view->topology = analyze_assembly_topology(p_list, mp_list, entry.frame_part_id, entry.connections);
             view->data = build_assembly_view_data(view->input, next_revision,
-                                                  entry.geometry_revision, entry.parts);
+                                                  entry.geometry_revision, entry.parts, view->topology);
         } else {
             const auto& c = *entry.parts.at(0);
             view->data = {
@@ -1515,7 +1922,7 @@ struct History::State {
 
     void commit_entry(Entry next, std::vector<Entry>& reverse) {
         const auto next_rev = revision_serial + 1;
-        auto view = materialize(next, next_rev, issued_part_ids, archive_origin);
+        auto view = materialize(next, next_rev, issued_part_ids, issued_connection_ids, archive_origin);
         // All validation and allocations finished before exposing the new view.
         reverse.push_back(current_entry);
         current_entry = std::move(next);
@@ -1546,6 +1953,16 @@ std::string History::next_part_id() const {
 std::string History::next_hinge_id() const {
     if (!state) throw std::invalid_argument("history not initialized");
     return std::format("pin-{:02}", state->hinge_serial + 1);
+}
+
+std::string History::next_connection_id() const {
+    if (!state) throw std::invalid_argument("history not initialized");
+    auto n = state->conn_serial + 1;
+    std::string id;
+    do {
+        id = std::format("conn-{:02}", n++);
+    } while (state->issued_connection_ids.contains(id));
+    return id;
 }
 
 struct PreparedPartCommit::Impl {
@@ -1618,6 +2035,7 @@ PreparedPartCommit History::prepare_add_part(const View& base, const View& candi
     next.parts = state->current_entry.parts;
     next.parts.push_back(compiled);
     next.frame_part_id = state->current_entry.frame_part_id;
+    next.connections = state->current_entry.connections;
     next.geometry_revision = next_geom_rev;
 
     json parts_arr = json::array();
@@ -1629,6 +2047,9 @@ PreparedPartCommit History::prepare_add_part(const View& base, const View& candi
     if (state->current_entry.state == DesignState::assembly &&
         state->current_entry.input.at("design").contains("bom")) {
         next_design["bom"] = state->current_entry.input.at("design").at("bom");
+    }
+    if (!next.connections.empty()) {
+        next_design["connections"] = connections_to_json_array(next.connections);
     }
     next.input["design"] = std::move(next_design);
 
@@ -1723,6 +2144,7 @@ PreparedPartCommit History::prepare_delete_part(const View& base, const std::str
         next.input["design"] = json::object();
         next.parts.clear();
         next.frame_part_id.clear();
+        next.connections.clear();
         next.geometry_revision = 0;
     } else {
         next.state = DesignState::assembly;
@@ -1730,6 +2152,14 @@ PreparedPartCommit History::prepare_delete_part(const View& base, const std::str
         next.frame_part_id = (state->current_entry.frame_part_id == part_id)
             ? std::string{}
             : state->current_entry.frame_part_id;
+        // Remove connections referencing the deleted part (zero dangling references);
+        // their IDs remain permanently retired in issued_connection_ids and undo restores all!
+        next.connections.clear();
+        for (const auto& c : state->current_entry.connections) {
+            if (c.part_a_id != part_id && c.part_b_id != part_id) {
+                next.connections.push_back(c);
+            }
+        }
         std::size_t max_gr = 1;
         json parts_arr = json::array();
         for (const auto& cp : next.parts) {
@@ -1744,6 +2174,9 @@ PreparedPartCommit History::prepare_delete_part(const View& base, const std::str
         if (state->current_entry.state == DesignState::assembly &&
             state->current_entry.input.at("design").contains("bom")) {
             next_design["bom"] = state->current_entry.input.at("design").at("bom");
+        }
+        if (!next.connections.empty()) {
+            next_design["connections"] = connections_to_json_array(next.connections);
         }
         next.input["design"] = std::move(next_design);
     }
@@ -1780,6 +2213,7 @@ PreparedPartCommit History::prepare_set_frame(const View& base, const std::strin
     next.input = state->current_entry.input;
     next.parts = state->current_entry.parts;
     next.frame_part_id = part_id;
+    next.connections = state->current_entry.connections;
     std::size_t max_gr = 1;
     json parts_arr = json::array();
     for (const auto& cp : next.parts) {
@@ -1794,6 +2228,9 @@ PreparedPartCommit History::prepare_set_frame(const View& base, const std::strin
     if (state->current_entry.state == DesignState::assembly &&
         state->current_entry.input.at("design").contains("bom")) {
         next_design["bom"] = state->current_entry.input.at("design").at("bom");
+    }
+    if (!next.connections.empty()) {
+        next_design["connections"] = connections_to_json_array(next.connections);
     }
     next.input["design"] = std::move(next_design);
 
@@ -1826,6 +2263,7 @@ PreparedPartCommit History::prepare_set_bom(const View& base, const json& bom_do
     next.input = state->current_entry.input;
     next.parts = state->current_entry.parts;
     next.frame_part_id = state->current_entry.frame_part_id;
+    next.connections = state->current_entry.connections;
     std::size_t max_gr = 1;
     json parts_arr = json::array();
     for (const auto& cp : next.parts) {
@@ -1838,6 +2276,9 @@ PreparedPartCommit History::prepare_set_bom(const View& base, const json& bom_do
         {"frame_part_id", next.frame_part_id.empty() ? json(nullptr) : json(next.frame_part_id)}
     };
     if (!bom_doc.is_null()) next_design["bom"] = bom_doc;
+    if (!next.connections.empty()) {
+        next_design["connections"] = connections_to_json_array(next.connections);
+    }
     if (state->current_entry.state == DesignState::assembly &&
         state->current_entry.input.at("design") == next_design)
         throw std::invalid_argument("BOM unchanged");
@@ -1879,6 +2320,347 @@ void History::set_frame(const View& base, const std::string& part_id) {
 
 void History::set_bom(const View& base, const json& bom_doc) {
     publish_part_commit(prepare_set_bom(base, bom_doc));
+}
+
+PreparedPartCommit History::prepare_add_connection(
+    const View& base, const json& conn_doc,
+    const AddConnectionOptions& options, CompileTimings* timings) const {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    if (base->state != DesignState::assembly || base->parts.size() < 2)
+        throw std::invalid_argument("建立连接需要至少 2 个不同零件的装配视图");
+    if (!conn_doc.is_object())
+        throw std::invalid_argument("连接定义必须为 JSON 对象");
+
+    std::string conn_id;
+    if (conn_doc.contains("id")) {
+        conn_id = text(conn_doc, "id");
+        if (state->issued_connection_ids.contains(conn_id) || base->find_connection(conn_id) != nullptr) {
+            throw std::invalid_argument("重复或复用了历史连接 ID：" + conn_id);
+        }
+    } else {
+        conn_id = next_connection_id();
+    }
+
+    auto next_parts = state->current_entry.parts;
+    std::size_t next_geom_serial = state->geom_serial;
+    std::size_t max_gr = state->current_entry.geometry_revision;
+
+    if (options.align_part_b) {
+        if (!conn_doc.contains("part_a_id") || !conn_doc.contains("part_b_id") ||
+            !conn_doc.contains("local_anchor_a_mm") || !conn_doc.contains("local_anchor_b_mm")) {
+            throw std::invalid_argument("对齐连接缺少 part_a_id / part_b_id / 局部连接点");
+        }
+        const std::string aid = text(conn_doc, "part_a_id");
+        const std::string bid = text(conn_doc, "part_b_id");
+        if (aid == bid) throw std::invalid_argument("禁止同件自连：" + aid);
+        std::size_t idx_a = next_parts.size(), idx_b = next_parts.size();
+        for (std::size_t i = 0; i < next_parts.size(); ++i) {
+            if (next_parts[i]->part.id == aid) idx_a = i;
+            if (next_parts[i]->part.id == bid) idx_b = i;
+        }
+        if (idx_a == next_parts.size()) throw std::invalid_argument("未知零件 part_a_id：" + aid);
+        if (idx_b == next_parts.size()) throw std::invalid_argument("未知零件 part_b_id：" + bid);
+        const Vec3 la = coordinates<3>(conn_doc.at("local_anchor_a_mm"), "local_anchor_a_mm");
+        const Vec3 lb = coordinates<3>(conn_doc.at("local_anchor_b_mm"), "local_anchor_b_mm");
+        const Vec3 wa = pose_local_to_world_mm(next_parts[idx_a]->part.pose, la);
+        const Vec3 wb = pose_local_to_world_mm(next_parts[idx_b]->part.pose, lb);
+        const Vec3 delta{wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]};
+        if (std::hypot(delta[0], delta[1], delta[2]) > 1e-12) {
+            if (bid == base->frame_part_id) {
+                throw std::invalid_argument("禁止自动平移机架零件 " + bid + "，请改为对齐另一件或调整机架");
+            }
+            const auto& old_cp = *next_parts[idx_b];
+            json moved_pjson = old_cp.part_json;
+            const Vec3 new_pos{
+                old_cp.part.pose.position_mm[0] + delta[0],
+                old_cp.part.pose.position_mm[1] + delta[1],
+                old_cp.part.pose.position_mm[2] + delta[2]
+            };
+            for (double c : new_pos) {
+                if (!std::isfinite(c)) throw std::invalid_argument("对齐后零件位姿溢出");
+            }
+            moved_pjson["pose"] = {
+                {"position_mm", {exact_json_number(new_pos[0]), exact_json_number(new_pos[1]),
+                                 exact_json_number(new_pos[2])}},
+                {"rotation_deg", exact_json_number(old_cp.part.pose.rotation_deg)}
+            };
+            ++next_geom_serial;
+            auto moved_cp = compile_part_artifact(moved_pjson, next_geom_serial, timings);
+            moved_cp->thickness_source = old_cp.thickness_source;
+            next_parts[idx_b] = moved_cp;
+            max_gr = std::max(max_gr, next_geom_serial);
+
+            // Reject if translating part_b would break any existing valid connection on part_b!
+            std::unordered_map<std::string, const Part*> pmap;
+            for (const auto& cp : next_parts) pmap.emplace(cp->part.id, &cp->part);
+            for (const auto& existing : state->current_entry.connections) {
+                if (existing.status == ConnectionStatus::valid &&
+                    (existing.part_a_id == bid || existing.part_b_id == bid)) {
+                    const auto r = check_connection_geometry_reason(
+                        existing, *pmap.at(existing.part_a_id), *pmap.at(existing.part_b_id));
+                    if (!r.empty()) {
+                        throw std::invalid_argument(
+                            "平移件 B 对齐会破坏既有连接 " + existing.id + "（" + r + "），请手动调整位姿");
+                    }
+                }
+            }
+        }
+    }
+
+    std::vector<Part> parsed_parts;
+    std::vector<MassProperties> parsed_props;
+    extract_parts_and_props(next_parts, parsed_parts, parsed_props);
+    std::unordered_map<std::string, const Part*> part_map;
+    for (const auto& p : parsed_parts) part_map.emplace(p.id, &p);
+
+    const Connection new_conn = parse_connection_json(conn_doc, part_map, /*allow_auto_rel_rot=*/true, &conn_id);
+    if (new_conn.status != ConnectionStatus::valid) {
+        throw std::invalid_argument("新建连接必须处于有效状态");
+    }
+    auto next_conns = state->current_entry.connections;
+    next_conns.push_back(new_conn);
+    (void)validate_connections_and_topology(parsed_parts, parsed_props, state->current_entry.frame_part_id, next_conns);
+
+    State::Entry next;
+    next.state = DesignState::assembly;
+    next.input = state->current_entry.input;
+    next.parts = std::move(next_parts);
+    next.frame_part_id = state->current_entry.frame_part_id;
+    next.connections = std::move(next_conns);
+    next.geometry_revision = max_gr;
+
+    json parts_arr = json::array();
+    for (const auto& cp : next.parts) parts_arr.push_back(cp->part_json);
+    json next_design{
+        {"parts", std::move(parts_arr)},
+        {"frame_part_id", next.frame_part_id.empty() ? json(nullptr) : json(next.frame_part_id)},
+        {"connections", connections_to_json_array(next.connections)}
+    };
+    if (state->current_entry.input.at("design").contains("bom")) {
+        next_design["bom"] = state->current_entry.input.at("design").at("bom");
+    }
+    next.input["design"] = std::move(next_design);
+
+    auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->owner = state;
+    impl->base = base;
+    impl->successor = std::make_shared<State>(*state);
+    auto& after = *impl->successor;
+    after.issued_connection_ids.insert(conn_id);
+    after.conn_serial = std::max(after.conn_serial + 1, State::parse_serial(conn_id, "conn-"));
+    after.geom_serial = next_geom_serial;
+    after.future.clear();
+    after.commit_entry(std::move(next), after.past);
+    impl->view = after.current;
+    return PreparedPartCommit{std::move(impl)};
+}
+
+PreparedPartCommit History::prepare_update_connection(
+    const View& base, const std::string& conn_id, const json& conn_doc,
+    const AddConnectionOptions& options, CompileTimings* timings) const {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    if (base->state != DesignState::assembly)
+        throw std::invalid_argument("当前不是装配视图，无法修改连接");
+    if (!conn_doc.is_object())
+        throw std::invalid_argument("连接定义必须为 JSON 对象");
+
+    std::size_t target_idx = state->current_entry.connections.size();
+    for (std::size_t i = 0; i < state->current_entry.connections.size(); ++i) {
+        if (state->current_entry.connections[i].id == conn_id) {
+            target_idx = i;
+            break;
+        }
+    }
+    if (target_idx == state->current_entry.connections.size()) {
+        throw std::invalid_argument("未知连接 ID，无法修改：" + conn_id);
+    }
+
+    auto next_parts = state->current_entry.parts;
+    std::size_t next_geom_serial = state->geom_serial;
+    std::size_t max_gr = state->current_entry.geometry_revision;
+
+    if (options.align_part_b) {
+        if (!conn_doc.contains("part_a_id") || !conn_doc.contains("part_b_id") ||
+            !conn_doc.contains("local_anchor_a_mm") || !conn_doc.contains("local_anchor_b_mm")) {
+            throw std::invalid_argument("对齐更新连接缺少 part_a_id / part_b_id / 局部连接点");
+        }
+        const std::string aid = text(conn_doc, "part_a_id");
+        const std::string bid = text(conn_doc, "part_b_id");
+        if (aid == bid) throw std::invalid_argument("禁止同件自连：" + aid);
+        std::size_t idx_a = next_parts.size(), idx_b = next_parts.size();
+        for (std::size_t i = 0; i < next_parts.size(); ++i) {
+            if (next_parts[i]->part.id == aid) idx_a = i;
+            if (next_parts[i]->part.id == bid) idx_b = i;
+        }
+        if (idx_a == next_parts.size()) throw std::invalid_argument("未知零件 part_a_id：" + aid);
+        if (idx_b == next_parts.size()) throw std::invalid_argument("未知零件 part_b_id：" + bid);
+        const Vec3 la = coordinates<3>(conn_doc.at("local_anchor_a_mm"), "local_anchor_a_mm");
+        const Vec3 lb = coordinates<3>(conn_doc.at("local_anchor_b_mm"), "local_anchor_b_mm");
+        const Vec3 wa = pose_local_to_world_mm(next_parts[idx_a]->part.pose, la);
+        const Vec3 wb = pose_local_to_world_mm(next_parts[idx_b]->part.pose, lb);
+        const Vec3 delta{wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]};
+        if (std::hypot(delta[0], delta[1], delta[2]) > 1e-12) {
+            if (bid == base->frame_part_id) {
+                throw std::invalid_argument("禁止自动平移机架零件 " + bid);
+            }
+            const auto& old_cp = *next_parts[idx_b];
+            json moved_pjson = old_cp.part_json;
+            const Vec3 new_pos{
+                old_cp.part.pose.position_mm[0] + delta[0],
+                old_cp.part.pose.position_mm[1] + delta[1],
+                old_cp.part.pose.position_mm[2] + delta[2]
+            };
+            for (double c : new_pos) {
+                if (!std::isfinite(c)) throw std::invalid_argument("对齐后零件位姿溢出");
+            }
+            moved_pjson["pose"] = {
+                {"position_mm", {exact_json_number(new_pos[0]), exact_json_number(new_pos[1]),
+                                 exact_json_number(new_pos[2])}},
+                {"rotation_deg", exact_json_number(old_cp.part.pose.rotation_deg)}
+            };
+            ++next_geom_serial;
+            auto moved_cp = compile_part_artifact(moved_pjson, next_geom_serial, timings);
+            moved_cp->thickness_source = old_cp.thickness_source;
+            next_parts[idx_b] = moved_cp;
+            max_gr = std::max(max_gr, next_geom_serial);
+
+            std::unordered_map<std::string, const Part*> pmap;
+            for (const auto& cp : next_parts) pmap.emplace(cp->part.id, &cp->part);
+            for (std::size_t i = 0; i < state->current_entry.connections.size(); ++i) {
+                if (i == target_idx) continue;
+                const auto& existing = state->current_entry.connections[i];
+                if (existing.status == ConnectionStatus::valid &&
+                    (existing.part_a_id == bid || existing.part_b_id == bid)) {
+                    const auto r = check_connection_geometry_reason(
+                        existing, *pmap.at(existing.part_a_id), *pmap.at(existing.part_b_id));
+                    if (!r.empty()) {
+                        throw std::invalid_argument(
+                            "平移件 B 对齐会破坏其他有效连接 " + existing.id + "（" + r + "）");
+                    }
+                }
+            }
+        }
+    }
+
+    std::vector<Part> parsed_parts;
+    std::vector<MassProperties> parsed_props;
+    extract_parts_and_props(next_parts, parsed_parts, parsed_props);
+    std::unordered_map<std::string, const Part*> part_map;
+    for (const auto& p : parsed_parts) part_map.emplace(p.id, &p);
+
+    const Connection updated = parse_connection_json(conn_doc, part_map, /*allow_auto_rel_rot=*/true, &conn_id);
+    if (updated.status != ConnectionStatus::valid) {
+        throw std::invalid_argument("修改/重选后的连接必须有效");
+    }
+    auto next_conns = state->current_entry.connections;
+    next_conns[target_idx] = updated;
+    (void)validate_connections_and_topology(parsed_parts, parsed_props, state->current_entry.frame_part_id, next_conns);
+
+    json parts_arr = json::array();
+    for (const auto& cp : next_parts) parts_arr.push_back(cp->part_json);
+    json next_design{
+        {"parts", std::move(parts_arr)},
+        {"frame_part_id", state->current_entry.frame_part_id.empty() ? json(nullptr) : json(state->current_entry.frame_part_id)},
+        {"connections", connections_to_json_array(next_conns)}
+    };
+    if (state->current_entry.input.at("design").contains("bom")) {
+        next_design["bom"] = state->current_entry.input.at("design").at("bom");
+    }
+    if (state->current_entry.input.at("design") == next_design) {
+        throw std::invalid_argument("连接未发生任何变更");
+    }
+
+    State::Entry next;
+    next.state = DesignState::assembly;
+    next.input = state->current_entry.input;
+    next.parts = std::move(next_parts);
+    next.frame_part_id = state->current_entry.frame_part_id;
+    next.connections = std::move(next_conns);
+    next.geometry_revision = max_gr;
+    next.input["design"] = std::move(next_design);
+
+    auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->owner = state;
+    impl->base = base;
+    impl->successor = std::make_shared<State>(*state);
+    auto& after = *impl->successor;
+    after.geom_serial = next_geom_serial;
+    after.future.clear();
+    after.commit_entry(std::move(next), after.past);
+    impl->view = after.current;
+    return PreparedPartCommit{std::move(impl)};
+}
+
+PreparedPartCommit History::prepare_delete_connection(const View& base, const std::string& conn_id) const {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    if (base->state != DesignState::assembly)
+        throw std::invalid_argument("当前不是装配视图，无法删除连接");
+
+    std::vector<Connection> remaining;
+    bool found = false;
+    for (const auto& c : state->current_entry.connections) {
+        if (c.id == conn_id) {
+            found = true;
+        } else {
+            remaining.push_back(c);
+        }
+    }
+    if (!found) {
+        throw std::invalid_argument("未知连接 ID，无法删除：" + conn_id);
+    }
+
+    State::Entry next;
+    next.state = DesignState::assembly;
+    next.input = state->current_entry.input;
+    next.parts = state->current_entry.parts;
+    next.frame_part_id = state->current_entry.frame_part_id;
+    next.connections = std::move(remaining);
+    next.geometry_revision = state->current_entry.geometry_revision;
+
+    json parts_arr = json::array();
+    for (const auto& cp : next.parts) parts_arr.push_back(cp->part_json);
+    json next_design{
+        {"parts", std::move(parts_arr)},
+        {"frame_part_id", next.frame_part_id.empty() ? json(nullptr) : json(next.frame_part_id)}
+    };
+    if (state->current_entry.input.at("design").contains("bom")) {
+        next_design["bom"] = state->current_entry.input.at("design").at("bom");
+    }
+    if (!next.connections.empty()) {
+        next_design["connections"] = connections_to_json_array(next.connections);
+    }
+    next.input["design"] = std::move(next_design);
+
+    auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->owner = state;
+    impl->base = base;
+    impl->successor = std::make_shared<State>(*state);
+    auto& after = *impl->successor;
+    // Keep conn_id permanently in issued_connection_ids so deleted IDs are never reused!
+    after.future.clear();
+    after.commit_entry(std::move(next), after.past);
+    impl->view = after.current;
+    return PreparedPartCommit{std::move(impl)};
+}
+
+std::string History::add_connection(const View& base, const json& conn_doc,
+                                    const AddConnectionOptions& options, CompileTimings* timings) {
+    auto prepared = prepare_add_connection(base, conn_doc, options, timings);
+    const auto ids = view_connection_ids(prepared.view());
+    publish_part_commit(prepared);
+    return ids.back();
+}
+
+void History::update_connection(const View& base, const std::string& conn_id, const json& conn_doc,
+                                const AddConnectionOptions& options, CompileTimings* timings) {
+    publish_part_commit(prepare_update_connection(base, conn_id, conn_doc, options, timings));
+}
+
+void History::delete_connection(const View& base, const std::string& conn_id) {
+    publish_part_commit(prepare_delete_connection(base, conn_id));
 }
 
 PreparedPartCommit History::prepare_navigation(bool undo) const {
@@ -2000,7 +2782,88 @@ PartEditResult History::prepare_part_edit(const View& base, const View& candidat
         next.parts = state->current_entry.parts;
         next.parts[target_idx] = compiled;
         next.frame_part_id = state->current_entry.frame_part_id;
+        next.connections = state->current_entry.connections;
         next.geometry_revision = next_geom_rev;
+
+        PartEditResult res{};
+        if (!next.connections.empty()) {
+            std::vector<Part> next_p_list;
+            std::vector<MassProperties> next_mp_list;
+            extract_parts_and_props(next.parts, next_p_list, next_mp_list);
+            std::unordered_map<std::string, const Part*> next_pmap;
+            for (const auto& p : next_p_list) next_pmap.emplace(p.id, &p);
+
+            std::vector<std::string> broken_msgs;
+            for (auto& c : next.connections) {
+                const bool touches_target = (c.part_a_id == cp.id || c.part_b_id == cp.id);
+                const std::string reason = check_connection_geometry_reason(
+                    c, *next_pmap.at(c.part_a_id), *next_pmap.at(c.part_b_id));
+                if (c.status == ConnectionStatus::valid) {
+                    if (reason.empty()) {
+                        if (touches_target) res.preserved_connection_ids.push_back(c.id);
+                    } else if (hinge_policy == HingeEditPolicy::reject_if_invalid) {
+                        throw std::invalid_argument(reason);
+                    } else {
+                        // Never silently rebind local_anchor_a_mm / local_anchor_b_mm / relative_rotation_deg!
+                        c.status = ConnectionStatus::invalid;
+                        c.invalid_reason = reason;
+                        res.invalidated_connection_ids.push_back(c.id);
+                        broken_msgs.push_back(reason);
+                    }
+                } else {
+                    if (!reason.empty()) {
+                        c.invalid_reason = reason;
+                    } else {
+                        // Exact original local reference & pose restored; verify rank before re-validating.
+                        c.status = ConnectionStatus::valid;
+                        c.invalid_reason.clear();
+                        const auto probe_topo = analyze_assembly_topology(
+                            next_p_list, next_mp_list, next.frame_part_id, next.connections);
+                        if (probe_topo.redundant_constraints > 0 ||
+                            (probe_topo.constraint_equations > 0 &&
+                             (!std::isfinite(probe_topo.condition_number) ||
+                              probe_topo.condition_number > connection_max_condition_number))) {
+                            if (hinge_policy == HingeEditPolicy::reject_if_invalid) {
+                                throw std::invalid_argument("恢复连接 " + c.id + " 将导致过约束或奇异构型");
+                            }
+                            c.status = ConnectionStatus::invalid;
+                            c.invalid_reason = "恢复连接将导致过约束或奇异构型，请重选";
+                        } else if (touches_target) {
+                            res.preserved_connection_ids.push_back(c.id);
+                        }
+                    }
+                }
+            }
+            // Check topology of remaining valid connections (e.g., moving into collinear singularity).
+            const auto topo_after = analyze_assembly_topology(
+                next_p_list, next_mp_list, next.frame_part_id, next.connections);
+            if (topo_after.redundant_constraints > 0 ||
+                (topo_after.constraint_equations > 0 &&
+                 (!std::isfinite(topo_after.condition_number) ||
+                  topo_after.condition_number > connection_max_condition_number))) {
+                const std::string sing_msg = std::format(
+                    "零件 {} 改形或移动导致有效连接陷入奇异或过约束（涉及：{}）",
+                    cp.id, format_conflict_list(topo_after.conflicting_connection_ids));
+                if (hinge_policy == HingeEditPolicy::reject_if_invalid) {
+                    throw std::invalid_argument(sing_msg);
+                }
+                for (auto& c : next.connections) {
+                    if (c.status == ConnectionStatus::valid &&
+                        (c.part_a_id == cp.id || c.part_b_id == cp.id)) {
+                        c.status = ConnectionStatus::invalid;
+                        c.invalid_reason = sing_msg;
+                        res.invalidated_connection_ids.push_back(c.id);
+                        broken_msgs.push_back(sing_msg);
+                    }
+                }
+            }
+            if (!broken_msgs.empty()) {
+                for (std::size_t i = 0; i < broken_msgs.size(); ++i) {
+                    if (i) res.connection_diagnostic += "；";
+                    res.connection_diagnostic += broken_msgs[i];
+                }
+            }
+        }
 
         json parts_arr = json::array();
         for (const auto& item : next.parts) parts_arr.push_back(item->part_json);
@@ -2010,6 +2873,9 @@ PartEditResult History::prepare_part_edit(const View& base, const View& candidat
         };
         if (state->current_entry.input.at("design").contains("bom")) {
             next_design["bom"] = state->current_entry.input.at("design").at("bom");
+        }
+        if (!next.connections.empty()) {
+            next_design["connections"] = connections_to_json_array(next.connections);
         }
         next.input["design"] = std::move(next_design);
 
@@ -2022,7 +2888,6 @@ PartEditResult History::prepare_part_edit(const View& base, const View& candidat
         after.commit_entry(std::move(next), after.past);
         after.geom_serial = next_geom_rev;
         impl->view = after.current;
-        PartEditResult res{};
         res.commit = PreparedPartCommit{std::move(impl)};
         return res;
     }
@@ -2364,13 +3229,13 @@ View prepare_pivot_candidate(const View& base, Vec3 pivot_mm) {
 View History::peek_undo() const {
     if (!can_undo()) return {};
     return State::materialize(state->past.back(), state->revision_serial + 1,
-                              state->issued_part_ids, state->archive_origin);
+                              state->issued_part_ids, state->issued_connection_ids, state->archive_origin);
 }
 
 View History::peek_redo() const {
     if (!can_redo()) return {};
     return State::materialize(state->future.back(), state->revision_serial + 1,
-                              state->issued_part_ids, state->archive_origin);
+                              state->issued_part_ids, state->issued_connection_ids, state->archive_origin);
 }
 
 bool History::undo() {
@@ -2398,6 +3263,191 @@ json run_experiment(const View& view, const Publish& publish, std::stop_token st
     if (view->state != DesignState::hinged)
         throw std::invalid_argument("trial requires a part and a hinge");
     return run(view->input, view.get(), publish, stop);
+}
+
+namespace {
+
+json serialize_assembly_snapshot(const AssemblySnapshot& s) {
+    json bodies = json::object();
+    for (const auto& b : s.bodies) {
+        bodies[b.part_id] = {
+            {"com_m", b.com_m},
+            {"rotation_wxyz", b.rotation_wxyz},
+            {"velocity_m_s", b.velocity_m_s},
+            {"omega_body_rad_s", b.omega_body_rad_s}
+        };
+    }
+    return {
+        {"time_us", s.time_ns / 1000.0},
+        {"bodies", std::move(bodies)}
+    };
+}
+
+json run_assembly_impl(
+    const json& input,
+    const PreparedView* view,
+    const PublishAssembly& publish,
+    std::stop_token stop) {
+    json report{{"mode", "assembly"}, {"records", json::array()}};
+    const std::size_t revision = view ? view->data.at("revision").get<std::size_t>() : 1;
+    try {
+        fields(input, {"design", "simulation", "observation_hz", "trajectory_limits", "assembly_limits"});
+        const auto simulation = parse_simulation(input.at("simulation"));
+        if (simulation.gravity_m_s2[2] != 0.0) {
+            throw std::invalid_argument(
+                "M2.5 平面多体动力学不支持非零 Z 方向重力分量（gravity_m_s2[2] != 0），禁止静默忽略");
+        }
+        if (input.contains("observation_hz")) {
+            const int hz = count(input, "observation_hz", 1'000'000);
+            observation_count(simulation.step_ns * simulation.steps, hz);
+        }
+        json limits = default_assembly_limits();
+        if (input.contains("assembly_limits")) {
+            validate_assembly_limits_json(input.at("assembly_limits"));
+            limits.update(input.at("assembly_limits"));
+        }
+
+        const auto& design = input.at("design");
+        fields(design, {"parts", "frame_part_id", "bom", "connections"});
+        if (!design.contains("parts") || !design.at("parts").is_array() || design.at("parts").empty()) {
+            throw std::invalid_argument("多体装配试动缺少非空 design.parts");
+        }
+
+        std::vector<Part> parsed_parts;
+        std::vector<MassProperties> parsed_props;
+        std::string frame_id;
+        std::vector<Connection> conns;
+
+        if (view) {
+            if (view->state != DesignState::assembly) {
+                throw std::invalid_argument("run_assembly_experiment 仅支持 assembly 视图");
+            }
+            extract_parts_and_props(view->parts, parsed_parts, parsed_props);
+            frame_id = view->frame_part_id;
+            conns = view->connections;
+        } else {
+            std::set<std::string> seen_ids;
+            for (const auto& pjson : design.at("parts")) {
+                const auto cp = compile_part_artifact(pjson, 1, nullptr);
+                if (!seen_ids.insert(cp->part.id).second) {
+                    throw std::invalid_argument("duplicate part id in assembly: " + cp->part.id);
+                }
+                parsed_parts.push_back(cp->part);
+                parsed_props.push_back(cp->props);
+            }
+            std::optional<BomSpec> bom;
+            if (design.contains("bom") && !design.at("bom").is_null())
+                bom = parse_bom_spec(design.at("bom"));
+            validate_parts_bom_refs(parsed_parts, bom);
+            if (design.contains("frame_part_id") && !design.at("frame_part_id").is_null()) {
+                frame_id = text(design, "frame_part_id");
+                if (!seen_ids.contains(frame_id))
+                    throw std::invalid_argument("illegal frame_part_id: " + frame_id);
+            }
+            if (design.contains("connections") && !design.at("connections").is_null()) {
+                conns = parse_connections_array(design.at("connections"), parsed_parts, /*allow_auto_rel_rot=*/true);
+            }
+        }
+
+        if (conns.empty()) {
+            throw std::invalid_argument("多体连接试动需要至少一条有效连接（请先建立固定连接或旋转副）");
+        }
+        std::vector<std::string> invalid_ids;
+        for (const auto& c : conns) {
+            if (c.status != ConnectionStatus::valid) invalid_ids.push_back(c.id);
+        }
+        if (!invalid_ids.empty()) {
+            throw std::invalid_argument(
+                "存在失效连接（" + format_conflict_list(invalid_ids) + "），必须先重选连接点或删除后再试动");
+        }
+
+        const auto topology = validate_connections_and_topology(parsed_parts, parsed_props, frame_id, conns);
+        report["topology"] = topology_to_json(topology);
+
+        std::vector<AssemblyBodyInput> body_inputs;
+        body_inputs.reserve(parsed_parts.size());
+        for (std::size_t i = 0; i < parsed_parts.size(); ++i) {
+            body_inputs.push_back({parsed_parts[i], parsed_props[i], parsed_parts[i].id == frame_id});
+        }
+
+        const auto& config = input.at("simulation");
+        json record{
+            {"revision", revision},
+            {"design_fingerprint", fingerprint(design)},
+            {"simulation_fingerprint", fingerprint(config)},
+            {"experiment_fingerprint", fingerprint(input)},
+            {"frame", "world_xy_midplane_z0"},
+            {"clock", {{"requested_step_us", config.at("step_us")},
+                       {"actual_step_us", simulation.step_ns / 1000}}},
+            {"backend", {{"name", "Project Chrono"}, {"version", CHRONO_VERSION},
+                         {"solver", "SparseQR"}, {"integrator", "HHT"}, {"alpha", -0.05}}},
+            {"snapshots", json::array()}
+        };
+
+        std::vector<AssemblySnapshot> snapshots;
+        try {
+            release_assembly(body_inputs, conns, simulation, snapshots, stop, [&](const AssemblySnapshot& s) {
+                if (publish) {
+                    AssemblyFrame frame{};
+                    frame.time_ns = s.time_ns;
+                    frame.bodies.reserve(s.bodies.size());
+                    for (const auto& b : s.bodies) {
+                        frame.bodies.push_back({b.part_id, b.com_m, b.rotation_wxyz});
+                    }
+                    if (!publish(frame)) throw Cancelled{};
+                }
+            });
+            if (stop.stop_requested()) throw Cancelled{};
+        } catch (const std::exception&) {
+            record["status"] = "computation_failed";
+            for (const auto& s : snapshots) record["snapshots"].push_back(serialize_assembly_snapshot(s));
+            if (!snapshots.empty()) record["last_valid_snapshot"] = serialize_assembly_snapshot(snapshots.back());
+            report["records"].push_back(std::move(record));
+            throw;
+        }
+
+        for (const auto& s : snapshots) record["snapshots"].push_back(serialize_assembly_snapshot(s));
+        record["clock"]["end_us"] = snapshots.back().time_ns / 1000.0;
+        record["status"] = "completed";
+        report["records"].push_back(std::move(record));
+
+        json traj = check_assembly_trajectory(body_inputs, conns, topology, simulation, snapshots, limits, stop);
+        if (stop.stop_requested()) throw Cancelled{};
+        traj["revision"] = revision;
+        const std::string traj_status = traj.value("status", "incomplete");
+        report["evaluation"] = {
+            {"revision", revision},
+            {"status", traj_status},
+            {"dof", topology.instantaneous_dof},
+            {"has_closed_loop", topology.has_closed_loop}
+        };
+        report["trajectory"] = std::move(traj);
+    } catch (const std::exception& error) {
+        if (dynamic_cast<const Cancelled*>(&error) && !report["records"].empty()) {
+            auto& cancelled = report["records"].back();
+            cancelled["status"] = "cancelled";
+            if (!cancelled["snapshots"].empty())
+                cancelled["last_valid_snapshot"] = cancelled["snapshots"].back();
+        }
+        report["diagnostic"] = error.what();
+        report["evaluation"] = {{"revision", revision}, {"status", "incomplete"}};
+        report["trajectory"] = {{"revision", revision}, {"status", "incomplete"}};
+    }
+    return report;
+}
+
+}  // namespace
+
+json run_assembly_experiment(const View& view, const PublishAssembly& publish, std::stop_token stop) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    if (view->state != DesignState::assembly) {
+        throw std::invalid_argument("多体装配试动需要 assembly 视图");
+    }
+    return run_assembly_impl(view->input, view.get(), publish, stop);
+}
+
+json run_assembly_experiment(const json& input) {
+    return run_assembly_impl(input, nullptr, {}, {});
 }
 
 namespace {
@@ -2610,9 +3660,20 @@ json serialize_work_archive(const View& view, const std::string& work_id,
         validate_archive_v2_provenance(prov, parsed_parts, /*require_all=*/true);
 
         const json issued_arr = std::vector<std::string>(all_issued.begin(), all_issued.end());
+        std::set<std::string> all_issued_conns = view->issued_connection_ids;
+        for (const auto& c : view->connections) all_issued_conns.insert(c.id);
+        const bool write_v3 = !view->connections.empty() || !all_issued_conns.empty();
+        if (write_v3) {
+            archive_design["connections"] = connections_to_json_array(view->connections);
+        }
+        json integrity_obj{
+            {"design_fingerprint", fingerprint(archive_design)},
+            {"simulation_fingerprint", fingerprint(sim)},
+            {"issued_part_ids_fingerprint", fingerprint(issued_arr)}
+        };
         json doc{
             {"format", "genesis.work"},
-            {"format_version", 2},
+            {"format_version", write_v3 ? 3 : 2},
             {"work_id", work_id},
             {"saved_from_session_id", session_id},
             {"saved_revision", data.at("revision").get<std::size_t>()},
@@ -2624,12 +3685,15 @@ json serialize_work_archive(const View& view, const std::string& work_id,
             {"design", archive_design},
             {"simulation", sim},
             {"provenance", prov},
-            {"integrity", {
-                {"design_fingerprint", fingerprint(archive_design)},
-                {"simulation_fingerprint", fingerprint(sim)},
-                {"issued_part_ids_fingerprint", fingerprint(issued_arr)}
-            }}
+            {"integrity", std::move(integrity_obj)}
         };
+        if (write_v3) {
+            const json issued_conn_arr = std::vector<std::string>(all_issued_conns.begin(), all_issued_conns.end());
+            doc["issued_connection_ids"] = issued_conn_arr;
+            doc["integrity"]["issued_connection_ids_fingerprint"] = fingerprint(issued_conn_arr);
+            if (view->input.contains("assembly_limits"))
+                doc["assembly_limits"] = view->input.at("assembly_limits");
+        }
         if (view->input.contains("trajectory_limits"))
             doc["trajectory_limits"] = view->input.at("trajectory_limits");
         return doc;
@@ -2769,8 +3833,9 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         throw std::invalid_argument("存档根节点必须是 JSON 对象");
     fields(doc, {"format", "format_version", "work_id", "saved_from_session_id",
                  "saved_revision", "saved_geometry_revision", "saved_part_geometry_revisions",
-                 "issued_part_ids", "units", "design_state", "design", "simulation",
-                 "trajectory_limits", "provenance", "integrity"});
+                 "issued_part_ids", "issued_connection_ids", "units", "design_state",
+                 "design", "simulation", "trajectory_limits", "assembly_limits",
+                 "provenance", "integrity"});
 
     if (text(doc, "format") != "genesis.work")
         throw std::invalid_argument("未知存档格式，需要 genesis.work");
@@ -2778,8 +3843,8 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (!doc.contains("format_version") || !doc.at("format_version").is_number_integer())
         throw std::invalid_argument("缺少或非法的存档格式版本 format_version");
     const auto fmt_ver = doc.at("format_version").get<std::int64_t>();
-    if (fmt_ver != 1 && fmt_ver != 2)
-        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（当前仅支持 v1 / v2）", fmt_ver));
+    if (fmt_ver != 1 && fmt_ver != 2 && fmt_ver != 3)
+        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（当前仅支持 v1 / v2 / v3）", fmt_ver));
 
     const std::string work_id = text(doc, "work_id");
     std::string saved_session;
@@ -2814,7 +3879,8 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (!doc.contains("integrity") || !doc.at("integrity").is_object())
         throw std::invalid_argument("存档缺少完整性校验 integrity");
     const auto& integrity = doc.at("integrity");
-    fields(integrity, {"design_fingerprint", "simulation_fingerprint", "issued_part_ids_fingerprint"});
+    fields(integrity, {"design_fingerprint", "simulation_fingerprint",
+                       "issued_part_ids_fingerprint", "issued_connection_ids_fingerprint"});
     const std::string expected_dfp = text(integrity, "design_fingerprint");
     const std::string expected_sfp = text(integrity, "simulation_fingerprint");
     if (expected_dfp != fingerprint(design_doc))
@@ -2825,6 +3891,11 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     json sim_wrapper{{"simulation", doc.at("simulation")}};
     if (doc.contains("trajectory_limits"))
         sim_wrapper["trajectory_limits"] = doc.at("trajectory_limits");
+    if (doc.contains("assembly_limits")) {
+        if (fmt_ver != 3)
+            throw std::invalid_argument(std::format("v{} 存档不支持 assembly_limits 字段", fmt_ver));
+        sim_wrapper["assembly_limits"] = doc.at("assembly_limits");
+    }
     json input = normalize_sim_wrapper(sim_wrapper);
     input["design"] = design_doc;
 
@@ -2832,24 +3903,54 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         throw std::invalid_argument("存档缺少必要来源信息 provenance");
     const auto& prov_doc = doc.at("provenance");
 
-    if (fmt_ver == 2) {
+    if (fmt_ver == 2 || fmt_ver == 3) {
         if (dstate_str != "assembly")
-            throw std::invalid_argument("v2 存档仅支持 assembly 设计状态，收到：" + dstate_str);
-        fields(design_doc, {"parts", "frame_part_id", "bom"});
+            throw std::invalid_argument(std::format("v{} 存档仅支持 assembly 设计状态，收到：{}", fmt_ver, dstate_str));
+        if (fmt_ver == 2) {
+            fields(design_doc, {"parts", "frame_part_id", "bom"});
+            if (doc.contains("issued_connection_ids") || integrity.contains("issued_connection_ids_fingerprint"))
+                throw std::invalid_argument("v2 存档不支持连接发号表 issued_connection_ids");
+        } else {
+            fields(design_doc, {"parts", "frame_part_id", "bom", "connections"});
+            if (!design_doc.contains("connections") || !design_doc.at("connections").is_array())
+                throw std::invalid_argument("v3 存档缺少必需的 design.connections 数组");
+        }
         if (!design_doc.contains("parts") || !design_doc.at("parts").is_array() || design_doc.at("parts").empty())
-            throw std::invalid_argument("v2 存档缺少非空 design.parts 数组");
+            throw std::invalid_argument(std::format("v{} 存档缺少非空 design.parts 数组", fmt_ver));
 
         std::optional<BomSpec> bom;
         if (design_doc.contains("bom") && !design_doc.at("bom").is_null())
             bom = parse_bom_spec(design_doc.at("bom"));
 
         if (!doc.contains("saved_part_geometry_revisions"))
-            throw std::invalid_argument("v2 存档缺少必需的逐件几何修订表 saved_part_geometry_revisions");
+            throw std::invalid_argument(std::format("v{} 存档缺少必需的逐件几何修订表 saved_part_geometry_revisions", fmt_ver));
         const auto& pr = doc.at("saved_part_geometry_revisions");
         if (!pr.is_object() || pr.empty())
-            throw std::invalid_argument("v2 存档 saved_part_geometry_revisions 必须为非空对象");
+            throw std::invalid_argument("saved_part_geometry_revisions 必须为非空对象");
         const auto prechecked_issued = validate_archive_issued_part_ids_precheck(
             doc, integrity, /*require_ledger=*/true);
+
+        std::set<std::string> parsed_issued_conns;
+        if (fmt_ver == 3) {
+            if (!doc.contains("issued_connection_ids"))
+                throw std::invalid_argument("v3 存档缺少必需的连接发号表 issued_connection_ids");
+            if (!integrity.contains("issued_connection_ids_fingerprint"))
+                throw std::invalid_argument("v3 存档 integrity 缺少必需的 issued_connection_ids_fingerprint");
+            const auto& raw_cids = doc.at("issued_connection_ids");
+            if (!raw_cids.is_array())
+                throw std::invalid_argument("issued_connection_ids 必须是字符串数组");
+            for (const auto& item : raw_cids) {
+                if (!item.is_string())
+                    throw std::invalid_argument("issued_connection_ids 元素必须为合法字符串");
+                const std::string cid = item.get<std::string>();
+                validate_utf8_text(cid, "issued_connection_ids");
+                if (!parsed_issued_conns.insert(cid).second)
+                    throw std::invalid_argument("issued_connection_ids 包含重复连接 ID：" + cid);
+            }
+            const std::string expected_cfp = text(integrity, "issued_connection_ids_fingerprint");
+            if (expected_cfp != fingerprint(raw_cids))
+                throw std::invalid_argument("v3 存档 issued_connection_ids 指纹校验失败，发号表可能已损坏或被篡改");
+        }
 
         std::unordered_map<std::string, std::size_t> part_revs;
         for (const auto& [pid, rv] : pr.items()) {
@@ -2865,13 +3966,15 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         if (timings) *timings = CompileTimings{};
         std::vector<std::shared_ptr<CompiledPart>> compiled_parts_mut;
         std::vector<Part> parsed_parts;
+        std::vector<MassProperties> parsed_props;
         std::set<std::string> seen_ids;
         compiled_parts_mut.reserve(design_doc.at("parts").size());
         parsed_parts.reserve(design_doc.at("parts").size());
+        parsed_props.reserve(design_doc.at("parts").size());
 
         for (const auto& part_doc : design_doc.at("parts")) {
             if (!part_doc.is_object() || !part_doc.contains("pose") || !part_doc.at("pose").is_object())
-                throw std::invalid_argument("v2 存档零件缺少显式位姿 pose");
+                throw std::invalid_argument(std::format("v{} 存档零件缺少显式位姿 pose", fmt_ver));
             const std::string pid_peek = text(part_doc, "id");
             const auto it = part_revs.find(pid_peek);
             if (it == part_revs.end())
@@ -2879,8 +3982,9 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
             const std::size_t p_grev = it->second;
             const auto cp = compile_part_artifact(part_doc, p_grev, timings);
             if (!seen_ids.insert(cp->part.id).second)
-                throw std::invalid_argument("v2 存档包含重复零件 ID：" + cp->part.id);
+                throw std::invalid_argument(std::format("v{} 存档包含重复零件 ID：{}", fmt_ver, cp->part.id));
             parsed_parts.push_back(cp->part);
+            parsed_props.push_back(cp->props);
             compiled_parts_mut.push_back(cp);
         }
         if (part_revs.size() != seen_ids.size())
@@ -2890,12 +3994,26 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
 
         std::string frame_id;
         if (!design_doc.contains("frame_part_id"))
-            throw std::invalid_argument("v2 存档缺少显式 frame_part_id 字段（可为 null 或有效零件 ID）");
+            throw std::invalid_argument(std::format("v{} 存档缺少显式 frame_part_id 字段（可为 null 或有效零件 ID）", fmt_ver));
         if (!design_doc.at("frame_part_id").is_null()) {
             frame_id = text(design_doc, "frame_part_id");
             if (!seen_ids.contains(frame_id))
-                throw std::invalid_argument("v2 存档机架引用 frame_part_id 指向不存在的零件：" + frame_id);
+                throw std::invalid_argument(std::format("v{} 存档机架引用 frame_part_id 指向不存在的零件：{}", fmt_ver, frame_id));
         }
+
+        std::vector<Connection> parsed_conns;
+        if (fmt_ver == 3) {
+            parsed_conns = parse_connections_array(design_doc.at("connections"), parsed_parts, /*allow_auto_rel_rot=*/false);
+            for (const auto& c : parsed_conns) {
+                if (!parsed_issued_conns.contains(c.id)) {
+                    throw std::invalid_argument("v3 存档 issued_connection_ids 缺少现存连接 ID：" + c.id);
+                }
+            }
+            if (parsed_conns.empty() && parsed_issued_conns.empty()) {
+                throw std::invalid_argument("v3 存档不含连接且发号表为空，请使用 v2 格式");
+            }
+        }
+        const auto topology = validate_connections_and_topology(parsed_parts, parsed_props, frame_id, parsed_conns);
 
         validate_archive_v2_provenance(prov_doc, parsed_parts, /*require_all=*/true);
         const std::string origin_val = text(prov_doc, "origin");
@@ -2912,13 +4030,16 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         view->input = std::move(input);
         view->parts = std::move(compiled_parts);
         view->frame_part_id = std::move(frame_id);
+        view->connections = std::move(parsed_conns);
+        view->topology = topology;
         view->issued_part_ids = parsed_issued;
+        view->issued_connection_ids = parsed_issued_conns;
         view->archive_origin = origin_val;
-        view->data = build_assembly_view_data(view->input, saved_rev, saved_geom_rev, view->parts);
+        view->data = build_assembly_view_data(view->input, saved_rev, saved_geom_rev, view->parts, view->topology);
         validate_view(view->input, view->data);
 
         WorkArchiveMeta meta{};
-        meta.format_version = 2;
+        meta.format_version = static_cast<int>(fmt_ver);
         meta.work_id = work_id;
         meta.saved_from_session_id = saved_session;
         meta.saved_revision = saved_rev;
@@ -2926,12 +4047,15 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         meta.origin = origin_val;
         meta.provenance_json = prov_doc.dump();
         meta.issued_part_ids.assign(parsed_issued.begin(), parsed_issued.end());
+        meta.issued_connection_ids.assign(parsed_issued_conns.begin(), parsed_issued_conns.end());
         return LoadedWorkArchive{std::move(view), std::move(meta)};
     }
 
     // format_version == 1 (M2.3 single-part backward compatibility)
     if (doc.contains("saved_part_geometry_revisions"))
         throw std::invalid_argument("v1 单件存档不支持 saved_part_geometry_revisions 字段");
+    if (doc.contains("issued_connection_ids") || integrity.contains("issued_connection_ids_fingerprint"))
+        throw std::invalid_argument("v1 单件存档不支持 issued_connection_ids 字段");
     if (dstate_str != "part_only" && dstate_str != "hinged")
         throw std::invalid_argument("v1 存档不支持的设计状态：" + dstate_str);
     const bool expect_hinge = (dstate_str == "hinged");
