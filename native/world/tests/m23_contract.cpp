@@ -1,5 +1,6 @@
 #include "document.hpp"
 #include "experiment.hpp"
+#include "../../../apps/world_viewer/unsaved_guard.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -220,10 +221,11 @@ json op_save_scenario(const json& req) {
     }
     const fs::path target = fs::u8path(req.at("archive_path").get<std::string>());
     const bool fail_before = req.value("fail_before_replace", false);
+    const json* prov_ptr = req.contains("provenance") ? &req.at("provenance") : nullptr;
     world::save_work_archive(target, history.current(),
                              req.at("work_id").get<std::string>(),
                              req.at("session_id").get<std::string>(),
-                             nullptr, fail_before);
+                             prov_ptr, fail_before);
     return {{"ok", true}, {"view", summarize_view(history)}};
 }
 
@@ -465,6 +467,61 @@ json op_hinge_invalidation_suite(const json& req) {
     };
 }
 
+json op_unsaved_guard_suite() {
+    using namespace genesis;
+    UnsavedGuard g;
+
+    // 1. Clean state proceeds immediately
+    const bool clean_ok = (g.request(GuardAction::close_window, false) == GuardDecision::proceed_now) && !g.active();
+
+    // 2. Dirty close -> prompt; repeated close MUST be blocked and preserve pending close_window
+    require(g.request(GuardAction::close_window, true) == GuardDecision::show_prompt, "expected close prompt");
+    const bool repeated_blocked = (g.request(GuardAction::close_window, true) == GuardDecision::blocked_duplicate) &&
+                                  g.active() && *g.pending == GuardAction::close_window;
+
+    // 3. Competing open/new while close prompt active MUST be blocked and NEVER overwrite pending close_window
+    const bool open_blocked = (g.request(GuardAction::open_work, true) == GuardDecision::blocked_duplicate) &&
+                              g.active() && *g.pending == GuardAction::close_window;
+    const bool new_blocked = (g.request(GuardAction::new_part, true) == GuardDecision::blocked_duplicate) &&
+                             g.active() && *g.pending == GuardAction::close_window;
+
+    // 4. Cancel clears prompt without proceeding
+    const auto cancelled = g.cancel();
+    const bool cancel_ok = cancelled.has_value() && *cancelled == GuardAction::close_window && !g.active();
+
+    // 5. Re-open prompt -> begin_save -> re-entrant close during save blocked -> failed save preserves work
+    require(g.request(GuardAction::open_work, true) == GuardDecision::show_prompt, "expected open prompt");
+    require(g.begin_save().has_value(), "begin_save failed");
+    const bool reentrant_blocked = (g.request(GuardAction::close_window, true) == GuardDecision::blocked_duplicate) &&
+                                   g.saving && g.active() && *g.pending == GuardAction::open_work;
+    const auto failed_save_act = g.finish_save(/*save_succeeded=*/false, /*still_has_unsaved=*/true);
+    const bool failed_save_ok = !failed_save_act.has_value() && !g.active() && !g.saving;
+
+    // 6. Successful save (work now clean) authorizes pending action
+    require(g.request(GuardAction::new_part, true) == GuardDecision::show_prompt, "expected new prompt");
+    require(g.begin_save().has_value(), "begin_save 2 failed");
+    const auto saved_act = g.finish_save(/*save_succeeded=*/true, /*still_has_unsaved=*/false);
+    const bool save_ok = saved_act.has_value() && *saved_act == GuardAction::new_part && !g.active() && !g.saving;
+
+    // 7. Explicit discard authorizes pending action
+    require(g.request(GuardAction::close_window, true) == GuardDecision::show_prompt, "expected close prompt 2");
+    const auto disc = g.discard();
+    const bool discard_ok = disc.has_value() && *disc == GuardAction::close_window && !g.active();
+
+    return {
+        {"ok", true},
+        {"clean_state_proceeds_directly", clean_ok},
+        {"repeated_close_blocked", repeated_blocked},
+        {"open_while_close_prompt_blocked", open_blocked},
+        {"new_while_close_prompt_blocked", new_blocked},
+        {"cancel_preserves_dirty_work", cancel_ok},
+        {"reentrant_close_during_save_blocked", reentrant_blocked},
+        {"failed_save_preserves_dirty_work", failed_save_ok},
+        {"successful_save_allows_proceed", save_ok},
+        {"explicit_discard_allows_proceed", discard_ok}
+    };
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -490,6 +547,7 @@ int main(int argc, char** argv) {
         else if (op == "load_over_active_expect_fail") res = op_load_over_active_expect_fail(req);
         else if (op == "history_branch_and_failure_isolation") res = op_history_branch_and_failure_isolation();
         else if (op == "hinge_invalidation_suite") res = op_hinge_invalidation_suite(req);
+        else if (op == "unsaved_guard_suite") res = op_unsaved_guard_suite();
         else throw std::invalid_argument("unknown op: " + op);
         std::cout << res.dump() << "\n";
         return 0;

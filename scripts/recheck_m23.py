@@ -383,6 +383,100 @@ def run_all_checks() -> dict:
             )
         }
 
+        # R1: Shared unsaved-work protection state machine (repeated WM_CLOSE / competing Open/New / failed save)
+        rc_r1, res_r1 = run_contract({"op": "unsaved_guard_suite"})
+        report["exit2_protection"]["R1_unsaved_guard_state_machine"] = {
+            "passed": rc_r1 == 0 and all(
+                res_r1.get(k) is True
+                for k in (
+                    "repeated_close_blocked",
+                    "open_while_close_prompt_blocked",
+                    "new_while_close_prompt_blocked",
+                    "reentrant_close_during_save_blocked",
+                    "cancel_preserves_dirty_work",
+                    "failed_save_preserves_dirty_work",
+                    "successful_save_allows_proceed",
+                    "explicit_discard_allows_proceed",
+                    "clean_state_proceeds_directly",
+                )
+            )
+        }
+
+        # R2 (P3/P5): Provenance whitelist rejects nested authorization/evaluation on read and write
+        r2_ok = True
+        for name, extra in [
+            ("provenance_authorization", {"authorization": {"granted": True}}),
+            ("provenance_evaluation", {"evaluation": {"status": "passed"}}),
+        ]:
+            inj_doc = json.loads(orig_bytes.decode("utf-8"))
+            inj_doc["provenance"].update(extra)
+            inj_path = tmp / f"r2_{name}.genesis.json"
+            inj_path.write_text(json.dumps(inj_doc, ensure_ascii=False), encoding="utf-8")
+            rc_i, res_i = run_contract(
+                {"op": "load_over_active_expect_fail", "active_archive_path": str(arch), "bad_archive_path": str(inj_path)}
+            )
+            r2_ok = r2_ok and rc_i == 0 and res_i.get("rejected") is True and res_i.get("active_work_intact") is True
+        rc_rw, res_rw = run_contract(
+            {
+                "op": "save_scenario",
+                "work_id": "work-recheck-r2-write",
+                "session_id": "sess-r2w",
+                "archive_path": str(tmp / "r2_write_should_fail.genesis.json"),
+                "part": {"id": "part-01", "outline_mm": box, "cuts_mm": [],
+                         "thickness_mm": 10, "density_kg_m3": 1000, "density_source": "用户输入"},
+                "provenance": {"origin": "user_created", "authorization": {"granted": True}},
+            }
+        )
+        r2_ok = r2_ok and rc_rw != 0 and res_rw.get("ok") is False and not (tmp / "r2_write_should_fail.genesis.json").exists()
+        report["exit2_protection"]["R2_provenance_whitelist"] = {"passed": r2_ok}
+
+        # R3 (P6): 100000 mm translation must not allow 0.0005 mm local/world hinge contradiction
+        def _sha256_compact(obj: dict) -> str:
+            raw = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            return hashlib.sha256(raw).hexdigest()
+
+        r3_tpl_path = tmp / "r3_tpl.genesis.json"
+        rc_t, res_t = run_contract(
+            {
+                "op": "save_scenario",
+                "work_id": "work-recheck-r3",
+                "session_id": "sess-r3",
+                "archive_path": str(r3_tpl_path),
+                "part": {"id": "part-01", "outline_mm": box, "cuts_mm": [],
+                         "thickness_mm": 10, "density_kg_m3": 1000, "density_source": "用户输入",
+                         "pose": {"position_mm": [0, 0, 0], "rotation_deg": 0}},
+                "place_hinge_local_mm": [50, 25, 0],
+            }
+        )
+        assert rc_t == 0 and res_t["ok"]
+        r3_tpl = json.loads(r3_tpl_path.read_text(encoding="utf-8"))
+
+        def _make_r3(fname: str, local_p: list[float], world_p: list[float]) -> Path:
+            doc = json.loads(json.dumps(r3_tpl))
+            doc["design"]["part"]["pose"] = {"position_mm": [100000, 0, 0], "rotation_deg": 0}
+            doc["design"]["hinge"]["local_pivot_mm"] = local_p
+            doc["design"]["hinge"]["pivot_mm"] = world_p
+            doc["design"]["hinge"]["attachment"] = "part_face"
+            doc["integrity"]["design_fingerprint"] = _sha256_compact(doc["design"])
+            doc["integrity"]["simulation_fingerprint"] = _sha256_compact(doc["simulation"])
+            p = tmp / fname
+            p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+            return p
+
+        p_r3_ok = _make_r3("r3_translated_valid.genesis.json", [99.99975000000268, 25, 0], [100099.99975, 25, 0])
+        p_r3_bad = _make_r3("r3_translated_contradiction.genesis.json", [99.99975000000268, 25, 0], [100100.00025, 25, 0])
+        rc_r3_ok, res_r3_ok = run_contract({"op": "load_only", "archive_path": str(p_r3_ok)})
+        rc_r3_bad, res_r3_bad = run_contract(
+            {"op": "load_over_active_expect_fail", "active_archive_path": str(r3_tpl_path), "bad_archive_path": str(p_r3_bad)}
+        )
+        report["exit2_protection"]["R3_translated_hinge_local_consistency"] = {
+            "passed": rc_r3_ok == 0
+            and res_r3_ok.get("loaded", {}).get("state") == "hinged"
+            and rc_r3_bad == 0
+            and res_r3_bad.get("rejected") is True
+            and res_r3_bad.get("active_work_intact") is True
+        }
+
     all_ok = (
         dll_match
         and all(v["passed"] for v in report["exit1_creation"].values())

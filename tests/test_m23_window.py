@@ -73,7 +73,7 @@ def test_m23_window_reopen_edit_pin_undo_and_unsaved_guard(tmp_path: Path):
     _make_archive(archive, work_id="work-win-reopen-01")
     out = tmp_path / "session_reopen"
 
-    with LiveDriver(out, viewer=VIEWER, extra_args=[str(archive), "--assist", "off"]) as w:
+    with LiveDriver(VIEWER, out, str(archive), "--assist", "off") as w:
         opened = w.wait("work_opened", timeout=15)
         assert opened["work_id"] == "work-win-reopen-01"
         assert opened["session_renewed"] is True
@@ -117,16 +117,58 @@ def test_m23_window_reopen_edit_pin_undo_and_unsaved_guard(tmp_path: Path):
 
         # Redo so unsaved_changes=True, then test WM_CLOSE triggers unsaved guard modal
         w.key(ord("Y"))
-        w.present(revision=rev0 + 3, unsaved_changes=True)
-        w.send(WM_CLOSE, 0, 0)
-        w.present(unsaved_prompt_active=True)
-        # Cancel guard first -> stays alive
+        dirty = w.present(revision=rev0 + 3, unsaved_changes=True)
+        w.send(WM_CLOSE, lparam=0)
+        w.present(unsaved_prompt_active=True, unsaved_changes=True)
+        # Cancel guard first -> stays alive and preserves dirty work & revision
         w.key(VK_ESCAPE)
-        w.present(unsaved_prompt_active=False)
-        # Trigger guard again and choose Discard ('D') to exit cleanly
-        w.send(WM_CLOSE, 0, 0)
-        w.present(unsaved_prompt_active=True)
+        after_cancel_guard = w.present(
+            unsaved_prompt_active=False, unsaved_changes=True, part_id="part-01", revision=rev0 + 3
+        )
+        assert w.proc.poll() is None
+
+        # Trigger guard again -> repeated WM_CLOSE while prompt is active must NEVER bypass confirmation
+        w.send(WM_CLOSE, lparam=0)
+        prompt_shown = w.present(
+            since_ms=after_cancel_guard["wall_ms"], unsaved_prompt_active=True, unsaved_changes=True
+        )
+        w.send(WM_CLOSE, lparam=0)
+        blocked = w.wait(
+            "unsaved_guard_blocked",
+            timeout=8,
+            since_ms=prompt_shown["wall_ms"],
+            pending_action="close_window",
+            ignored_action="close_window",
+        )
+        assert blocked["pending_action"] == "close_window"
+        assert blocked["ignored_action"] == "close_window"
+        assert w.proc.poll() is None
+        after_repeat = w.present(
+            since_ms=blocked["wall_ms"],
+            unsaved_prompt_active=True,
+            unsaved_changes=True,
+            part_id="part-01",
+            revision=rev0 + 3,
+        )
+        assert after_repeat["revision"] == dirty["revision"]
+
+        # Competing hotkey ('N' for new part) while close prompt is active must not overwrite or close
+        w.key(ord("N"))
+        w.present(
+            since_ms=after_repeat["wall_ms"],
+            unsaved_prompt_active=True,
+            unsaved_changes=True,
+            part_id="part-01",
+            revision=rev0 + 3,
+        )
+        assert w.proc.poll() is None
+
+        # Explicit Discard ('D') authorizes exit cleanly
         w.key(ord("D"))
+
+    choices = [r for r in w.rows() if r.get("event") == "unsaved_guard_choice"]
+    assert any(r.get("action") == "close_window" and r.get("choice") == "cancel" for r in choices)
+    assert any(r.get("action") == "close_window" and r.get("choice") == "discard" for r in choices)
 
 
 def test_m23_window_corrupt_archive_startup_fails_honestly(tmp_path: Path):
@@ -135,8 +177,8 @@ def test_m23_window_corrupt_archive_startup_fails_honestly(tmp_path: Path):
     bad.write_text(json.dumps({"format": "genesis.work", "format_version": 99}), encoding="utf-8")
     out = tmp_path / "session_bad"
 
-    with LiveDriver(out, viewer=VIEWER, extra_args=[str(bad), "--assist", "off"], expect_rc=1) as w:
+    with LiveDriver(VIEWER, out, str(bad), "--assist", "off", expected_exit=1) as w:
         w.present(state="invalid")
         err_doc = json.loads((out / "error.json").read_text(encoding="utf-8"))
         assert "format_version" in err_doc["diagnostic"] or "v99" in err_doc["diagnostic"]
-        w.send(WM_CLOSE, 0, 0)
+        w.send(WM_CLOSE, lparam=0)

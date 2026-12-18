@@ -644,3 +644,342 @@ def test_m23_p6_contour_edit_invalidates_hinge_explicitly(tmp_path: Path):
     assert res["undo_restored_hinge"] is True
     assert res["contradictory_archive_rejected"] is True
     assert res["outside_part_face_archive_rejected"] is True
+
+
+# ---------------------------------------------------------------------------
+# M2.3 Independent Review Repair (R1-R4) — Counterexamples & Shared Mechanisms
+# ---------------------------------------------------------------------------
+
+
+def test_m23_r1_unsaved_guard_state_machine():
+    """R1: Repeated WM_CLOSE or secondary open/new triggers must never bypass or overwrite an active unsaved prompt."""
+    res = _run_contract({"op": "unsaved_guard_suite"})
+    assert res["repeated_close_blocked"] is True
+    assert res["open_while_close_prompt_blocked"] is True
+    assert res["new_while_close_prompt_blocked"] is True
+    assert res["reentrant_close_during_save_blocked"] is True
+    assert res["cancel_preserves_dirty_work"] is True
+    assert res["failed_save_preserves_dirty_work"] is True
+    assert res["successful_save_allows_proceed"] is True
+    assert res["explicit_discard_allows_proceed"] is True
+    assert res["clean_state_proceeds_directly"] is True
+
+
+def test_m23_r2_provenance_whitelist_read_and_write(tmp_path: Path):
+    """R2 (P3/P5): provenance enforces unified read/write whitelist & types; rejects injected auth/eval/trials."""
+    valid_path = tmp_path / "valid_r2.genesis.json"
+    _run_contract(
+        {
+            "op": "save_scenario",
+            "work_id": "work-r2-valid",
+            "session_id": "sess-r2-1",
+            "archive_path": str(valid_path),
+            "part": {
+                "id": "part-01",
+                "outline_mm": [[0, 0], [100, 0], [100, 50], [0, 50]],
+                "cuts_mm": [],
+                "thickness_mm": 10,
+                "density_kg_m3": 1000,
+                "density_source": "M23 independent",
+            },
+        }
+    )
+    base_doc = json.loads(valid_path.read_text(encoding="utf-8"))
+
+    bad_provenances: list[tuple[str, object]] = [
+        ("injected_auth", {**base_doc["provenance"], "authorization": {"granted": True}}),
+        ("injected_result", {**base_doc["provenance"], "evaluation": {"status": "passed"}}),
+        ("injected_trajectory", {**base_doc["provenance"], "trajectory": {"status": "passed"}}),
+        ("injected_trials", {**base_doc["provenance"], "trials": [{"run_id": "r1"}]}),
+        ("unknown_key", {**base_doc["provenance"], "extra": "surprise"}),
+        ("non_string_origin", {**base_doc["provenance"], "origin": {"granted": True}}),
+        ("invalid_origin_enum", {**base_doc["provenance"], "origin": "auto_approved"}),
+        ("non_string_thickness_source", {**base_doc["provenance"], "thickness_source": 123}),
+        ("contradictory_density_source", {**base_doc["provenance"], "density_source": "other_source"}),
+        ("missing_origin", {"thickness_source": base_doc["provenance"]["thickness_source"], "density_source": base_doc["provenance"]["density_source"]}),
+        ("missing_provenance_key", None),
+        ("non_object_provenance", ["user_created"]),
+    ]
+
+    # Read side: every bad provenance with intact valid design/simulation fingerprints MUST be rejected
+    for name, bad_prov in bad_provenances:
+        doc = json.loads(json.dumps(base_doc))
+        if bad_prov is None:
+            doc.pop("provenance", None)
+        else:
+            doc["provenance"] = bad_prov
+        bad_path = tmp_path / f"r2_bad_{name}.genesis.json"
+        bad_path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        res = _run_contract(
+            {
+                "op": "load_over_active_expect_fail",
+                "active_archive_path": str(valid_path),
+                "bad_archive_path": str(bad_path),
+            }
+        )
+        assert res["rejected"] is True, f"R2 read failed to reject provenance case: {name}"
+        assert res["diagnostic"], f"R2 missing diagnostic for {name}"
+        assert res["active_work_intact"] is True, f"R2 damaged active work on {name}"
+
+    # Write side: attempting to serialize/save with injected provenance fields MUST also be rejected
+    for name, bad_prov in [
+        ("write_auth", {"origin": "user_created", "authorization": {"granted": True}}),
+        ("write_eval", {"origin": "user_created", "evaluation": {"status": "passed"}}),
+        ("write_non_string", {"origin": 42}),
+    ]:
+        out_p = tmp_path / f"r2_write_{name}.genesis.json"
+        res = _run_contract(
+            {
+                "op": "save_scenario",
+                "work_id": "work-r2-bad-write",
+                "session_id": "sess-w",
+                "archive_path": str(out_p),
+                "part": {
+                    "id": "part-01",
+                    "outline_mm": [[0, 0], [100, 0], [100, 50], [0, 50]],
+                    "cuts_mm": [],
+                    "thickness_mm": 10,
+                    "density_kg_m3": 1000,
+                    "density_source": "M23 independent",
+                },
+                "provenance": bad_prov,
+            },
+            expect_ok=False,
+        )
+        assert res["ok"] is False, f"R2 write accepted illegal provenance: {name}"
+        assert not out_p.exists(), f"R2 write created file despite error: {name}"
+
+    # Positive control: valid archive still reopens cleanly
+    ok = _run_contract({"op": "load_only", "archive_path": str(valid_path)})
+    assert ok["meta"]["work_id"] == "work-r2-valid"
+
+
+def test_m23_r3_translated_and_rotated_hinge_local_consistency(tmp_path: Path):
+    """R3 (P6): Translation by 100000 mm must not loosen hinge local/world consistency or mask outside pivots."""
+    import hashlib
+
+    def _sha256_compact(obj: dict) -> str:
+        # Match nlohmann::json::dump() compact UTF-8 encoding (keys sorted alphabetically, no spaces)
+        raw = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
+    active_path = tmp_path / "active_r3.genesis.json"
+    _run_contract(
+        {
+            "op": "save_scenario",
+            "work_id": "work-r3-active",
+            "session_id": "sess-active",
+            "archive_path": str(active_path),
+            "part": {
+                "id": "part-01",
+                "outline_mm": [[0, 0], [100, 0], [100, 50], [0, 50]],
+                "cuts_mm": [],
+                "thickness_mm": 10,
+                "density_kg_m3": 1000,
+                "density_source": "M23 independent",
+                "pose": {"position_mm": [0, 0, 0], "rotation_deg": 0},
+            },
+            "place_hinge_local_mm": [50, 25, 0],
+        }
+    )
+    template = json.loads(active_path.read_text(encoding="utf-8"))
+
+    def _write_variant(name: str, pose: dict, local_p: list[float], world_p: list[float]) -> Path:
+        doc = json.loads(json.dumps(template))
+        doc["work_id"] = f"work-r3-{name}"
+        doc["design"]["part"]["pose"] = pose
+        doc["design"]["hinge"]["local_pivot_mm"] = local_p
+        doc["design"]["hinge"]["pivot_mm"] = world_p
+        doc["design"]["hinge"]["attachment"] = "part_face"
+        doc["integrity"]["design_fingerprint"] = _sha256_compact(doc["design"])
+        doc["integrity"]["simulation_fingerprint"] = _sha256_compact(doc["simulation"])
+        p = tmp_path / f"r3_{name}.genesis.json"
+        p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        return p
+
+    # 1. Zero-translation controls (matching independent protection.json)
+    p_ref_ok = _write_variant("ref_ok", {"position_mm": [0, 0, 0], "rotation_deg": 0}, [99.99975, 25, 0], [99.99975, 25, 0])
+    assert _run_contract({"op": "load_only", "archive_path": str(p_ref_ok)})["loaded"]["state"] == "hinged"
+
+    p_ref_contra = _write_variant("ref_contra", {"position_mm": [0, 0, 0], "rotation_deg": 0}, [99.99975, 25, 0], [100.00025, 25, 0])
+    r = _run_contract({"op": "load_over_active_expect_fail", "active_archive_path": str(active_path), "bad_archive_path": str(p_ref_contra)})
+    assert r["rejected"] is True and r["active_work_intact"] is True
+
+    p_ref_out = _write_variant("ref_out", {"position_mm": [0, 0, 0], "rotation_deg": 0}, [100.00025, 25, 0], [100.00025, 25, 0])
+    r = _run_contract({"op": "load_over_active_expect_fail", "active_archive_path": str(active_path), "bad_archive_path": str(p_ref_out)})
+    assert r["rejected"] is True and r["active_work_intact"] is True
+
+    # 2. Exact independent R3 counterexample: translated +100000 mm along X
+    p_tr_ok = _write_variant(
+        "translated_valid",
+        {"position_mm": [100000, 0, 0], "rotation_deg": 0},
+        [99.99975000000268, 25, 0],
+        [100099.99975, 25, 0],
+    )
+    assert _run_contract({"op": "load_only", "archive_path": str(p_tr_ok)})["loaded"]["state"] == "hinged"
+
+    p_tr_bad = _write_variant(
+        "translated_contradiction",
+        {"position_mm": [100000, 0, 0], "rotation_deg": 0},
+        [99.99975000000268, 25, 0],
+        [100100.00025, 25, 0],
+    )
+    r = _run_contract({"op": "load_over_active_expect_fail", "active_archive_path": str(active_path), "bad_archive_path": str(p_tr_bad)})
+    assert r["rejected"] is True, "R3 translated 0.0005 mm contradiction MUST be rejected!"
+    assert r["active_work_intact"] is True
+
+    # 3. Translated + rotated (100000, -50000, 0) + 37.5 deg: valid passes, 0.0005 mm world shift fails
+    rad = math.radians(37.5)
+    c, s = math.cos(rad), math.sin(rad)
+    lx, ly = 99.99975, 25.0
+    wx = 100000.0 + c * lx - s * ly
+    wy = -50000.0 + s * lx + c * ly
+    p_rot_ok = _write_variant("rot_tr_valid", {"position_mm": [100000, -50000, 0], "rotation_deg": 37.5}, [lx, ly, 0], [wx, wy, 0])
+    assert _run_contract({"op": "load_only", "archive_path": str(p_rot_ok)})["loaded"]["state"] == "hinged"
+
+    p_rot_bad = _write_variant("rot_tr_contra", {"position_mm": [100000, -50000, 0], "rotation_deg": 37.5}, [lx, ly, 0], [wx + 0.0005, wy, 0])
+    r = _run_contract({"op": "load_over_active_expect_fail", "active_archive_path": str(active_path), "bad_archive_path": str(p_rot_bad)})
+    assert r["rejected"] is True and r["active_work_intact"] is True
+
+
+def test_m23_r4_window_driver_contract(tmp_path: Path, monkeypatch):
+    """R4: tests/test_m23_window.py must match LiveDriver.__init__ and LiveDriver.send signatures and test repeated WM_CLOSE."""
+    import importlib
+    import inspect
+    import sys
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import exercise_m22  # noqa: E402
+    import tests.test_m23_window as win_mod  # noqa: E402
+
+    init_sig = inspect.signature(exercise_m22.LiveDriver.__init__)
+    send_sig = inspect.signature(exercise_m22.LiveDriver.send)
+
+    recorded_inits: list[tuple] = []
+    recorded_sends: list[tuple] = []
+
+    class DummyProc:
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+    class CheckingDriver:
+        def __init__(self, *args, **kwargs):
+            bound = init_sig.bind(self, *args, **kwargs)
+            bound.apply_defaults()
+            assert isinstance(bound.arguments["exe"], Path)
+            assert isinstance(bound.arguments["folder"], Path)
+            recorded_inits.append((args, kwargs))
+            self.folder = bound.arguments["folder"]
+            self.folder.mkdir(parents=True, exist_ok=True)
+            if bound.arguments["expected_exit"] == 1:
+                (self.folder / "error.json").write_text(
+                    json.dumps({"diagnostic": "不支持的存档格式版本：v99"}), encoding="utf-8"
+                )
+            self.proc = DummyProc()
+            self._rev = 3
+            self._close_count = 0
+            self._wall = 0.0
+            self._rows: list[dict] = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def rows(self):
+            return list(self._rows)
+
+        def _next_ms(self) -> float:
+            self._wall += 10.0
+            return self._wall
+
+        def wait(self, event, timeout=20, since_ms=-1.0, **fields):
+            ms = self._next_ms()
+            if event == "work_opened":
+                row = {
+                    "event": "work_opened",
+                    "wall_ms": ms,
+                    "work_id": "work-win-reopen-01",
+                    "session_renewed": True,
+                    "old_trials_revived": False,
+                    "old_authorizations_revived": False,
+                    "part_id": "part-01",
+                }
+            elif event == "part_edit_pin":
+                row = {"event": "part_edit_pin", "wall_ms": ms, "active": True, "adds_physical_joint": False}
+            elif event == "unsaved_guard_blocked":
+                row = {
+                    "event": "unsaved_guard_blocked",
+                    "wall_ms": ms,
+                    "pending_action": "close_window",
+                    "ignored_action": "close_window",
+                }
+            elif event == "unsaved_guard_choice":
+                row = {
+                    "event": "unsaved_guard_choice",
+                    "wall_ms": ms,
+                    "action": "close_window",
+                    "choice": fields.get("choice", "discard"),
+                }
+            else:
+                row = {"event": event, "wall_ms": ms, **fields}
+            self._rows.append(row)
+            return row
+
+        def present(self, timeout=10, since_ms=None, **fields):
+            base = {
+                "event": "present",
+                "wall_ms": self._next_ms(),
+                "revision": fields.get("revision", self._rev),
+                "part_id": "part-01",
+                "design_state": "hinged",
+                "unsaved_changes": fields.get("unsaved_changes", False),
+                "unsaved_prompt_active": fields.get("unsaved_prompt_active", False),
+                "can_undo": True,
+                "can_redo": True,
+            }
+            base.update(fields)
+            self._rows.append(base)
+            return base
+
+        def send(self, *args, **kwargs):
+            bound = send_sig.bind(self, *args, **kwargs)
+            bound.apply_defaults()
+            point = bound.arguments["point"]
+            assert point is None or (isinstance(point, tuple) and len(point) == 2), f"bad point arg: {point!r}"
+            recorded_sends.append((args, kwargs))
+            if bound.arguments["msg"] == win_mod.WM_CLOSE:
+                self._close_count += 1
+
+        def key(self, vk):
+            if vk == win_mod.VK_ESCAPE and self._close_count == 1:
+                self._rows.append(
+                    {"event": "unsaved_guard_choice", "wall_ms": self._next_ms(), "action": "close_window", "choice": "cancel"}
+                )
+            if vk == ord("D") and self._close_count >= 2:
+                self._rows.append(
+                    {"event": "unsaved_guard_choice", "wall_ms": self._next_ms(), "action": "close_window", "choice": "discard"}
+                )
+                self.proc.returncode = 0
+
+        def text(self, s: str):
+            return None
+
+    importlib.reload(win_mod)
+    monkeypatch.setattr(win_mod, "LiveDriver", CheckingDriver)
+
+    t1 = tmp_path / "t1"
+    t2 = tmp_path / "t2"
+    t1.mkdir()
+    t2.mkdir()
+    win_mod.test_m23_window_reopen_edit_pin_undo_and_unsaved_guard(t1)
+    win_mod.test_m23_window_corrupt_archive_startup_fails_honestly(t2)
+
+    assert len(recorded_inits) == 2
+    close_sends = [s for s in recorded_sends if s[0][0] == win_mod.WM_CLOSE]
+    # Test 1 must issue repeated WM_CLOSE (initial + cancel + reopen prompt + repeated close blocked) plus test 2 close
+    assert len(close_sends) >= 4, f"expected repeated WM_CLOSE assertions in test_m23_window.py, got {len(close_sends)}"
+
