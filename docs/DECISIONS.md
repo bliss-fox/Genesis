@@ -397,3 +397,35 @@
    - `load_work_archive_json` 对 v3 强制校验双指纹、连接发号表覆盖性及逐条连接的真实几何/拓扑语义（包括阻断重算 SHA-256 后的伪造 `valid`/`invalid` 状态、悬空件引用、过约束闭环等篡改档），失败零破坏当前作品与历史，重开分配新 `session_id` 且旧试算/授权清零。
 
 **代价与复审**　本版限平面 XY 刚体（`g_z = 0`、理想 `±Z` 旋转副与平面固定连接）。已核对重力试动、标记随动、复位和迟到结果撤权。后续实窗复验须另获当次授权。有限转矩驱动、阻尼负载与功率核算由 M2.6 验收。接触碰撞和摩擦留给 M3.1，完整 AI 验收在 M3 通过后恢复。
+
+---
+
+## ADR-021
+
+### M2.6 通用有限转矩动力、可调粘性阻尼负载、能量收支核对与 `genesis.work` v4 存档
+
+**状态**　2026-12-18 按[冻结工单](M2_6.md)完成开发自验并登记为「待独立验收」，等待 Codex 独立复验；尚未放行，M3 保持未启动。延续 ADR-006 至 ADR-020。
+
+**动因**　M2.5 已验证自由连接与重力多体试动，但尚无受控输入动力与输出负载，无法在通用机构中建立“有限转矩输入 → 机构传力 → 负载耗散与做功”的完整能量链路，也缺少启停/暂停/复位重算、动力不足与求解失败严格分列及同初态因果对照能力。要支撑 M3 由创作者本人从空台造出首台带载运转机械，必须建立严格禁止硬编码机构与强制输出角度/转速的通用动力与负载内核。
+
+**决定**
+
+1. **通用旋转副动力与阻尼模型（`native/world/src/world.hpp`、`dynamics.cpp`）**：
+   - 在 `design.drive` 与 `design.load` 表达可选输入动力（`connection_id`, `torque_nm >= 0`, `direction ∈ {+1, -1}`, `enabled`, `cutoff_time_s ∈ null | [0, 1e6]`）与输出阻尼负载（`connection_id`, `damping_nm_s_per_rad >= 0`, `enabled`），两者均可自由绑定当前装配中任意有效 `revolute` 连接（支持异轴与同轴），单零件视图、缺失/`fixed`/`invalid` 连接、非法数值、未知或强制运动字段（如 `prescribed_angle_deg`、`prescribed_speed_rad_s`、`forced_output_angle_deg`）一律拒绝。
+   - 统一相对角与牛顿第三定律约定：对旋转副 `(part_a, part_b)` 及单位轴向 $\hat{u} = [0, 0, s_z]$，相对角 $\theta_{\text{rel}} = s_z(\theta_b - \theta_a)$、相对角速度 $\omega_{\text{rel}} = \hat{u}\cdot(\boldsymbol{\omega}_b - \boldsymbol{\omega}_a)$；有效驱动在 `part_b` 施加 $+\tau_{\text{eff}}\hat{u}$ 并在 `part_a` 施加等大反向 $-\tau_{\text{eff}}\hat{u}$；有效粘性阻尼施加 $\tau_{\text{load}} = -c\omega_{\text{rel}}$（反力作用在 `part_a`），瞬时输入功率 $P_{\text{in}} = \tau_{\text{eff}}\omega_{\text{rel}}$、负载吸收功率 $P_{\text{load}} = c\omega_{\text{rel}}^2 \ge 0$。
+   - **规避 Chrono 10.0 `ChLinkRSDA` 缺陷**：Chrono 10.0 `ChLinkRSDA::AdjustAngle()` 存在大转角回绕误差且缺少刚性阻尼速度雅可比。本版通过 `ChLoadContainer` 实现 `PlanarJointTorqueSingle`（继承 `ChLoadCustom`，用于接地旋转副）与 `PlanarJointTorquePair`（继承 `ChLoadCustomMultiple`，用于浮动旋转副，严格满足作用力与反作用力平衡），显式提供解析阻尼雅可比 $\mathbf{R} = -\partial\mathbf{Q}/\partial\mathbf{w} = c\,\mathbf{g}\mathbf{g}^T \succeq 0$ 并启用 `IsStiff() = (damping > 0)`，保持固定步长隐式 HHT 的精确二阶 $O(h^2)$ 收敛（主半步能量残差比稳定收敛于 `~0.25`）。
+   - **定时断能精确对齐与零强制运动**：`cutoff_time_s` 生效后仅将外部输入转矩归零（绝不冻结速度或位置），允许机构在惯性、重力与阻尼作用下自然续转、减速或反转。`release_assembly` 编译期不接受 `target` 参数，从架构上保证改变评价目标绝不改变物理轨迹（P3）。
+
+2. **独立功与能量收支核算及七态 P5 结论分列（`trajectory.cpp`、`experiment.cpp`）**：
+   - `measure_assembly` 与 `check_assembly_trajectory` 直接从原始快照独立复算 $W_{\text{in}}$（梯形积分）、$W_{\text{load}}$（梯形积分）、$\Delta T$、$\Delta U$ 与能量收支残差 $R_E = (\Delta T + \Delta U + W_{\text{load}}) - W_{\text{in}}$；活跃工况要求 $\max|R_E|/E_{\text{scale}} \le 0.5\%$，静止/锁死工况要求 $\max|R_E| \le 10^{-12}\,\text{J}$；主半步收敛同时校核质心差（$\le 0.10\,\text{mm}$）、转角差（$\le 0.10^\circ$）及能量残差收敛比（$\le 0.70$ 或下限 $10^{-10}\,\text{J}$）。
+   - `evaluation.outcome` 严格分列七类状态：`passed`、`insufficient_power`（主动驱动下发生持续反转或 0-DOF/过载停滞，同时保持 `physics_status == "passed"` 区分于求解故障）、`target_not_met`（物理与驱动均通过但只读评价目标未达成）、`tolerance_exceeded`（约束/能量/半步超差）、`computation_failed`（求解器或输入配置异常）、`not_checked`（如 `verify_half_step=false`）与 `cancelled`（中途取消），同时保留兼容字段 `evaluation.status`（`passed`/`failed`/`incomplete`），严禁任何形式的虚假通过。
+
+3. **原子可逆配置、解耦回放控制与实时遥测（`apps/world_viewer/power_load.*`、`trial.hpp`、`hud.cpp`）**：
+   - `world::History` 新增 `prepare_set_drive`/`set_drive`、`prepare_set_load`/`set_load`、`prepare_set_power_load`/`set_power_load`：单次确认作为一笔原子历史提交，且**不重建 OCCT 几何**（保持各件 `geometry_key` 不变）；删除关联连接或零件时自动清除对应 `drive`/`load` 杜绝悬空引用，撤销完整恢复；已挂动力或负载的旋转副禁止直接改为 `fixed`。
+   - 原生窗口关闭 AI（`--assist off`）按 `T` 打开右侧动力与负载配置面板（草稿取消零污染原作），按 **`F5` 启动/继续、`F6` 暂停/恢复、`F7` 停止、`F9` 复位** 控制带载运行（保留 M2.5 按住 `Space` 试动）。暂停与停止仅冻结/停止 UI 线程的回放游标，绝不篡改后台 Chrono 固定步长求解；右侧遥测卡片实时显示输入/输出轴角度、转速（rad/s & rpm）、实际转矩、瞬时功率、累计功与能量收支残差；任何设计修改立即递增 `generation` 撤权旧试算并拦截迟到结果。
+
+4. **`genesis.work` v4 存档与 v1/v2/v3 向后兼容**：
+   - 含 `drive` 或 `load` 的装配自动写出 `format_version: 4`，在 `units` 显式声明 `torque: "N*m"`、`damping: "N*m*s/rad"`、`time: "s"`，继续由原子写盘与 `design_fingerprint` / `simulation_fingerprint` / `issued_part_ids_fingerprint` / `issued_connection_ids_fingerprint` 四重 SHA-256 保护，不写入缓存网格、快照或授权。不含动力/负载的作品维持写出 v1/v2/v3。
+   - `load_work_archive_json` 完整兼容读取合法 v1/v2/v3/v4 存档，强制拒绝 v1–v3 偷带 `drive`/`load`、空动力/负载的 v4、坏单位、越版（`v0`/`v5`/`v99`）、指纹篡改及重算指纹后偷塞非法参数、错轴引用或强制运动字段的篡改档；离线重开分配新 `session_id` 并清零旧试算授权。
+
+**代价与复审**　本版限平面 XY 刚体（`g_z = 0`）、理想 `±Z` 旋转副/固定连接、恒定转矩（含可选定时断能）与线性粘性阻尼负载；不包含接触碰撞、干摩擦、柔性体或电机-速度特性曲线。实窗验证（`tests/test_m26_window.py`）须另获当次桌面授权后在 `GENESIS_WINDOW=1` 下执行，当前无窗口独立数值与反例自验不替代实窗取证与 Codex 独立放行。接触与摩擦留给 M3.1，完整 AI 验收在 M3 通过后恢复。
