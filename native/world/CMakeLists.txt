@@ -52,6 +52,10 @@ add_executable(world_m25_contract tests/m25_contract.cpp)
 target_compile_options(world_m25_contract PRIVATE /utf-8)
 target_link_libraries(world_m25_contract PRIVATE world)
 
+add_executable(world_m26_contract tests/m26_contract.cpp)
+target_compile_options(world_m26_contract PRIVATE /utf-8)
+target_link_libraries(world_m26_contract PRIVATE world)
+
 set(runtime "$<TARGET_FILE:Chrono::Chrono_core>")
 set(runtime_files "\"world.dll\", \"$<TARGET_FILE_NAME:Chrono::Chrono_core>\",\n")
 foreach(module IN LISTS occt)

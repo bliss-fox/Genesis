@@ -212,11 +212,25 @@ struct AssemblyMeasureResult {
     json summary;
     double max_energy_drift_j = 0.0;
     double energy_scale_j = 0.0;
+    double input_work_j = 0.0;
+    double load_work_j = 0.0;
 };
+
+double eval_drive_torque_ref(const std::optional<DriveSpec>& drive, double time_s) {
+    if (!drive || !drive->enabled || drive->torque_nm == 0.0) return 0.0;
+    if (drive->cutoff_time_s.has_value()) {
+        const double tc = *drive->cutoff_time_s;
+        if (tc <= 0.0) return 0.0;
+        if (time_s > tc + 1e-12) return 0.0;
+    }
+    return static_cast<double>(drive->direction) * drive->torque_nm;
+}
 
 AssemblyMeasureResult measure_assembly(
     const std::vector<AssemblyBodyInput>& bodies,
     const std::vector<Connection>& connections,
+    const std::optional<DriveSpec>& drive,
+    const std::optional<LoadSpec>& load,
     const TopologyReport& topology,
     const Simulation& sim,
     const std::vector<AssemblySnapshot>& frames,
@@ -241,12 +255,15 @@ AssemblyMeasureResult measure_assembly(
         Vector ra_body_m;
         Vector rb_body_m;
         Vector rel_com0_m;
+        Vector axis;
+        double axis_z_sign;
         bool is_fixed;
         bool in_cycle;
         std::string id;
     };
     std::vector<ConnGeom> cgeoms;
     cgeoms.reserve(connections.size());
+    std::unordered_map<std::string, std::size_t> cgeom_idx;
     for (std::size_t k = 0; k < connections.size(); ++k) {
         const auto& c = connections[k];
         if (c.status != ConnectionStatus::valid) continue;
@@ -256,22 +273,71 @@ AssemblyMeasureResult measure_assembly(
         const Vec3 wb_mm = pose_local_to_world_mm(bodies[ib].part.pose, c.local_anchor_b_mm);
         const Vector wa_m(wa_mm[0] * 1e-3, wa_mm[1] * 1e-3, wa_mm[2] * 1e-3);
         const Vector wb_m(wb_mm[0] * 1e-3, wb_mm[1] * 1e-3, wb_mm[2] * 1e-3);
+        cgeom_idx.emplace(c.id, cgeoms.size());
         cgeoms.push_back({
             ia, ib,
             wa_m - com0_m[ia],
             wb_m - com0_m[ib],
             com0_m[ib] - com0_m[ia],
+            vector(c.axis),
+            c.axis[2] >= 0.0 ? 1.0 : -1.0,
             c.type == ConnectionType::fixed,
             k < topology.connection_in_cycle.size() && topology.connection_in_cycle[k],
             c.id
         });
     }
 
+    std::optional<std::size_t> drive_cg_idx;
+    if (drive.has_value()) {
+        const auto it = cgeom_idx.find(drive->connection_id);
+        if (it == cgeom_idx.end()) throw std::runtime_error("drive connection missing from valid geometry list");
+        drive_cg_idx = it->second;
+    }
+    std::optional<std::size_t> load_cg_idx;
+    if (load.has_value()) {
+        const auto it = cgeom_idx.find(load->connection_id);
+        if (it == cgeom_idx.end()) throw std::runtime_error("load connection missing from valid geometry list");
+        load_cg_idx = it->second;
+    }
+
     const Vector g = vector(sim.gravity_m_s2);
+    const double dt_s = sim.step_ns * 1e-9;
+    const double eff_damping = (load.has_value() && load->enabled) ? load->damping_nm_s_per_rad : 0.0;
+    constexpr double rad_to_deg = 180.0 / pi;
+    constexpr double rad_s_to_rpm = 30.0 / pi;
+
     AssemblyPeak joint_res, loop_res, fixed_pos, fixed_ang, oop_mm, oop_deg, frame_mm, frame_deg;
     AssemblyPeak max_disp, max_ang, energy_abs;
     double max_kinetic_j = 0.0;
     double max_potential_j = 0.0;
+    double max_abs_w_in_j = 0.0;
+    double final_kinetic_j = 0.0;
+    double final_potential_j = 0.0;
+    double final_residual_j = 0.0;
+
+    double prev_p_in = 0.0, prev_p_load = 0.0;
+    double cum_w_in = 0.0, cum_w_load = 0.0;
+    bool has_prev = false;
+
+    // Drive summary accumulators
+    double d_final_deg = 0.0, d_min_deg = 0.0, d_max_deg = 0.0;
+    double d_aligned_final_deg = 0.0, d_aligned_min_deg = 0.0, d_aligned_max_deg = 0.0;
+    double d_final_w = 0.0, d_peak_abs_w = 0.0;
+    double d_aligned_min_w = 0.0, d_aligned_max_w = 0.0;
+    double d_final_tau = 0.0, d_final_p = 0.0, d_peak_abs_p = 0.0;
+    std::int64_t d_active_end_ns = 0;
+    double d_active_final_deg = 0.0, d_active_min_deg = 0.0, d_active_max_deg = 0.0;
+    double d_active_final_w = 0.0, d_active_min_w = 0.0, d_active_work_j = 0.0;
+    bool d_active_seen = false;
+    bool d_any_seen = false;
+
+    // Load summary accumulators
+    double l_final_deg = 0.0, l_min_deg = 0.0, l_max_deg = 0.0;
+    double l_final_w = 0.0, l_peak_abs_w = 0.0;
+    double l_final_tau = 0.0, l_peak_abs_tau = 0.0;
+    double l_final_p = 0.0, l_peak_p = 0.0;
+    bool l_any_seen = false;
+
     std::vector<double> unwrapped(nb, 0.0);
 
     for (const auto& snap : frames) {
@@ -281,6 +347,7 @@ AssemblyMeasureResult measure_assembly(
         std::vector<Eigen::Quaterniond> rots(nb);
         std::vector<Eigen::Matrix3d> rmats(nb);
         std::vector<Vector> coms(nb);
+        std::vector<Vector> omegas_world(nb);
         double kinetic_j = 0.0;
         double potential_j = 0.0;
 
@@ -290,14 +357,16 @@ AssemblyMeasureResult measure_assembly(
             rots[i] = Eigen::Quaterniond(q[0], q[1], q[2], q[3]);
             rmats[i] = rots[i].toRotationMatrix();
             coms[i] = vector(bs.com_m);
+            const Vector w_loc = vector(bs.omega_body_rad_s);
+            omegas_world[i] = rmats[i] * w_loc;
 
             const double twist = 2.0 * std::atan2(rots[i].z(), rots[i].w());
             unwrapped[i] += std::remainder(twist - unwrapped[i], 2.0 * pi);
-            const double ang_deg = std::abs(unwrapped[i]) * 180.0 / pi;
+            const double ang_deg = std::abs(unwrapped[i]) * rad_to_deg;
             const double disp_mm = (coms[i] - com0_m[i]).norm() * 1000.0;
 
             const double dz_mm = std::abs(coms[i].z() - com0_m[i].z()) * 1000.0;
-            const double tilt_deg = std::acos(std::clamp(rmats[i](2, 2), -1.0, 1.0)) * 180.0 / pi;
+            const double tilt_deg = std::acos(std::clamp(rmats[i](2, 2), -1.0, 1.0)) * rad_to_deg;
             oop_mm.observe(dz_mm, snap.time_ns, bodies[i].part.id);
             oop_deg.observe(tilt_deg, snap.time_ns, bodies[i].part.id);
 
@@ -309,15 +378,97 @@ AssemblyMeasureResult measure_assembly(
                 max_ang.observe(ang_deg, snap.time_ns, bodies[i].part.id);
                 const double m = bodies[i].props.mass_kg;
                 const Vector v = vector(bs.velocity_m_s);
-                const Vector w = vector(bs.omega_body_rad_s);
-                kinetic_j += 0.5 * (m * v.squaredNorm() + w.dot(inertias[i] * w));
+                kinetic_j += 0.5 * (m * v.squaredNorm() + w_loc.dot(inertias[i] * w_loc));
                 potential_j += -m * g.dot(coms[i] - com0_m[i]);
             }
         }
 
+        const double time_s = snap.time_ns * 1e-9;
+        if (drive_cg_idx.has_value()) {
+            const auto& cg = cgeoms[*drive_cg_idx];
+            const double th_deg = cg.axis_z_sign * (unwrapped[cg.ib] - unwrapped[cg.ia]) * rad_to_deg;
+            const double w_rel = cg.axis.dot(omegas_world[cg.ib] - omegas_world[cg.ia]);
+            const double tau = eval_drive_torque_ref(drive, time_s);
+            const double p_in = tau * w_rel;
+            if (has_prev) cum_w_in += 0.5 * (prev_p_in + p_in) * dt_s;
+            prev_p_in = p_in;
+
+            const double dir_s = static_cast<double>(drive->direction);
+            const double al_deg = dir_s * th_deg;
+            const double al_w = dir_s * w_rel;
+            if (!d_any_seen) {
+                d_min_deg = d_max_deg = th_deg;
+                d_aligned_min_deg = d_aligned_max_deg = al_deg;
+                d_aligned_min_w = d_aligned_max_w = al_w;
+                d_any_seen = true;
+            } else {
+                d_min_deg = std::min(d_min_deg, th_deg);
+                d_max_deg = std::max(d_max_deg, th_deg);
+                d_aligned_min_deg = std::min(d_aligned_min_deg, al_deg);
+                d_aligned_max_deg = std::max(d_aligned_max_deg, al_deg);
+                d_aligned_min_w = std::min(d_aligned_min_w, al_w);
+                d_aligned_max_w = std::max(d_aligned_max_w, al_w);
+            }
+            d_final_deg = th_deg;
+            d_aligned_final_deg = al_deg;
+            d_final_w = w_rel;
+            d_peak_abs_w = std::max(d_peak_abs_w, std::abs(w_rel));
+            d_final_tau = tau;
+            d_final_p = p_in;
+            d_peak_abs_p = std::max(d_peak_abs_p, std::abs(p_in));
+
+            const bool drive_is_active_here = drive->enabled && drive->torque_nm > 0.0 &&
+                (!drive->cutoff_time_s.has_value() ||
+                 (*drive->cutoff_time_s > 0.0 && time_s <= *drive->cutoff_time_s + 1e-12));
+            if (drive_is_active_here) {
+                if (!d_active_seen) {
+                    d_active_min_deg = d_active_max_deg = al_deg;
+                    d_active_min_w = al_w;
+                    d_active_seen = true;
+                } else {
+                    d_active_min_deg = std::min(d_active_min_deg, al_deg);
+                    d_active_max_deg = std::max(d_active_max_deg, al_deg);
+                    d_active_min_w = std::min(d_active_min_w, al_w);
+                }
+                d_active_end_ns = snap.time_ns;
+                d_active_final_deg = al_deg;
+                d_active_final_w = al_w;
+                d_active_work_j = cum_w_in;
+            }
+        }
+        if (load_cg_idx.has_value()) {
+            const auto& cg = cgeoms[*load_cg_idx];
+            const double th_deg = cg.axis_z_sign * (unwrapped[cg.ib] - unwrapped[cg.ia]) * rad_to_deg;
+            const double w_rel = cg.axis.dot(omegas_world[cg.ib] - omegas_world[cg.ia]);
+            const double tau_load = -eff_damping * w_rel;
+            const double p_load = eff_damping * w_rel * w_rel;
+            if (has_prev) cum_w_load += 0.5 * (prev_p_load + p_load) * dt_s;
+            prev_p_load = p_load;
+
+            if (!l_any_seen) {
+                l_min_deg = l_max_deg = th_deg;
+                l_any_seen = true;
+            } else {
+                l_min_deg = std::min(l_min_deg, th_deg);
+                l_max_deg = std::max(l_max_deg, th_deg);
+            }
+            l_final_deg = th_deg;
+            l_final_w = w_rel;
+            l_peak_abs_w = std::max(l_peak_abs_w, std::abs(w_rel));
+            l_final_tau = tau_load;
+            l_peak_abs_tau = std::max(l_peak_abs_tau, std::abs(tau_load));
+            l_final_p = p_load;
+            l_peak_p = std::max(l_peak_p, p_load);
+        }
+        has_prev = true;
+
         max_kinetic_j = std::max(max_kinetic_j, kinetic_j);
         max_potential_j = std::max(max_potential_j, std::abs(potential_j));
-        energy_abs.observe(kinetic_j + potential_j, snap.time_ns);
+        max_abs_w_in_j = std::max(max_abs_w_in_j, std::abs(cum_w_in));
+        final_kinetic_j = kinetic_j;
+        final_potential_j = potential_j;
+        final_residual_j = (kinetic_j + potential_j + cum_w_load) - cum_w_in;
+        energy_abs.observe(final_residual_j, snap.time_ns);
 
         for (const auto& cg : cgeoms) {
             const Vector wa = coms[cg.ia] + rmats[cg.ia] * cg.ra_body_m;
@@ -332,14 +483,14 @@ AssemblyMeasureResult measure_assembly(
                 const double fpos_mm = (rel_pos - cg.rel_com0_m).norm() * 1000.0;
                 const Eigen::Matrix3d rel_r = rmats[cg.ia].transpose() * rmats[cg.ib];
                 const double cos_ang = std::clamp(0.5 * (rel_r.trace() - 1.0), -1.0, 1.0);
-                const double fang_deg = std::acos(cos_ang) * 180.0 / pi;
+                const double fang_deg = std::acos(cos_ang) * rad_to_deg;
                 fixed_pos.observe(fpos_mm, snap.time_ns, cg.id);
                 fixed_ang.observe(fang_deg, snap.time_ns, cg.id);
             }
         }
     }
 
-    const double energy_scale = std::max(max_kinetic_j, max_potential_j);
+    const double energy_scale = std::max({max_kinetic_j, max_potential_j, max_abs_w_in_j, cum_w_load});
     const double lim_joint = limits.value("joint_residual_mm", 0.01);
     const double lim_loop = limits.value("loop_residual_mm", 0.01);
     const double lim_fpos = limits.value("fixed_pos_error_mm", 0.01);
@@ -349,20 +500,23 @@ AssemblyMeasureResult measure_assembly(
     const double lim_frame_mm = limits.value("frame_drift_mm", 1e-9);
     const double lim_energy_frac = limits.value("energy_fraction", 0.005);
 
+    double balance_fraction = 0.0;
     json energy_metric;
     if (energy_scale > 1e-12) {
-        const double frac = energy_abs.error / energy_scale;
+        balance_fraction = energy_abs.error / energy_scale;
         energy_metric = {
-            {"max_error", frac},
+            {"max_error", balance_fraction},
+            {"max_residual_j", energy_abs.error},
             {"peak_us", energy_abs.time_ns / 1000.0},
             {"limit", lim_energy_frac},
-            {"status", frac <= lim_energy_frac ? "passed" : "failed"}
+            {"status", balance_fraction <= lim_energy_frac ? "passed" : "failed"}
         };
     } else {
-        // Static / zero-gravity control: verify absolute energy drift <= 1e-12 J.
+        // Static / zero-gravity / 0-DOF control: verify absolute energy residual <= 1e-12 J.
         energy_metric = {
             {"max_error", 0.0},
             {"max_energy_drift_j", energy_abs.error},
+            {"max_residual_j", energy_abs.error},
             {"peak_us", energy_abs.time_ns / 1000.0},
             {"limit", lim_energy_frac},
             {"static_energy_limit_j", 1e-12},
@@ -386,6 +540,20 @@ AssemblyMeasureResult measure_assembly(
         if (m.at("status") != "passed") violations.push_back(key);
     }
 
+    json energy_budget{
+        {"input_work_j", cum_w_in},
+        {"kinetic_energy_change_j", final_kinetic_j},
+        {"potential_energy_change_j", final_potential_j},
+        {"mechanical_energy_change_j", final_kinetic_j + final_potential_j},
+        {"load_absorbed_work_j", cum_w_load},
+        {"final_residual_j", final_residual_j},
+        {"max_abs_residual_j", energy_abs.error},
+        {"energy_scale_j", energy_scale},
+        {"max_balance_fraction", balance_fraction},
+        {"peak_kinetic_j", max_kinetic_j},
+        {"peak_abs_potential_j", max_potential_j}
+    };
+
     json summary{
         {"status", violations.empty() ? "passed" : "failed"},
         {"violations", violations},
@@ -393,9 +561,100 @@ AssemblyMeasureResult measure_assembly(
         {"max_energy_change_j", energy_abs.error},
         {"max_displacement_mm", max_disp.error},
         {"max_angle_change_deg", max_ang.error},
+        {"energy_budget", std::move(energy_budget)},
         {"metrics", std::move(metrics)}
     };
-    return {std::move(summary), energy_abs.error, energy_scale};
+
+    if (drive.has_value() && drive_cg_idx.has_value()) {
+        const auto& cg = cgeoms[*drive_cg_idx];
+        const double total_duration_s = frames.back().time_ns * 1e-9;
+        std::string drive_status = "powered_off";
+        std::string drive_behavior = "powered_off";
+        bool insufficient_power = false;
+        const bool is_powered = drive->enabled && drive->torque_nm > 0.0 &&
+            (!drive->cutoff_time_s.has_value() || *drive->cutoff_time_s > 0.0);
+        if (is_powered) {
+            const bool reversed = (d_active_min_deg < -0.5) ||
+                                  (d_active_final_deg < -0.1 && d_active_work_j <= 0.0);
+            const bool stalled = (d_active_max_deg < 0.5) && (std::abs(d_active_final_w) < 1e-3);
+            if (reversed) {
+                drive_behavior = "reversed";
+                drive_status = "insufficient_power";
+                insufficient_power = true;
+            } else if (stalled) {
+                drive_behavior = "stalled";
+                drive_status = "insufficient_power";
+                insufficient_power = true;
+            } else if (drive->cutoff_time_s.has_value() && *drive->cutoff_time_s < total_duration_s - 1e-12) {
+                drive_behavior = "driven_then_coasting";
+                drive_status = "coasting";
+            } else {
+                drive_behavior = "driving_forward";
+                drive_status = "forward";
+            }
+        }
+        summary["drive_summary"] = {
+            {"connection_id", drive->connection_id},
+            {"reference_part_id", bodies[cg.ia].part.id},
+            {"driven_part_id", bodies[cg.ib].part.id},
+            {"axis", {cg.axis.x(), cg.axis.y(), cg.axis.z()}},
+            {"torque_nm", drive->torque_nm},
+            {"direction", drive->direction},
+            {"enabled", drive->enabled},
+            {"cutoff_time_s", drive->cutoff_time_s.has_value() ? json(*drive->cutoff_time_s) : json(nullptr)},
+            {"final_angle_deg", d_final_deg},
+            {"min_angle_deg", d_min_deg},
+            {"max_angle_deg", d_max_deg},
+            {"swing_deg", d_max_deg - d_min_deg},
+            {"aligned_final_angle_deg", d_aligned_final_deg},
+            {"aligned_min_angle_deg", d_aligned_min_deg},
+            {"aligned_max_angle_deg", d_aligned_max_deg},
+            {"final_omega_rad_s", d_final_w},
+            {"final_rpm", d_final_w * rad_s_to_rpm},
+            {"peak_abs_omega_rad_s", d_peak_abs_w},
+            {"min_aligned_omega_rad_s", d_aligned_min_w},
+            {"max_aligned_omega_rad_s", d_aligned_max_w},
+            {"active_window_end_us", d_active_end_ns / 1000.0},
+            {"active_aligned_final_angle_deg", d_active_final_deg},
+            {"active_aligned_min_angle_deg", d_active_min_deg},
+            {"active_aligned_max_angle_deg", d_active_max_deg},
+            {"active_aligned_final_omega_rad_s", d_active_final_w},
+            {"active_aligned_min_omega_rad_s", d_active_min_w},
+            {"final_actual_torque_nm", d_final_tau},
+            {"final_power_w", d_final_p},
+            {"peak_abs_power_w", d_peak_abs_p},
+            {"input_work_j", cum_w_in},
+            {"drive_status", drive_status},
+            {"drive_behavior", drive_behavior},
+            {"insufficient_power", insufficient_power}
+        };
+    }
+
+    if (load.has_value() && load_cg_idx.has_value()) {
+        const auto& cg = cgeoms[*load_cg_idx];
+        summary["load_summary"] = {
+            {"connection_id", load->connection_id},
+            {"reference_part_id", bodies[cg.ia].part.id},
+            {"driven_part_id", bodies[cg.ib].part.id},
+            {"axis", {cg.axis.x(), cg.axis.y(), cg.axis.z()}},
+            {"damping_nm_s_per_rad", load->damping_nm_s_per_rad},
+            {"enabled", load->enabled},
+            {"final_angle_deg", l_final_deg},
+            {"min_angle_deg", l_min_deg},
+            {"max_angle_deg", l_max_deg},
+            {"swing_deg", l_max_deg - l_min_deg},
+            {"final_omega_rad_s", l_final_w},
+            {"final_rpm", l_final_w * rad_s_to_rpm},
+            {"peak_abs_omega_rad_s", l_peak_abs_w},
+            {"final_torque_nm", l_final_tau},
+            {"peak_abs_torque_nm", l_peak_abs_tau},
+            {"final_power_w", l_final_p},
+            {"peak_power_w", l_peak_p},
+            {"absorbed_work_j", cum_w_load}
+        };
+    }
+
+    return {std::move(summary), energy_abs.error, energy_scale, cum_w_in, cum_w_load};
 }
 
 }  // namespace
@@ -403,6 +662,8 @@ AssemblyMeasureResult measure_assembly(
 json check_assembly_trajectory(
     const std::vector<AssemblyBodyInput>& bodies,
     const std::vector<Connection>& connections,
+    const std::optional<DriveSpec>& drive,
+    const std::optional<LoadSpec>& load,
     const TopologyReport& topology,
     const Simulation& simulation,
     const std::vector<AssemblySnapshot>& frames,
@@ -415,7 +676,7 @@ json check_assembly_trajectory(
         {"step_us", simulation.step_ns / 1000.0}
     };
     try {
-        const auto main_m = measure_assembly(bodies, connections, topology, simulation, frames, limits, stop);
+        const auto main_m = measure_assembly(bodies, connections, drive, load, topology, simulation, frames, limits, stop);
         result.update(main_m.summary);
 
         const bool want_half = limits.value("verify_half_step", true);
@@ -424,8 +685,8 @@ json check_assembly_trajectory(
         if (want_half && can_half) {
             Simulation refined{simulation.gravity_m_s2, simulation.step_ns / 2, simulation.steps * 2};
             std::vector<AssemblySnapshot> fine;
-            release_assembly(bodies, connections, refined, fine, stop);
-            const auto half_m = measure_assembly(bodies, connections, topology, refined, fine, limits, stop);
+            release_assembly(bodies, connections, drive, load, refined, fine, stop);
+            const auto half_m = measure_assembly(bodies, connections, drive, load, topology, refined, fine, limits, stop);
 
             json half_obj{
                 {"start_us", fine.front().time_ns / 1000.0},
@@ -470,6 +731,8 @@ json check_assembly_trajectory(
                 {"ratio_limit", 0.70},
                 {"com_diff_mm", com_diff.report(lim_com_diff)},
                 {"angle_diff_deg", ang_diff.report(lim_ang_diff)},
+                {"input_work_diff_j", std::abs(main_m.input_work_j - half_m.input_work_j)},
+                {"load_work_diff_j", std::abs(main_m.load_work_j - half_m.load_work_j)},
                 {"energy_drift_j", {
                     {"coarse_j", main_m.max_energy_drift_j},
                     {"fine_j", half_m.max_energy_drift_j},

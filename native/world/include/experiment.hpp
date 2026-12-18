@@ -75,6 +75,10 @@ WORLD_API std::vector<std::string> view_invalid_connection_ids(const View& view)
 WORLD_API std::vector<std::string> view_connections_for_part(const View& view, const std::string& part_id);
 WORLD_API nlohmann::json view_assembly_topology(const View& view);
 WORLD_API nlohmann::json view_assembly_bom(const View& view, bool sample_mode = false);
+WORLD_API bool view_has_drive(const View& view);
+WORLD_API bool view_has_load(const View& view);
+WORLD_API nlohmann::json view_drive(const View& view);
+WORLD_API nlohmann::json view_load(const View& view);
 WORLD_API const nlohmann::json& view_data(const View& view);
 WORLD_API const nlohmann::json& view_input(const View& view);
 WORLD_API void validate_outline(const nlohmann::json& outline_mm);
@@ -213,6 +217,12 @@ public:
         const AddConnectionOptions& options = {}, CompileTimings* timings = nullptr) const;
     WORLD_API PreparedPartCommit prepare_delete_connection(
         const View& base, const std::string& conn_id) const;
+    WORLD_API PreparedPartCommit prepare_set_drive(
+        const View& base, const nlohmann::json& drive_doc) const;
+    WORLD_API PreparedPartCommit prepare_set_load(
+        const View& base, const nlohmann::json& load_doc) const;
+    WORLD_API PreparedPartCommit prepare_set_power_load(
+        const View& base, const nlohmann::json& drive_doc, const nlohmann::json& load_doc) const;
     WORLD_API PartEditResult prepare_part_edit(
         const View& base, const View& candidate,
         HingeEditPolicy hinge_policy = HingeEditPolicy::reject_if_invalid) const;
@@ -239,6 +249,9 @@ public:
         const View& base, const std::string& conn_id, const nlohmann::json& conn_doc,
         const AddConnectionOptions& options = {}, CompileTimings* timings = nullptr);
     WORLD_API void delete_connection(const View& base, const std::string& conn_id);
+    WORLD_API void set_drive(const View& base, const nlohmann::json& drive_doc);
+    WORLD_API void set_load(const View& base, const nlohmann::json& load_doc);
+    WORLD_API void set_power_load(const View& base, const nlohmann::json& drive_doc, const nlohmann::json& load_doc);
     WORLD_API PartEditResult edit_part(
         const View& base, const nlohmann::json& part_design,
         HingeEditPolicy hinge_policy = HingeEditPolicy::reject_if_invalid,
@@ -266,15 +279,31 @@ using Publish = std::function<bool(const Frame&)>;
 WORLD_API nlohmann::json run_experiment(const View& view, const Publish& publish,
                                        std::stop_token stop = {});
 
-// M2.5: Multi-body planar assembly dynamics frame & experiment entry points.
+// M2.5/M2.6: Multi-body planar assembly dynamics frame, telemetry & experiment entry points.
 struct BodyFrame {
     std::string part_id;
     std::array<double, 3> com_m;
     std::array<double, 4> rotation_wxyz;
 };
+struct JointTelemetry {
+    std::string connection_id;
+    double angle_deg = 0.0;
+    double omega_rad_s = 0.0;
+    double rpm = 0.0;
+    double actual_torque_nm = 0.0;
+    double power_w = 0.0;
+    double cumulative_work_j = 0.0;
+};
 struct AssemblyFrame {
-    std::int64_t time_ns;
+    std::int64_t time_ns = 0;
     std::vector<BodyFrame> bodies;
+    bool has_drive = false;
+    JointTelemetry drive{};
+    bool has_load = false;
+    JointTelemetry load{};
+    double kinetic_energy_j = 0.0;
+    double potential_energy_j = 0.0;
+    double energy_residual_j = 0.0;
 };
 using PublishAssembly = std::function<bool(const AssemblyFrame&)>;
 WORLD_API nlohmann::json run_assembly_experiment(

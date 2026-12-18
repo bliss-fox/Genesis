@@ -13,6 +13,8 @@ nlohmann::json check_trajectory(const MassProperties& props, const Hinge& hinge,
 nlohmann::json check_assembly_trajectory(
     const std::vector<AssemblyBodyInput>& bodies,
     const std::vector<Connection>& connections,
+    const std::optional<DriveSpec>& drive,
+    const std::optional<LoadSpec>& load,
     const TopologyReport& topology,
     const Simulation& simulation,
     const std::vector<AssemblySnapshot>& frames,

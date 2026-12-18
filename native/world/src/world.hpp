@@ -93,6 +93,9 @@ constexpr double connection_coincidence_tol_mm = 1e-3;
 constexpr double connection_fixed_angle_tol_deg = 1e-4;
 constexpr double connection_midplane_tol_mm = 1e-5;
 constexpr double connection_max_condition_number = 1e8;
+constexpr double max_drive_torque_nm = 1e6;
+constexpr double max_load_damping_nm_s_per_rad = 1e6;
+constexpr double max_cutoff_time_s = 1e6;
 
 enum class ConnectionType { fixed, revolute };
 enum class ConnectionStatus { valid, invalid };
@@ -108,6 +111,30 @@ struct Connection {
     double relative_rotation_deg = 0.0;
     ConnectionStatus status = ConnectionStatus::valid;
     std::string invalid_reason;
+};
+
+struct DriveSpec {
+    std::string connection_id;
+    double torque_nm = 0.0;
+    int direction = 1; // +1 or -1 along connection axis (part_a -> part_b)
+    bool enabled = true;
+    std::optional<double> cutoff_time_s;
+};
+
+struct LoadSpec {
+    std::string connection_id;
+    double damping_nm_s_per_rad = 0.0;
+    bool enabled = true;
+};
+
+struct JointPowerSnapshot {
+    std::string connection_id;
+    double angle_deg = 0.0;
+    double omega_rad_s = 0.0;
+    double rpm = 0.0;
+    double actual_torque_nm = 0.0;
+    double power_w = 0.0;
+    double cumulative_work_j = 0.0;
 };
 
 struct MassProperties {
@@ -136,8 +163,13 @@ struct AssemblyBodySnapshot {
 };
 
 struct AssemblySnapshot {
-    std::int64_t time_ns;
+    std::int64_t time_ns = 0;
     std::vector<AssemblyBodySnapshot> bodies;
+    std::optional<JointPowerSnapshot> drive;
+    std::optional<JointPowerSnapshot> load;
+    double kinetic_energy_j = 0.0;
+    double potential_energy_j = 0.0;
+    double energy_residual_j = 0.0;
 };
 
 struct TopologyReport {
@@ -220,6 +252,8 @@ TopologyReport analyze_assembly_topology(
 void release_assembly(
     const std::vector<AssemblyBodyInput>& bodies,
     const std::vector<Connection>& connections,
+    const std::optional<DriveSpec>& drive,
+    const std::optional<LoadSpec>& load,
     const Simulation& simulation,
     std::vector<AssemblySnapshot>& snapshots,
     std::stop_token stop,
