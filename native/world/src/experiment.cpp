@@ -3,6 +3,7 @@
 #include <bcrypt.h>
 #include <icu.h>
 
+#include "document.hpp"
 #include "experiment.hpp"
 #include "trajectory.hpp"
 #include "world.hpp"
@@ -12,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <format>
@@ -273,20 +275,30 @@ Outline outline(const json& points, const char* key) {
     return result;
 }
 
+Pose parse_pose(const json& pose_obj) {
+    fields(pose_obj, {"position_mm", "rotation_deg"});
+    const auto pos = coordinates<3>(pose_obj.at("position_mm"), "pose.position_mm");
+    const double rot = number(pose_obj.at("rotation_deg"), "pose.rotation_deg");
+    if (std::abs(rot) > max_rotation_deg)
+        throw std::invalid_argument("pose.rotation_deg exceeds supported range");
+    return Pose{pos, rot, true};
+}
+
 Part parse_part(const json& p) {
-    fields(p, {"id", "outline_mm", "cuts_mm", "thickness_mm", "density_kg_m3", "density_source"});
+    fields(p, {"id", "outline_mm", "cuts_mm", "thickness_mm", "density_kg_m3", "density_source", "pose"});
     Part part{text(p, "id"), outline(p.at("outline_mm"), "outline_mm"), {},
               number(p.at("thickness_mm"), "thickness_mm"),
-              number(p.at("density_kg_m3"), "density_kg_m3"), text(p, "density_source")};
+              number(p.at("density_kg_m3"), "density_kg_m3"), text(p, "density_source"), Pose{}};
     if (part.thickness_mm <= 0) throw std::invalid_argument("thickness_mm must be positive");
     if (part.density_kg_m3 <= 0) throw std::invalid_argument("density_kg_m3 must be positive");
     if (!p.at("cuts_mm").is_array()) throw std::invalid_argument("cuts_mm must be an array");
     for (const auto& cut : p.at("cuts_mm")) part.cuts_mm.push_back(outline(cut, "cuts_mm"));
+    if (p.contains("pose")) part.pose = parse_pose(p.at("pose"));
     return part;
 }
 
 Hinge parse_hinge(const json& h, const Part& part, const Vec3& origin_mm) {
-    fields(h, {"id", "part_id", "pivot_mm", "axis"});
+    fields(h, {"id", "part_id", "pivot_mm", "axis", "local_pivot_mm", "attachment"});
     if (text(h, "id") == part.id) throw std::invalid_argument("duplicate hinge and part id");
     if (text(h, "part_id") != part.id) throw std::invalid_argument("hinge.part_id is unresolved");
     auto axis = coordinates<3>(h.at("axis"), "axis");
@@ -294,6 +306,25 @@ Hinge parse_hinge(const json& h, const Part& part, const Vec3& origin_mm) {
     if (!std::isfinite(length) || length == 0) throw std::invalid_argument("invalid hinge axis");
     for (auto& x : axis) x /= length;
     auto pivot = coordinates<3>(h.at("pivot_mm"), "pivot_mm");
+    Vec3 local_pivot = pose_world_to_local_mm(part.pose, pivot);
+    if (h.contains("local_pivot_mm")) {
+        local_pivot = coordinates<3>(h.at("local_pivot_mm"), "local_pivot_mm");
+        const Vec3 expected_world = pose_local_to_world_mm(part.pose, local_pivot);
+        for (int i = 0; i < 3; ++i) {
+            const double scale = std::max({1.0, std::abs(pivot[i]), std::abs(expected_world[i])});
+            if (std::abs(pivot[i] - expected_world[i]) > std::max(1e-5, 1e-8 * scale))
+                throw std::invalid_argument("hinge local_pivot_mm contradicts world pivot_mm under part pose");
+        }
+    }
+    if (h.contains("attachment")) {
+        const std::string attachment = text(h, "attachment");
+        if (attachment != "part_face" && attachment != "external_assumption")
+            throw std::invalid_argument("unsupported hinge attachment");
+        if (attachment == "part_face") {
+            if (std::abs(local_pivot[2]) > 1e-5 || !point_in_part_strict(part, local_pivot[0], local_pivot[1]))
+                throw std::invalid_argument("hinge marked part_face lies outside part interior");
+        }
+    }
     // Subtract in sketch units, before the conversion to SI loses low bits.
     Vec3 error_m;
     for (int i = 0; i < 3; ++i) {
@@ -701,7 +732,27 @@ void validate_outline(const json& outline_mm) {
 
 bool point_in_part_interior(const View& view, double x_mm, double y_mm) {
     if (!view || !view_has_part(view)) return false;
-    return point_in_part_strict(view->part, x_mm, y_mm);
+    const auto local = pose_world_to_local_mm(
+        view->part.pose, {x_mm, y_mm, view->part.pose.position_mm[2]});
+    return point_in_part_strict(view->part, local[0], local[1]);
+}
+
+bool point_in_part_local_interior(const View& view, double local_x_mm, double local_y_mm) {
+    if (!view || !view_has_part(view)) return false;
+    return point_in_part_strict(view->part, local_x_mm, local_y_mm);
+}
+
+std::array<double, 3> local_to_world_mm(const PartPose& pose, std::array<double, 3> local_mm) {
+    return pose_local_to_world_mm(Pose{pose.position_mm, pose.rotation_deg, true}, local_mm);
+}
+
+std::array<double, 3> world_to_local_mm(const PartPose& pose, std::array<double, 3> world_mm) {
+    return pose_world_to_local_mm(Pose{pose.position_mm, pose.rotation_deg, true}, world_mm);
+}
+
+PartPose view_part_pose(const View& view) {
+    if (!view || !view_has_part(view)) return PartPose{};
+    return PartPose{view->part.pose.position_mm, view->part.pose.rotation_deg};
 }
 
 const json& view_data(const View& view) {
@@ -792,6 +843,19 @@ struct History::State {
             c->geometry_revision = c->geometry.at("revision").get<std::size_t>();
             geom_serial = std::max(geom_serial, c->geometry_revision);
             issued_part_ids.insert(c->part.id);
+            auto parse_serial = [](const std::string& id, std::string_view prefix) -> std::size_t {
+                if (!id.starts_with(prefix)) return 0;
+                std::size_t val = 0;
+                const auto sv = std::string_view(id).substr(prefix.size());
+                if (sv.empty()) return 0;
+                const auto [end, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val);
+                return (ec == std::errc{} && end == sv.data() + sv.size()) ? val : 0;
+            };
+            part_serial = std::max(part_serial, parse_serial(c->part.id, "part-"));
+            if (current->state == DesignState::hinged && current->input.at("design").contains("hinge")) {
+                const auto hid = current->input.at("design").at("hinge").at("id").get<std::string>();
+                hinge_serial = std::max(hinge_serial, parse_serial(hid, "pin-"));
+            }
             current_entry.compiled = std::move(c);
         }
     }
@@ -965,29 +1029,166 @@ void History::create_part(const View& base, const json& part_design, CompileTimi
     commit_part(base, candidate);
 }
 
+PartEditResult History::prepare_part_edit(const View& base, const View& candidate,
+                                          HingeEditPolicy hinge_policy) const {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    if (!view_has_part(base))
+        throw std::invalid_argument("cannot edit part on empty stage");
+    if (!candidate || candidate->state != DesignState::part_only)
+        throw std::invalid_argument("candidate must be a compiled part without hinge");
+    if (candidate->part.id != base->part.id)
+        throw std::invalid_argument("part edit must preserve stable part id");
+
+    const auto& bp = base->part;
+    const auto& cp = candidate->part;
+    const bool unchanged =
+        bp.outline_mm == cp.outline_mm &&
+        bp.cuts_mm == cp.cuts_mm &&
+        bp.thickness_mm == cp.thickness_mm &&
+        bp.density_kg_m3 == cp.density_kg_m3 &&
+        bp.density_source == cp.density_source &&
+        bp.pose.position_mm == cp.pose.position_mm &&
+        bp.pose.rotation_deg == cp.pose.rotation_deg;
+    if (unchanged)
+        throw std::invalid_argument("part edit made no change");
+
+    const auto next_geom_rev = state->geom_serial + 1;
+    auto compiled = std::make_shared<State::CompiledPart>();
+    compiled->part = candidate->part;
+    compiled->props = candidate->props;
+    compiled->geometry = candidate->data.at("geometry");
+    compiled->geometry["revision"] = next_geom_rev;
+    compiled->geometry_revision = next_geom_rev;
+    compiled->mesh = candidate->data.at("mesh");
+
+    State::Entry next;
+    next.state = DesignState::part_only;
+    next.input = state->current_entry.input;
+    next.input["design"] = {{"part", candidate->input.at("design").at("part")}};
+    json key_probe{
+        {"design", next.input.at("design")},
+        {"geometry", compiled->geometry},
+        {"mesh", compiled->mesh}
+    };
+    compiled->mesh["geometry_key"] = geometry_key(key_probe);
+    next.compiled = std::move(compiled);
+
+    PartEditResult res{};
+    if (base->state == DesignState::hinged) {
+        const auto& old_h = base->input.at("design").at("hinge");
+        const auto old_world_pivot = coordinates<3>(old_h.at("pivot_mm"), "pivot_mm");
+        const Vec3 local_pivot = old_h.contains("local_pivot_mm")
+            ? coordinates<3>(old_h.at("local_pivot_mm"), "local_pivot_mm")
+            : pose_world_to_local_mm(bp.pose, old_world_pivot);
+        const bool was_part_face = old_h.contains("attachment")
+            ? (text(old_h, "attachment") == "part_face")
+            : (std::abs(local_pivot[2]) <= 1e-5 && point_in_part_strict(bp, local_pivot[0], local_pivot[1]));
+        const Vec3 new_world_pivot = pose_local_to_world_mm(cp.pose, local_pivot);
+
+        bool pivot_valid = true;
+        std::string reason;
+        try {
+            validate_pivot(candidate, new_world_pivot);
+        } catch (const std::exception& ex) {
+            pivot_valid = false;
+            reason = std::string("新位姿下试摆轴超出有效范围：") + ex.what();
+        }
+        if (pivot_valid && was_part_face) {
+            if (std::abs(local_pivot[2]) > 1e-5 || !point_in_part_strict(cp, local_pivot[0], local_pivot[1])) {
+                pivot_valid = false;
+                reason = "改形后原试摆轴已落在零件轮廓之外或边界上，原局部引用已失效";
+            }
+        }
+
+        if (pivot_valid) {
+            json next_hinge = old_h;
+            next_hinge["pivot_mm"] = {exact_json_number(new_world_pivot[0]),
+                                      exact_json_number(new_world_pivot[1]),
+                                      exact_json_number(new_world_pivot[2])};
+            const double delta_deg = cp.pose.rotation_deg - bp.pose.rotation_deg;
+            const auto old_axis = coordinates<3>(old_h.at("axis"), "axis");
+            if (delta_deg != 0.0 && (old_axis[0] != 0.0 || old_axis[1] != 0.0)) {
+                const auto [c, s] = pose_cos_sin(delta_deg);
+                next_hinge["axis"] = {exact_json_number(c * old_axis[0] - s * old_axis[1]),
+                                      exact_json_number(s * old_axis[0] + c * old_axis[1]),
+                                      exact_json_number(old_axis[2])};
+            }
+            if (cp.pose.explicit_in_json || old_h.contains("local_pivot_mm") || old_h.contains("attachment")) {
+                next_hinge["local_pivot_mm"] = {exact_json_number(local_pivot[0]),
+                                                exact_json_number(local_pivot[1]),
+                                                exact_json_number(local_pivot[2])};
+                next_hinge["attachment"] = was_part_face ? "part_face" : "external_assumption";
+            }
+            parse_hinge(next_hinge, next.compiled->part, next.compiled->props.origin_mm);
+            next.input["design"]["hinge"] = std::move(next_hinge);
+            next.state = DesignState::hinged;
+            res.hinge_preserved = true;
+        } else if (hinge_policy == HingeEditPolicy::reject_if_invalid) {
+            throw std::invalid_argument(reason);
+        } else {
+            next.state = DesignState::part_only;
+            res.hinge_preserved = false;
+            res.hinge_invalidated = true;
+            res.hinge_diagnostic = std::move(reason);
+        }
+    }
+
+    auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->owner = state;
+    impl->base = base;
+    impl->successor = std::make_shared<State>(*state);
+    auto& after = *impl->successor;
+    after.future.clear();
+    after.commit_entry(std::move(next), after.past);
+    after.geom_serial = next_geom_rev;
+    impl->view = after.current;
+    res.commit = PreparedPartCommit{std::move(impl)};
+    return res;
+}
+
+PartEditResult History::edit_part(const View& base, const json& part_design,
+                                  HingeEditPolicy hinge_policy, CompileTimings* timings) {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    auto candidate = prepare_part_view(part_design, state->current_entry.input, timings);
+    auto res = prepare_part_edit(base, candidate, hinge_policy);
+    publish_part_commit(res.commit);
+    return res;
+}
+
 void History::place_hinge(const View& base, Vec3 pivot_mm, const std::string& hinge_id) {
     if (!state || !base || base != current())
         throw std::invalid_argument("stale design base");
     if (state->current_entry.state != DesignState::part_only)
         throw std::invalid_argument("first hinge placement requires a part without an existing hinge");
-    if (!std::isfinite(pivot_mm[2]) || pivot_mm[2] != 0.0)
-        throw std::invalid_argument("first hinge pivot must lie on midplane Z=0");
+    const auto& part = state->current_entry.compiled->part;
+    const auto local_pivot = pose_world_to_local_mm(part.pose, pivot_mm);
+    if (!std::isfinite(pivot_mm[2]) || std::abs(local_pivot[2]) > 1e-9)
+        throw std::invalid_argument("first hinge pivot must lie on part midplane");
     validate_pivot(base, pivot_mm);
     if (!point_in_part_interior(base, pivot_mm[0], pivot_mm[1]))
         throw std::invalid_argument("first hinge pivot must lie strictly inside the plate face");
 
     const std::string hid = hinge_id.empty() ? next_hinge_id() : hinge_id;
-    if (hid == state->current_entry.compiled->part.id)
+    if (hid == part.id)
         throw std::invalid_argument("duplicate hinge and part id");
 
     State::Entry next = state->current_entry;
     next.state = DesignState::hinged;
-    next.input["design"]["hinge"] = {
+    json hinge_doc{
         {"id", hid},
-        {"part_id", next.compiled->part.id},
-        {"pivot_mm", {exact_json_number(pivot_mm[0]), exact_json_number(pivot_mm[1]), 0}},
+        {"part_id", part.id},
+        {"pivot_mm", {exact_json_number(pivot_mm[0]), exact_json_number(pivot_mm[1]),
+                      exact_json_number(part.pose.position_mm[2])}},
         {"axis", {0, 0, 1}}
     };
+    if (part.pose.explicit_in_json) {
+        hinge_doc["local_pivot_mm"] = {exact_json_number(local_pivot[0]),
+                                       exact_json_number(local_pivot[1]), 0};
+        hinge_doc["attachment"] = "part_face";
+    }
+    next.input["design"]["hinge"] = std::move(hinge_doc);
     // Verify hinge parses cleanly before publishing.
     parse_hinge(next.input.at("design").at("hinge"), next.compiled->part, next.compiled->props.origin_mm);
     state->commit_entry(std::move(next), state->past);
@@ -1058,19 +1259,32 @@ json build_moved_pivot_json(const View& base, Vec3 pivot_mm, bool& changed) {
     }
     json candidate_hinge = base->input.at("design").at("hinge");
     candidate_hinge["pivot_mm"] = next_pivot;
+    if (candidate_hinge.contains("local_pivot_mm") || candidate_hinge.contains("attachment")) {
+        const auto next_world = next_pivot.get<Vec3>();
+        const auto lp = pose_world_to_local_mm(base->part.pose, next_world);
+        if (candidate_hinge.contains("local_pivot_mm")) {
+            candidate_hinge["local_pivot_mm"] = {exact_json_number(lp[0]),
+                                                 exact_json_number(lp[1]),
+                                                 exact_json_number(lp[2])};
+        }
+        if (candidate_hinge.contains("attachment")) {
+            const bool inside = std::abs(lp[2]) <= 1e-5 && point_in_part_strict(base->part, lp[0], lp[1]);
+            candidate_hinge["attachment"] = inside ? "part_face" : "external_assumption";
+        }
+    }
     parse_hinge(candidate_hinge, base->part, base->props.origin_mm);
     changed = true;
-    return next_pivot;
+    return candidate_hinge;
 }
 }  // namespace
 
 bool History::move(const View& base, Vec3 pivot_mm) {
     if (!state || !base || base != current()) throw std::invalid_argument("stale hinge edit");
     bool changed = false;
-    auto next_pivot = build_moved_pivot_json(base, pivot_mm, changed);
+    auto next_hinge = build_moved_pivot_json(base, pivot_mm, changed);
     if (!changed) return false;
     State::Entry next = state->current_entry;
-    next.input["design"]["hinge"]["pivot_mm"] = std::move(next_pivot);
+    next.input["design"]["hinge"] = std::move(next_hinge);
     state->commit_entry(std::move(next), state->past);
     state->future.clear();
     return true;
@@ -1109,11 +1323,11 @@ View prepare_pivot_candidate(const View& base, Vec3 pivot_mm) {
         throw std::invalid_argument("candidate pivot derivation requires a valid hinged base view");
     validate_view(base->input, base->data);
     bool changed = false;
-    auto next_pivot = build_moved_pivot_json(base, pivot_mm, changed);
+    auto next_hinge = build_moved_pivot_json(base, pivot_mm, changed);
     if (!changed)
         throw std::invalid_argument("candidate pivot lies on the same ideal axis as the base");
     json next_input = base->input;
-    next_input["design"]["hinge"]["pivot_mm"] = std::move(next_pivot);
+    next_input["design"]["hinge"] = std::move(next_hinge);
 
     const auto base_rev = base->data.at("revision").get<std::size_t>();
     const auto projected_rev = base_rev + 1;
@@ -1173,6 +1387,310 @@ json run_experiment(const View& view, const Publish& publish, std::stop_token st
     if (view->state != DesignState::hinged)
         throw std::invalid_argument("trial requires a part and a hinge");
     return run(view->input, view.get(), publish, stop);
+}
+
+namespace {
+std::atomic<std::uint64_t> archive_tmp_seq{0};
+
+std::string win32_error_message(DWORD err) {
+    return std::format("Windows error {}", static_cast<unsigned long>(err));
+}
+
+json normalize_part_for_archive(const View& view) {
+    json part_doc = view->input.at("design").at("part");
+    const auto& pose = view->part.pose;
+    part_doc["pose"] = {
+        {"position_mm", {exact_json_number(pose.position_mm[0]),
+                         exact_json_number(pose.position_mm[1]),
+                         exact_json_number(pose.position_mm[2])}},
+        {"rotation_deg", exact_json_number(pose.rotation_deg)}
+    };
+    return part_doc;
+}
+
+json normalize_hinge_for_archive(const View& view) {
+    json hinge_doc = view->input.at("design").at("hinge");
+    const auto world_pivot = coordinates<3>(hinge_doc.at("pivot_mm"), "pivot_mm");
+    const Vec3 local_pivot = hinge_doc.contains("local_pivot_mm")
+        ? coordinates<3>(hinge_doc.at("local_pivot_mm"), "local_pivot_mm")
+        : pose_world_to_local_mm(view->part.pose, world_pivot);
+    const std::string attachment = hinge_doc.contains("attachment")
+        ? text(hinge_doc, "attachment")
+        : ((std::abs(local_pivot[2]) <= 1e-5 && point_in_part_strict(view->part, local_pivot[0], local_pivot[1]))
+               ? std::string("part_face")
+               : std::string("external_assumption"));
+    hinge_doc["local_pivot_mm"] = {exact_json_number(local_pivot[0]),
+                                   exact_json_number(local_pivot[1]),
+                                   exact_json_number(local_pivot[2])};
+    hinge_doc["attachment"] = attachment;
+    return hinge_doc;
+}
+}  // namespace
+
+json serialize_work_archive(const View& view, const std::string& work_id,
+                            const std::string& session_id, const json* provenance) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    if (view->state == DesignState::empty)
+        throw std::invalid_argument("空白试验台没有可保存的作品，请先创建零件");
+    validate_view(view->input, view->data);
+    validate_utf8_text(work_id, "work_id");
+    validate_utf8_text(session_id, "saved_from_session_id");
+
+    json archive_design{{"part", normalize_part_for_archive(view)}};
+    if (view->state == DesignState::hinged) {
+        archive_design["hinge"] = normalize_hinge_for_archive(view);
+    }
+
+    const auto& data = view->data;
+    const auto& sim = view->input.at("simulation");
+    json prov{
+        {"origin", "user_created"},
+        {"thickness_source", "user"},
+        {"density_source", view->part.density_source}
+    };
+    if (provenance && provenance->is_object()) {
+        for (const auto& [k, v] : provenance->items()) prov[k] = v;
+    }
+
+    json doc{
+        {"format", "genesis.work"},
+        {"format_version", 1},
+        {"work_id", work_id},
+        {"saved_from_session_id", session_id},
+        {"saved_revision", data.at("revision").get<std::size_t>()},
+        {"saved_geometry_revision", data.at("geometry").at("revision").get<std::size_t>()},
+        {"units", {{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"}}},
+        {"design_state", view->state == DesignState::hinged ? "hinged" : "part_only"},
+        {"design", archive_design},
+        {"simulation", sim},
+        {"provenance", prov},
+        {"integrity", {
+            {"design_fingerprint", fingerprint(archive_design)},
+            {"simulation_fingerprint", fingerprint(sim)}
+        }}
+    };
+    if (view->input.contains("trajectory_limits"))
+        doc["trajectory_limits"] = view->input.at("trajectory_limits");
+    return doc;
+}
+
+void save_work_archive(const std::filesystem::path& path, const View& view,
+                       const std::string& work_id, const std::string& session_id,
+                       const json* provenance, bool fail_before_replace) {
+    if (path.empty()) throw std::invalid_argument("保存路径不能为空");
+    const json doc = serialize_work_archive(view, work_id, session_id, provenance);
+    const std::string payload = doc.dump(2) + "\n";
+    // Self-verify strict JSON roundtrip before writing to disk.
+    (void)parse_strict_json(payload);
+
+    if (path.has_parent_path()) {
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec) throw std::runtime_error("无法创建存档目录：" + ec.message());
+    }
+
+    const DWORD pid = GetCurrentProcessId();
+    const auto seq = ++archive_tmp_seq;
+    auto tmp = path;
+    tmp += std::format(L".genesis-tmp-{}-{}", static_cast<unsigned long>(pid), seq);
+
+    HANDLE hf = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) {
+        throw std::runtime_error("无法创建临时存档文件：" + win32_error_message(GetLastError()));
+    }
+
+    auto cleanup_tmp = [&]() { DeleteFileW(tmp.c_str()); };
+    const char* ptr = payload.data();
+    std::size_t remaining = payload.size();
+    while (remaining > 0) {
+        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(remaining, 1u << 20));
+        DWORD written = 0;
+        if (!WriteFile(hf, ptr, chunk, &written, nullptr) || written == 0) {
+            const DWORD err = GetLastError();
+            CloseHandle(hf);
+            cleanup_tmp();
+            throw std::runtime_error("写入临时存档失败：" + win32_error_message(err));
+        }
+        ptr += written;
+        remaining -= written;
+    }
+    if (!FlushFileBuffers(hf)) {
+        const DWORD err = GetLastError();
+        CloseHandle(hf);
+        cleanup_tmp();
+        throw std::runtime_error("刷新临时存档到磁盘失败：" + win32_error_message(err));
+    }
+    CloseHandle(hf);
+
+    if (fail_before_replace) {
+        cleanup_tmp();
+        throw std::runtime_error("simulated save failure before atomic replace");
+    }
+
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    bool replaced = false;
+    if (attrs != INVALID_FILE_ATTRIBUTES) {
+        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            cleanup_tmp();
+            throw std::runtime_error("保存目标是一个目录，无法覆盖");
+        }
+        if (ReplaceFileW(path.c_str(), tmp.c_str(), nullptr, REPLACEFILE_WRITE_THROUGH, nullptr, nullptr)) {
+            replaced = true;
+        } else {
+            const DWORD err = GetLastError();
+            if (err != ERROR_FILE_NOT_FOUND) {
+                cleanup_tmp();
+                throw std::runtime_error("原子替换存档失败：" + win32_error_message(err));
+            }
+        }
+    }
+    if (!replaced) {
+        if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            const DWORD err = GetLastError();
+            cleanup_tmp();
+            throw std::runtime_error("移动临时存档至目标路径失败：" + win32_error_message(err));
+        }
+    }
+}
+
+bool is_work_archive_json(const json& doc) {
+    return doc.is_object() && doc.contains("format") && doc.at("format").is_string() &&
+           doc.at("format").get<std::string>() == "genesis.work";
+}
+
+LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timings) {
+    if (!doc.is_object())
+        throw std::invalid_argument("存档根节点必须是 JSON 对象");
+    fields(doc, {"format", "format_version", "work_id", "saved_from_session_id",
+                 "saved_revision", "saved_geometry_revision", "units", "design_state",
+                 "design", "simulation", "trajectory_limits", "provenance", "integrity"});
+
+    if (text(doc, "format") != "genesis.work")
+        throw std::invalid_argument("未知存档格式，需要 genesis.work");
+
+    if (!doc.contains("format_version") || !doc.at("format_version").is_number_integer())
+        throw std::invalid_argument("缺少或非法的存档格式版本 format_version");
+    const auto fmt_ver = doc.at("format_version").get<std::int64_t>();
+    if (fmt_ver != 1)
+        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（当前仅支持 v1）", fmt_ver));
+
+    const std::string work_id = text(doc, "work_id");
+    std::string saved_session;
+    if (doc.contains("saved_from_session_id"))
+        saved_session = text(doc, "saved_from_session_id");
+
+    if (!doc.contains("saved_revision") || !doc.at("saved_revision").is_number_integer() ||
+        doc.at("saved_revision").get<std::int64_t>() < 1)
+        throw std::invalid_argument("缺少或非法的 saved_revision");
+    if (!doc.contains("saved_geometry_revision") || !doc.at("saved_geometry_revision").is_number_integer() ||
+        doc.at("saved_geometry_revision").get<std::int64_t>() < 1)
+        throw std::invalid_argument("缺少或非法的 saved_geometry_revision");
+    const auto saved_rev = doc.at("saved_revision").get<std::size_t>();
+    const auto saved_geom_rev = doc.at("saved_geometry_revision").get<std::size_t>();
+    if (saved_geom_rev > saved_rev)
+        throw std::invalid_argument("saved_geometry_revision 不能大于 saved_revision");
+
+    if (!doc.contains("units") || !doc.at("units").is_object())
+        throw std::invalid_argument("缺少单位声明 units");
+    const auto& units = doc.at("units");
+    fields(units, {"length", "angle", "density"});
+    if (text(units, "length") != "mm" || text(units, "angle") != "deg" || text(units, "density") != "kg/m^3")
+        throw std::invalid_argument("不支持的单位声明（需要 mm / deg / kg/m^3）");
+
+    const std::string dstate_str = text(doc, "design_state");
+    if (dstate_str != "part_only" && dstate_str != "hinged")
+        throw std::invalid_argument("不支持的存档设计状态：" + dstate_str);
+    const bool expect_hinge = (dstate_str == "hinged");
+
+    if (!doc.contains("design") || !doc.at("design").is_object())
+        throw std::invalid_argument("缺少 design 对象");
+    const auto& design_doc = doc.at("design");
+    if (expect_hinge) fields(design_doc, {"part", "hinge"});
+    else fields(design_doc, {"part"});
+
+    if (!design_doc.contains("part") || !design_doc.at("part").is_object())
+        throw std::invalid_argument("存档缺少 design.part");
+    const auto& part_doc = design_doc.at("part");
+    if (!part_doc.contains("pose") || !part_doc.at("pose").is_object())
+        throw std::invalid_argument("存档缺少零件位姿 design.part.pose");
+
+    if (!doc.contains("simulation") || !doc.at("simulation").is_object())
+        throw std::invalid_argument("存档缺少 simulation 配置");
+    if (!doc.contains("integrity") || !doc.at("integrity").is_object())
+        throw std::invalid_argument("存档缺少完整性校验 integrity");
+    const auto& integrity = doc.at("integrity");
+    fields(integrity, {"design_fingerprint", "simulation_fingerprint"});
+    const std::string expected_dfp = text(integrity, "design_fingerprint");
+    const std::string expected_sfp = text(integrity, "simulation_fingerprint");
+    if (expected_dfp != fingerprint(design_doc))
+        throw std::invalid_argument("存档 design 指纹校验失败，文件可能已损坏或被篡改");
+    if (expected_sfp != fingerprint(doc.at("simulation")))
+        throw std::invalid_argument("存档 simulation 指纹校验失败，文件可能已损坏或被篡改");
+
+    json sim_wrapper{{"simulation", doc.at("simulation")}};
+    if (doc.contains("trajectory_limits"))
+        sim_wrapper["trajectory_limits"] = doc.at("trajectory_limits");
+    json input = normalize_sim_wrapper(sim_wrapper);
+    input["design"] = design_doc;
+
+    const auto part = parse_part(part_doc);
+    Mesh mesh;
+    GeometryTimings g_timings{};
+    auto view = std::make_shared<PreparedView>();
+    view->state = expect_hinge ? DesignState::hinged : DesignState::part_only;
+    view->input = input;
+    view->part = part;
+    view->props = compile_geometry(part, &mesh, timings ? &g_timings : nullptr);
+    if (timings) {
+        timings->occt_build_ms = g_timings.occt_build_ms;
+        timings->occt_mesh_ms = g_timings.occt_mesh_ms;
+    }
+
+    if (expect_hinge) {
+        if (!design_doc.contains("hinge") || !design_doc.at("hinge").is_object())
+            throw std::invalid_argument("hinged 存档缺少 design.hinge");
+        const auto& hinge_doc = design_doc.at("hinge");
+        if (!hinge_doc.contains("local_pivot_mm") || !hinge_doc.contains("attachment"))
+            throw std::invalid_argument("hinged 存档缺少局部参考字段 local_pivot_mm 或 attachment");
+        parse_hinge(hinge_doc, part, view->props.origin_mm);
+        validate_pivot(view, coordinates<3>(hinge_doc.at("pivot_mm"), "pivot_mm"));
+    }
+
+    auto& data = view->data;
+    data = metadata(input.at("design"), input.at("simulation"), view->props, saved_rev, saved_geom_rev);
+    data["state"] = dstate_str;
+    data["experiment_fingerprint"] = fingerprint(input);
+    if (saved_rev > 1) {
+        data["revision_fingerprint"] = fingerprint({saved_rev, data.at("experiment_fingerprint")});
+    }
+    data["mesh"] = {{"part_id", part.id}, {"vertices_mm", mesh.vertices_mm}, {"indices", mesh.indices}};
+    data["mesh"]["geometry_key"] = geometry_key(data);
+    validate_view(view->input, view->data);
+
+    WorkArchiveMeta meta{};
+    meta.format_version = static_cast<int>(fmt_ver);
+    meta.work_id = work_id;
+    meta.saved_from_session_id = saved_session;
+    meta.saved_revision = saved_rev;
+    meta.saved_geometry_revision = saved_geom_rev;
+    meta.density_source = part.density_source;
+    if (doc.contains("provenance")) {
+        if (!doc.at("provenance").is_object())
+            throw std::invalid_argument("provenance 必须是对象");
+        const auto& p = doc.at("provenance");
+        if (p.contains("origin") && p.at("origin").is_string()) meta.origin = text(p, "origin");
+        if (p.contains("thickness_source") && p.at("thickness_source").is_string())
+            meta.thickness_source = text(p, "thickness_source");
+        meta.provenance_json = p.dump();
+    }
+    return LoadedWorkArchive{std::move(view), std::move(meta)};
+}
+
+LoadedWorkArchive load_work_archive(const std::filesystem::path& path, CompileTimings* timings) {
+    const std::string raw = read_document(path);
+    const json doc = parse_strict_json(raw);
+    return load_work_archive_json(doc, timings);
 }
 
 }  // namespace world

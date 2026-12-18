@@ -5,15 +5,56 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace world {
 
 using Vec3 = std::array<double, 3>;
 using Outline = std::vector<std::array<double, 2>>;
+
+struct Pose {
+    Vec3 position_mm{0.0, 0.0, 0.0};
+    double rotation_deg = 0.0;
+    bool explicit_in_json = false;
+};
+
+constexpr double max_rotation_deg = 360000.0;
+
+inline std::pair<double, double> pose_cos_sin(double rotation_deg) {
+    const double r = std::remainder(rotation_deg, 360.0);
+    if (r == 0.0) return {1.0, 0.0};
+    if (r == 90.0) return {0.0, 1.0};
+    if (r == -90.0) return {0.0, -1.0};
+    if (r == 180.0 || r == -180.0) return {-1.0, 0.0};
+    const double rad = r * (std::numbers::pi / 180.0);
+    return {std::cos(rad), std::sin(rad)};
+}
+
+inline Vec3 pose_local_to_world_mm(const Pose& pose, const Vec3& local_mm) {
+    if (pose.rotation_deg == 0.0) {
+        return {pose.position_mm[0] + local_mm[0],
+                pose.position_mm[1] + local_mm[1],
+                pose.position_mm[2] + local_mm[2]};
+    }
+    const auto [c, s] = pose_cos_sin(pose.rotation_deg);
+    return {pose.position_mm[0] + c * local_mm[0] - s * local_mm[1],
+            pose.position_mm[1] + s * local_mm[0] + c * local_mm[1],
+            pose.position_mm[2] + local_mm[2]};
+}
+
+inline Vec3 pose_world_to_local_mm(const Pose& pose, const Vec3& world_mm) {
+    const double dx = world_mm[0] - pose.position_mm[0];
+    const double dy = world_mm[1] - pose.position_mm[1];
+    const double dz = world_mm[2] - pose.position_mm[2];
+    if (pose.rotation_deg == 0.0) return {dx, dy, dz};
+    const auto [c, s] = pose_cos_sin(pose.rotation_deg);
+    return {c * dx + s * dy, -s * dx + c * dy, dz};
+}
 
 // Half a spacing for the input and half for the subtraction. The same
 // stored origin translates both solid and pin, so its offset cancels.
@@ -25,8 +66,8 @@ inline double localization_error_mm(double world_mm, double local_mm) {
     return (spacing(world_mm) + spacing(local_mm)) / 2;
 }
 
-// Sketch coordinates are world mm. Geometry, hinge and dynamics share
-// a translated frame (same axes), with COM-frame inertia in SI.
+// Sketch coordinates are part-local mm. Pose maps part-local to world XY/Z.
+// Geometry, hinge and dynamics share a translated world-aligned frame at origin_mm.
 struct Part {
     std::string id;
     Outline outline_mm;
@@ -34,6 +75,7 @@ struct Part {
     double thickness_mm;
     double density_kg_m3;
     std::string density_source;
+    Pose pose{};
 };
 
 constexpr std::size_t max_outline_vertices = 4096;

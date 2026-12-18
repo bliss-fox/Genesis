@@ -14,12 +14,16 @@
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
+#include <gp_Ax1.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
@@ -354,12 +358,12 @@ MassProperties compile_geometry(const Part& part, Mesh* mesh, GeometryTimings* t
     std::string field = "outline_mm";
     try {
         const auto t0 = Clock::now();
-        const auto origin_mm = sketch_origin_mm(part.outline_mm);
-        auto shape = extrude(part.outline_mm, origin_mm, part.thickness_mm, field);
+        const auto local_origin_mm = sketch_origin_mm(part.outline_mm);
+        auto shape = extrude(part.outline_mm, local_origin_mm, part.thickness_mm, field);
         auto props = measure(shape, field);
         for (std::size_t i = 0; i < part.cuts_mm.size(); ++i) {
             field = "cuts_mm[" + std::to_string(i) + "]";
-            auto tool = extrude(part.cuts_mm[i], origin_mm, part.thickness_mm, field);
+            auto tool = extrude(part.cuts_mm[i], local_origin_mm, part.thickness_mm, field);
             BRepAlgoAPI_Cut cut(shape, tool);
             if (!cut.IsDone() || cut.Shape().IsNull() || !BRepCheck_Analyzer(cut.Shape()).IsValid())
                 throw std::runtime_error(field + " boolean subtraction failed");
@@ -370,9 +374,35 @@ MassProperties compile_geometry(const Part& part, Mesh* mesh, GeometryTimings* t
             if (previous - props.Mass() <= 64 * std::numeric_limits<double>::epsilon() * previous)
                 throw std::runtime_error(field + " removes no measurable volume");
         }
+        const double local_vol_mm3 = props.Mass();
+        double com_err_m = com_input_error_m(part, local_origin_mm, props);
+        const auto world_origin_mm = pose_local_to_world_mm(part.pose, local_origin_mm);
+        for (double c : world_origin_mm) {
+            if (!std::isfinite(c)) throw std::invalid_argument("pose overflows world coordinates");
+        }
+        const double rem_deg = std::remainder(part.pose.rotation_deg, 360.0);
+        if (rem_deg != 0.0) {
+            field = "pose";
+            gp_Trsf rot;
+            rot.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)),
+                            rem_deg * (std::numbers::pi / 180.0));
+            BRepBuilderAPI_Transform xform(shape, rot, true);
+            if (!xform.IsDone() || xform.Shape().IsNull() || !BRepCheck_Analyzer(xform.Shape()).IsValid())
+                throw std::runtime_error("pose rotation produced invalid B-Rep");
+            shape = xform.Shape();
+            props = measure(shape, field);
+            if (std::abs(props.Mass() - local_vol_mm3) > 1e-7 * std::max(1.0, local_vol_mm3))
+                throw std::runtime_error("pose rotation altered solid volume beyond tolerance");
+        }
+        if (part.pose.explicit_in_json) {
+            double pose_err_mm = 0.0;
+            for (int i = 0; i < 3; ++i)
+                pose_err_mm = std::max(pose_err_mm, localization_error_mm(world_origin_mm[i], local_origin_mm[i]));
+            com_err_m += pose_err_mm * 1e-3;
+        }
         auto result = to_si(props, part.density_kg_m3);
-        result.origin_mm = origin_mm;
-        result.com_input_error_m = com_input_error_m(part, origin_mm, props);
+        result.origin_mm = world_origin_mm;
+        result.com_input_error_m = com_err_m;
         const auto t1 = Clock::now();
         if (timings) timings->occt_build_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         if (mesh) {

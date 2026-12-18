@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <stop_token>
@@ -56,7 +57,17 @@ WORLD_API const nlohmann::json& view_data(const View& view);
 WORLD_API const nlohmann::json& view_input(const View& view);
 WORLD_API void validate_outline(const nlohmann::json& outline_mm);
 WORLD_API bool point_in_part_interior(const View& view, double x_mm, double y_mm);
+WORLD_API bool point_in_part_local_interior(const View& view, double local_x_mm, double local_y_mm);
 WORLD_API void validate_pivot(const View& base, std::array<double, 3> pivot_mm);
+
+// M2.3: Part pose in world XY midplane (mm) and rotation about +Z (degrees).
+struct PartPose {
+    std::array<double, 3> position_mm{0.0, 0.0, 0.0};
+    double rotation_deg = 0.0;
+};
+WORLD_API std::array<double, 3> local_to_world_mm(const PartPose& pose, std::array<double, 3> local_mm);
+WORLD_API std::array<double, 3> world_to_local_mm(const PartPose& pose, std::array<double, 3> world_mm);
+WORLD_API PartPose view_part_pose(const View& view);
 // Validate both points and compare the ideal lines for this design's axis.
 WORLD_API bool different_axis(const View& base, std::array<double, 3> from_mm,
                               std::array<double, 3> to_mm);
@@ -77,6 +88,55 @@ struct PreparedPartCommit {
     explicit operator bool() const { return static_cast<bool>(impl); }
 };
 
+enum class HingeEditPolicy {
+    reject_if_invalid,
+    invalidate_if_broken
+};
+
+struct PartEditResult {
+    PreparedPartCommit commit;
+    bool hinge_preserved = false;
+    bool hinge_invalidated = false;
+    std::string hinge_diagnostic;
+};
+
+struct WorkArchiveMeta {
+    int format_version = 1;
+    std::string work_id;
+    std::string saved_from_session_id;
+    std::size_t saved_revision = 1;
+    std::size_t saved_geometry_revision = 1;
+    std::string origin;
+    std::string thickness_source;
+    std::string density_source;
+    std::string provenance_json;
+};
+
+struct LoadedWorkArchive {
+    View view;
+    WorkArchiveMeta meta;
+};
+
+WORLD_API nlohmann::json serialize_work_archive(
+    const View& view,
+    const std::string& work_id,
+    const std::string& session_id,
+    const nlohmann::json* provenance = nullptr);
+WORLD_API void save_work_archive(
+    const std::filesystem::path& path,
+    const View& view,
+    const std::string& work_id,
+    const std::string& session_id,
+    const nlohmann::json* provenance = nullptr,
+    bool fail_before_replace = false);
+WORLD_API bool is_work_archive_json(const nlohmann::json& doc);
+WORLD_API LoadedWorkArchive load_work_archive_json(
+    const nlohmann::json& doc,
+    CompileTimings* timings = nullptr);
+WORLD_API LoadedWorkArchive load_work_archive(
+    const std::filesystem::path& path,
+    CompileTimings* timings = nullptr);
+
 // One owner commits edits. Each immutable View can outlive its history entry
 // and run on another thread. Undo and redo both issue fresh handles.
 class History {
@@ -92,6 +152,9 @@ public:
     WORLD_API std::string next_part_id() const;
     WORLD_API std::string next_hinge_id() const;
     WORLD_API PreparedPartCommit prepare_part_commit(const View& base, const View& candidate) const;
+    WORLD_API PartEditResult prepare_part_edit(
+        const View& base, const View& candidate,
+        HingeEditPolicy hinge_policy = HingeEditPolicy::reject_if_invalid) const;
     // Stage the entire successor, including both stacks and issued identities.
     // A prepared view is private until its owner accepts it exactly once.
     WORLD_API PreparedPartCommit prepare_navigation(bool undo) const;
@@ -100,6 +163,10 @@ public:
     WORLD_API void commit_part(const View& base, const View& candidate);
     WORLD_API void create_part(const View& base, const nlohmann::json& part_design,
                                CompileTimings* timings = nullptr);
+    WORLD_API PartEditResult edit_part(
+        const View& base, const nlohmann::json& part_design,
+        HingeEditPolicy hinge_policy = HingeEditPolicy::reject_if_invalid,
+        CompileTimings* timings = nullptr);
     WORLD_API void place_hinge(const View& base, std::array<double, 3> pivot_mm,
                                const std::string& hinge_id = {});
     WORLD_API bool move(const View& base, std::array<double, 3> pivot_mm);
