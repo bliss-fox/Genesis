@@ -15,13 +15,13 @@
 
 <a id="handoff"></a>
 
-## 现在只完成一次技术交接
+## 手工比较第一阶段技术交接
 
-[ADR-015](DECISIONS.md#adr-015) 在 `3a49f6a0f542` 上启动的[手工比较与隔离](M2_2_AI_STAGE1.md)在放行表中记为 **M2.2-AI-S1**。首轮出口一、二及修复版 `596fb5027878` 的 R1–R3 已独立通过。R4 剩余问题和复现入口在主仓 `build/verification/596fb5027878/M2.2-AI/independent-review/` 的 `REPORT.md`、`COMMANDS.md`、`reproduce_reuse.py`。
+[ADR-015](DECISIONS.md#adr-015) 在 `3a49f6a0f542` 上启动的[手工比较与隔离](M2_2_AI_STAGE1.md)在放行表中记为 **M2.2-AI-S1**。2026-12-18 [六个出口独立通过](reviews/M2.2-AI-S1.md)。沿用首轮出口一、二及修复版 `596fb5027878` 的 R1–R3。R4 复现入口见该版 `independent-review/reproduce_reuse.py`，最终回执见 `build/verification/de5f9a021b81/M2.2-AI/independent-review/REPORT.md`。
 
 **固定关闭条件。** 复核器逐次对照任务、槽位、候选、运行、来源代次和当时已生效的结果。只查七笔完好记录、重算摘要后把第 2 代沿用 A 的来源从 1 改成 99 的副本，以及直接受影响的旧格式还原。原件应通过，副本应在内容层指出来源矛盾、非零退出并保留其他有效记录，旧格式须能从事件还原。无需重跑无关实窗或物理套件。
 
-**交接后直接做 M2.3。** 独立验收者用一份 `docs/reviews/M2.2-AI-S1.md` 摘要登记六个原出口和沿用依据，更新放行表。仅在实际通过后登记。A01–A10 仍未验。恢复真实语义、确认提交、正式复算、真人对照和独立复现时沿用原验收条件。
+**交接范围。** 独立摘要和[阶段放行表](ARCHITECTURE.md#genesis-release)已登记。下一阶段 M2.3 尚未启动。A01–A10 仍未验。恢复真实语义、确认提交、正式复算、真人对照和独立复现时沿用原验收条件。
 
 ## 历史基线
 
