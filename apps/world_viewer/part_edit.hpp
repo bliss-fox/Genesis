@@ -1,0 +1,104 @@
+#pragma once
+#include "viewport.hpp"
+#include <array>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace genesis {
+
+enum class PartEditDrag {
+    none,
+    vertex,
+    translate,
+    thickness_key,
+    rotate_key
+};
+
+enum class PartEditNumeric {
+    none,
+    vertex_xy,
+    edge_length,
+    overall_wh,
+    thick_density,
+    pose_xy,
+    pose_angle
+};
+
+struct PartEditDraft {
+    world::View base;
+    int generation{}, id{}, seq{};
+    std::string part_id;
+
+    // Original formal values (for diff detection and Reset)
+    std::vector<std::array<double, 2>> original_outline_mm;
+    json original_cuts_mm = json::array();
+    double original_thickness_mm = 10.0;
+    double original_density_kg_m3 = 2700.0;
+    std::string original_density_source;
+    world::PartPose original_pose{};
+    bool original_pose_explicit = false;
+
+    // Live editable preview state (never touches formal History until Confirm)
+    std::vector<std::array<double, 2>> outline_mm;
+    double thickness_mm = 10.0;
+    double density_kg_m3 = 2700.0;
+    std::string density_source;
+    std::string thickness_raw, density_raw, thickness_source = "edit";
+    world::PartPose pose{};
+
+    int selected_vertex = 0;
+
+    // Temporary pinned reference point (pure editing anchor — NEVER creates a physical joint)
+    bool pin_active = false;
+    int pinned_vertex = -1; // >= 0 if pinned to a vertex index; -1 if arbitrary local point
+    std::array<double, 2> pin_local_mm{0.0, 0.0};
+    bool picking_pin = false;
+
+    // Interactive continuous drag state (zero formal history entries during drag)
+    PartEditDrag drag = PartEditDrag::none;
+    HWND drag_owner = nullptr;
+    POINT drag_anchor{};
+    double drag_dpi = 96.0;
+    std::array<double, 2> drag_start_vertex{};
+    XYZ drag_start_world_hit{};
+    world::PartPose drag_start_pose{};
+    double drag_start_thickness = 10.0;
+    double drag_start_rotation_deg = 0.0;
+
+    // Existing hinge validity preview (if base is hinged)
+    bool base_has_hinge = false;
+    bool hinge_was_part_face = false;
+    XYZ hinge_local_mm{};
+    XYZ hinge_preview_world_mm{};
+    bool hinge_will_invalidate = false;
+
+    // Live validation & diff state
+    bool geometry_valid = true;
+    bool has_changes = false;
+    bool building = false;
+    std::string validation_error;
+
+    // Unified 1-or-2-field exact numeric entry
+    PartEditNumeric numeric = PartEditNumeric::none;
+    int field = 0;
+    int field_count = 2;
+    std::array<std::string, 2> buffer{};
+    std::array<bool, 2> field_edited{false, false};
+    std::array<double, 2> initial_values{0.0, 0.0};
+    std::array<bool, 2> unconfirmed{false, false};
+    bool replace = false;
+    bool composing = false;
+};
+
+enum class GuardAction {
+    close_window,
+    open_work,
+    new_part
+};
+
+struct UnsavedPrompt {
+    GuardAction action = GuardAction::close_window;
+};
+
+}  // namespace genesis

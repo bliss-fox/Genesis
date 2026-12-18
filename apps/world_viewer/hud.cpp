@@ -116,12 +116,14 @@ void Client::Compose(wi::graphics::CommandList cmd) {
 
     const bool has_part = design && world::view_has_part(design);
     hinge_readout_rect = {};
-    const bool show_edit_error = !edit_error.empty();
+    const bool pe_invalid = part_edit_active() && !part_edit->geometry_valid && !part_edit->validation_error.empty();
+    const bool show_edit_error = !edit_error.empty() || pe_invalid;
+    const std::string active_error_text = !edit_error.empty() ? edit_error : (pe_invalid ? part_edit->validation_error : "");
     const bool show_notice = !show_edit_error && notice_active();
     std::vector<hud::Rect> extra_fixed_rects;
     std::vector<hud::Rect> transient_rects;
-    if (has_part && !sample_mode && !draft && !creation && !active && !comparison_active()) {
-        const float card_h = (last_alpha ? 238.f : 210.f) + (hinge_outside_part ? 24.f : 0.f);
+    if (has_part && !sample_mode && !draft && !creation && !active && !comparison_active() && !part_edit_active()) {
+        const float card_h = (last_alpha ? 278.f : 250.f) + (hinge_outside_part ? 24.f : 0.f);
         extra_fixed_rects.push_back({22.f, 80.f, 266.f, card_h});
     }
     if (show_edit_error) transient_rects.push_back({W * .5f - 250.f, 76.f, 500.f, 42.f});
@@ -130,14 +132,15 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         // Pre-warm glyph atlas for all UI strings before `ready` so the very first
         // frame of every state transition renders complete Chinese & ASCII text.
         static constexpr const wchar_t* kWarmup =
-            L"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-+/:()·μ²³"
+            L"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-+/:()·μ²³°×*<>"
             L"空白试验台重力自创示例未放轴运行通过超差请求完成设计初态实体待"
             L"绘制轮廓厚度与物性放置试摆轴支点预览输入无效运行失败停止中已取消步进校核复位"
             L"撤销重做起步整段新建件适配视野精确落点坐标退一笔闭合取消确认返回改"
             L"按住松开右键旋转滚轮缩放正视复原视角左键选择拖动圆环移动先放"
             L"建议规则提示测试替身开关保持高度采纳自由世界平面原位编辑外置假设"
             L"体积质量质心来源用户输入铝钢试件诊断记录悬停选中锁定提交构形积分"
-            L"比较候选原版基准反向同向不可判定排队计算超时过期关闭始全重原因力矩惯量角加速度逆顺时针零近未修改历史保留调用模型次隔离只读选点收起展开面板";
+            L"比较候选原版基准反向同向不可判定排队计算超时过期关闭始全重原因力矩惯量角加速度逆顺时针零近未修改历史保留调用模型次隔离只读选点收起展开面板"
+            L"保存另存打开作品文件零件顶点边长整体尺寸宽高平移角度归扶住参考点关节非插入删除置放弃退出落出将续有当前形更新效绕内部";
         for (int sz : {13, 14, 15, 16, 17, 18, 19, 21, 25, 30}) {
             text(-1000, -1000, kWarmup, sz, Color(0, 0, 0, 0), chinese);
             text(-1000, -1000, L"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-+/:()μ²³", sz, Color(0, 0, 0, 0), mono);
@@ -266,8 +269,76 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         }
     }
 
+    // 2b. M2.3 Part Edit live 3D wireframe, vertex handles, temporary pin reference, and hinge validity preview
+    if (part_edit_active()) {
+        const auto& ed = *part_edit;
+        const auto& pts = ed.outline_mm;
+        const size_t n = pts.size();
+        const double half = ed.thickness_mm * 0.5;
+        const double z0 = ed.pose.position_mm[2];
+        const Color edge_col = ed.geometry_valid ? mint : danger;
+        for (size_t i = 0; i < n; ++i) {
+            const size_t j = (i + 1) % n;
+            const auto wa = world::local_to_world_mm(ed.pose, {pts[i][0], pts[i][1], 0.0});
+            const auto wb = world::local_to_world_mm(ed.pose, {pts[j][0], pts[j][1], 0.0});
+            const bool sel_edge = (static_cast<int>(i) == ed.selected_vertex);
+            line(proj_ui({wa[0], wa[1], z0 + half}), proj_ui({wb[0], wb[1], z0 + half}),
+                 sel_edge ? amber : edge_col, sel_edge ? 3.f : 2.f);
+            line(proj_ui({wa[0], wa[1], z0 - half}), proj_ui({wb[0], wb[1], z0 - half}),
+                 Color(133, 188, 255, 165), 1.3f);
+            line(proj_ui({wa[0], wa[1], z0 - half}), proj_ui({wa[0], wa[1], z0 + half}),
+                 Color(162, 187, 204, 130), 1.2f);
+            if (sel_edge) {
+                const auto mid = proj_ui({0.5 * (wa[0] + wb[0]), 0.5 * (wa[1] + wb[1]), z0 + half});
+                const double len = std::hypot(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1]);
+                if (visible(mid)) {
+                    box(mid.x - 42, mid.y - 24, 84, 20, ink, 4);
+                    text(mid.x, mid.y - 14, std::format(L"L {:.2f}mm", len), 12, amber, mono, wi::font::WIFALIGN_CENTER);
+                }
+            }
+        }
+        for (size_t i = 0; i < n; ++i) {
+            const auto wa = world::local_to_world_mm(ed.pose, {pts[i][0], pts[i][1], 0.0});
+            const auto p = proj_ui({wa[0], wa[1], z0 + half});
+            if (!visible(p)) continue;
+            const bool is_sel = (static_cast<int>(i) == ed.selected_vertex);
+            const bool is_pin = ed.pin_active && ed.pinned_vertex == static_cast<int>(i);
+            if (is_sel) circle(p.x, p.y, 12.f, {255, 187, 75, 95});
+            circle(p.x, p.y, is_sel ? 7.5f : 5.5f, ink);
+            circle(p.x, p.y, is_sel ? 5.5f : 3.5f, is_pin ? blue : (is_sel ? amber : mint));
+            text(p.x + 9, p.y - 9, std::format(L"V{}", i + 1), 12, is_sel ? amber : white, mono);
+        }
+        if (ed.pin_active) {
+            const auto wp = world::local_to_world_mm(ed.pose, {ed.pin_local_mm[0], ed.pin_local_mm[1], 0.0});
+            const auto pp = proj_ui({wp[0], wp[1], z0 + half});
+            if (visible(pp)) {
+                box(pp.x - 8, pp.y - 8, 16, 16, blue, 2, DirectX::XM_PIDIV4);
+                box(pp.x - 5, pp.y - 5, 10, 10, ink, 1, DirectX::XM_PIDIV4);
+                const float lx = std::clamp(pp.x + 14, 14.f, W - 460.f);
+                const float ly = std::clamp(pp.y - 26, 68.f, H - 90.f);
+                box(lx, ly, 126, 22, ink, 4);
+                text(lx + 63, ly + 11, L"扶住参考点(非关节)", 12, blue, chinese, wi::font::WIFALIGN_CENTER);
+            }
+        }
+        if (ed.base_has_hinge) {
+            const auto hp = proj_ui(ed.hinge_preview_world_mm);
+            if (visible(hp)) {
+                const Color hc = ed.hinge_will_invalidate ? danger : mint;
+                circle(hp.x, hp.y, 11.f, ink);
+                circle(hp.x, hp.y, 8.5f, hc);
+                circle(hp.x, hp.y, 5.f, ink);
+                const float lx = std::clamp(hp.x + 14, 14.f, W - 460.f);
+                const float ly = std::clamp(hp.y + 8, 68.f, H - 90.f);
+                box(lx, ly, ed.hinge_will_invalidate ? 98.f : 78.f, 22, ink, 4);
+                text(lx + (ed.hinge_will_invalidate ? 49.f : 39.f), ly + 11,
+                     ed.hinge_will_invalidate ? L"原轴将失效" : L"原轴有效",
+                     12, hc, chinese, wi::font::WIFALIGN_CENTER);
+            }
+        }
+    }
+
     // 3. Formal part & hinge markers (COM, gravity arrow, hinge axis, pivot drag + AI suggestion)
-    if (has_part) {
+    if (has_part && !part_edit_active()) {
         auto [center, tip] = viewport.gravity_points();
         const auto c = ui(center), g = ui(tip);
 
@@ -398,7 +469,14 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                 mark(points, selected ? mint : hover ? white : amber, selected || hover);
             }
             // M2.2-AI Stage 1: Comparison layout solver + non-overlapping O/A/B markers & labels
-            if (comparison_active()) {
+            if (part_edit_active()) {
+        text(24, H - 25, part_edit_numeric_active() ? L"零件参数精确输入" : L"编辑零件（实时预览）", 18, mint);
+        text(220, H - 25, part_edit_numeric_active()
+             ? L"Tab 切换字段     Enter 应用到预览     Esc 返回"
+             : L"拖顶点改形   拖内部平移   E 坐标   W 尺寸   D 调厚   R 旋转   H 扶住点   Enter 确认   Esc 取消",
+             14, muted);
+        text(W - 22, H - 25, L"确认后一次提交历史", 15, white, chinese, wi::font::WIFALIGN_RIGHT);
+    } else if (comparison_active()) {
                 namespace cmp = world::comparison;
                 const auto& cs = comparison->session;
                 constexpr Color lilac(202, 183, 255);
@@ -546,6 +624,20 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         }
     }
 
+    // 3b. Floating in-viewport "编辑零件 G" pill when user clicks the part in 3D
+    if (has_part && !sample_mode && !active && !draft && !creation && !part_edit_active() &&
+        !comparison_active() && !unsaved_prompt_active() && viewport.selected == viewport.part_id) {
+        if (auto com_mm = viewport.part_com_mm()) {
+            const auto p = proj_ui(*com_mm);
+            if (visible(p)) {
+                const float u = std::clamp(p.x + 18.f, 300.f, W - 130.f);
+                const float v = std::clamp(p.y - 38.f, 70.f, H - 92.f);
+                panel(Overlay::edit_part, u, v, 108, 32, hot(u, v, 108, 32) ? Color(65, 195, 168) : mint, 5);
+                text(u + 54, v + 16, L"编辑零件  G", 15, ink, chinese, wi::font::WIFALIGN_CENTER);
+            }
+        }
+    }
+
     // 4. Top Bar (fixed[0])
     fixed_panel(0, Overlay::block, ink, 0);
     for (int i = 0; i < 3; ++i) box(23 + i * 7.f, 22 - i * 3.f, 4, 22, mint, 1);
@@ -558,8 +650,15 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     if (design) {
         auto revision = world::view_data(design).at("revision").get<int>();
         text(490, 30, std::format(L"R{:02}", revision), 17, mint, mono);
+        if (!sample_mode && has_part && W >= 1080.f) {
+            const bool dirty = has_unsaved_changes();
+            box(534, 18, 66, 24, dirty ? Color(74, 54, 24) : Color(28, 66, 62), 4);
+            text(567, 30, dirty ? L"* 未保存" : L"已保存", 13, dirty ? amber : mint,
+                 chinese, wi::font::WIFALIGN_CENTER);
+        }
         auto history_button = [&](Overlay area, float x, const wchar_t* label, bool enabled) {
-            const bool available = enabled && !active && !draft && !creation && !comparison_active();
+            const bool available = enabled && !active && !draft && !creation && !part_edit_active() &&
+                                   !comparison_active() && !unsaved_prompt_active();
             panel(area, x, 14, 76, 32, available && hot(x, 14, 76, 32) ? key : Color(31, 49, 64), 5);
             text(x + 38, 30, label, 16, available ? white : dim, chinese, wi::font::WIFALIGN_CENTER);
         };
@@ -567,16 +666,17 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         history_button(Overlay::redo, W - 394, L"重做  Y", history.can_redo());
     }
     text(W - 286, 30, L"起步", 17, muted);
-    text(W - 238, 30, (draft || creation) ? L"待提交" : (!has_hinge && design ? L"未放轴" : verdict(evaluation)),
-         18, (draft || creation || !has_hinge) ? muted : tone(evaluation));
+    text(W - 238, 30, (draft || creation || part_edit_active()) ? L"待提交" : (!has_hinge && design ? L"未放轴" : verdict(evaluation)),
+         18, (draft || creation || part_edit_active() || !has_hinge) ? muted : tone(evaluation));
     box(W - 158, 20, 1, 20, {75, 99, 117});
     text(W - 132, 30, L"整段", 17, muted);
-    text(W - 84, 30, (draft || creation) ? L"待提交" : (!has_hinge && design ? L"未放轴" : verdict(trajectory)),
-         18, (draft || creation || !has_hinge) ? muted : tone(trajectory));
+    text(W - 84, 30, (draft || creation || part_edit_active()) ? L"待提交" : (!has_hinge && design ? L"未放轴" : verdict(trajectory)),
+         18, (draft || creation || part_edit_active() || !has_hinge) ? muted : tone(trajectory));
 
     // 5. Left Status Card (fixed[2] when sample/idle, expanded with mass properties when part_only or self-created)
     bool error = state == "invalid" || state == "computation_failed" || state == "error";
-    auto mode = comparison_active() ? L"支点比较 · 只读" :
+    auto mode = part_edit_active() ? (part_edit->building ? L"OCCT 重建中" : L"编辑零件 · 预览") :
+                comparison_active() ? L"支点比较 · 只读" :
                 creation ? (creation->stage == CreationStage::sketch ? L"绘制轮廓" :
                             creation->stage == CreationStage::extrude ? L"厚度与物性" :
                             creation->stage == CreationStage::building ? L"OCCT 建形中" : L"放置试摆轴") :
@@ -585,10 +685,11 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                 active ? (state == "completed" ? L"步进完成" : active->primary_finished ? L"校核中" : L"试摆中") :
                 is_empty ? L"空白试验台" : (!has_hinge && has_part) ? L"实体待放轴" :
                 state == "design" ? L"设计初态" : L"已复位";
-    Color accent = (draft || creation || comparison_active()) ? mint : error ? danger : active ? mint : white;
+    Color accent = (draft || creation || part_edit_active() || comparison_active()) ? mint : error ? danger : active ? mint : white;
 
-    if (!sample_mode && has_part && !draft && !creation && !active && !comparison_active()) {
-        // Show deterministic mass properties directly on the left card for self-created parts!
+    float left_card_bottom = 186.f;
+    if (!sample_mode && has_part && !draft && !creation && !part_edit_active() && !active && !comparison_active()) {
+        // Show deterministic mass properties + pose + archive status on the left card for self-created / opened parts!
         const auto& vdata = world::view_data(design);
         const auto& geo = vdata.at("geometry");
         const auto& pjson = vdata.at("design").at("part");
@@ -598,7 +699,10 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         const double thick = pjson.at("thickness_mm").get<double>();
         const double rho = pjson.at("density_kg_m3").get<double>();
         const std::string src = pjson.at("density_source").get<std::string>();
-        const float card_h = (last_alpha ? 238.f : 210.f) + (hinge_outside_part ? 24.f : 0.f);
+        const auto pose = world::view_part_pose(design);
+        const bool dirty = has_unsaved_changes();
+        const float card_h = (last_alpha ? 278.f : 250.f) + (hinge_outside_part ? 24.f : 0.f);
+        left_card_bottom = 80.f + card_h + 10.f;
         panel(Overlay::block, 22, 80, 266, card_h, ink, 8);
         circle(42, 103, 4, accent);
         text(54, 103, mode, 19, accent);
@@ -610,7 +714,12 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                                   clean0(com_m[0] * 1000.0), clean0(com_m[1] * 1000.0), clean0(com_m[2] * 1000.0)), 14, blue, mono);
         text(36, 196, std::format(L"厚 {:.4g} mm · {:.6g} kg/m³", thick, rho), 14, muted, mono);
         text(36, 217, L"来源  " + wide(src), 13, muted);
-        float ny = 242.f;
+        text(36, 238, std::format(L"位姿  ({:.1f}, {:.1f}) mm · {:.1f}°",
+                                  clean0(pose.position_mm[0]), clean0(pose.position_mm[1]), clean0(pose.rotation_deg)),
+             13, white, mono);
+        const std::wstring fname = current_work_path.empty() ? L"未保存作品" : current_work_path.filename().wstring();
+        text(36, 259, (dirty ? L"* 未保存 · " : L"已保存 · ") + fname.substr(0, 18), 13, dirty ? amber : mint);
+        float ny = 284.f;
         if (last_alpha) {
             box(36, ny - 10, 236, 1, key);
             text(36, ny + 4, L"起转", 15, muted);
@@ -624,17 +733,17 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     } else {
         const hud::Rect sc = comparison_active() ? comparison->layout.status_card : fixed[2];
         const float sx0 = sc.x, sy0 = sc.y;
-        if (last_alpha && !draft && !comparison_active()) panel(Overlay::block, sx0, sy0, 225, 128, ink, 8);
+        if (last_alpha && !draft && !part_edit_active() && !comparison_active()) panel(Overlay::block, sx0, sy0, 225, 128, ink, 8);
         else panel(Overlay::block, sx0, sy0, sc.w, sc.h, ink, 8);
         circle(sx0 + 20, sy0 + 23, 4, accent);
         text(sx0 + 32, sy0 + 23, mode, 19, accent);
-        text(sx0 + sc.w - 20, sy0 + 23, (draft || creation) ? L"DRAFT" : serial && state != "design" ? std::format(L"RUN {:02}", serial) : L"OCCT",
+        text(sx0 + sc.w - 20, sy0 + 23, (draft || creation || part_edit_active()) ? L"DRAFT" : serial && state != "design" ? std::format(L"RUN {:02}", serial) : L"OCCT",
              16, muted, mono, wi::font::WIFALIGN_RIGHT);
         text(sx0 + 16, sy0 + 56, std::format(L"{:.5f}", frame.time_ns * 1e-9), 30, white, mono);
         text(sx0 + 139, sy0 + 56, std::format(L"/ {:.2f} s", end_s), 16, muted, mono);
-        text(sx0 + 17, sy0 + 81, (draft || creation) ? L"确认后进入正式设计" : active ? std::format(L"Chrono  /  {} μs", step_us) :
+        text(sx0 + 17, sy0 + 81, (draft || creation || part_edit_active()) ? L"确认后进入正式设计" : active ? std::format(L"Chrono  /  {} μs", step_us) :
              (state == "completed" ? L"上次试摆已完成" : L"Wicked Engine  /  DX12"), 16, muted, active ? mono : chinese);
-        if (last_alpha && !draft && !comparison_active()) {
+        if (last_alpha && !draft && !part_edit_active() && !comparison_active()) {
             box(sx0 + 17, sy0 + 96, 189, 1, key);
             text(sx0 + 17, sy0 + 112, L"起转", 15, muted);
             text(sx0 + 207, sy0 + 112, std::format(L"{:+.5f} rad/s²", *last_alpha), 16, white, mono, wi::font::WIFALIGN_RIGHT);
@@ -642,30 +751,181 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     }
 
     // 6. On-demand contextual action strip & creation panels (never shown on sample_mode idle!)
-    if (!active && !draft && !creation && !comparison_active() && design && !sample_mode) {
+    if (!active && !draft && !creation && !part_edit_active() && !comparison_active() && !unsaved_prompt_active() && design && !sample_mode) {
         if (is_empty) {
-            panel(Overlay::enter_coords, 22, 192, 132, 34, hot(22, 192, 132, 34) ? key : ink, 6);
-            text(88, 209, L"精确落点  E", 15, mint, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::enter_coords, 22, 192, 128, 34, hot(22, 192, 128, 34) ? key : ink, 6);
+            text(86, 209, L"精确落点  E", 15, mint, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::open_work, 158, 192, 130, 34, hot(158, 192, 130, 34) ? key : ink, 6);
+            text(223, 209, L"打开作品  Ctrl+O", 14, white, chinese, wi::font::WIFALIGN_CENTER);
         } else if (!has_hinge) {
-            panel(Overlay::place_hinge, 22, 304, 132, 36, hot(22, 304, 132, 36) ? Color(65, 195, 168) : mint, 6);
-            text(88, 322, L"放试摆轴  P", 16, ink, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::new_part, 162, 304, 126, 36, hot(162, 304, 126, 36) ? key : ink, 6);
-            text(225, 322, L"重画新件  N", 15, white, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::fit_view, 22, 348, 118, 30, hot(22, 348, 118, 30) ? key : ink, 5);
-            text(81, 363, L"适配视野  F", 14, muted, chinese, wi::font::WIFALIGN_CENTER);
+            const float by = left_card_bottom;
+            panel(Overlay::edit_part, 22, by, 129, 36, hot(22, by, 129, 36) ? Color(65, 195, 168) : mint, 6);
+            text(86.5f, by + 18, L"编辑零件  G", 16, ink, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::place_hinge, 159, by, 129, 36, hot(159, by, 129, 36) ? key : Color(34, 62, 82), 6);
+            text(223.5f, by + 18, L"放试摆轴  P", 15, white, chinese, wi::font::WIFALIGN_CENTER);
+
+            const float ay = by + 44.f;
+            panel(Overlay::save_work, 22, ay, 84, 32, hot(22, ay, 84, 32) ? key : ink, 5);
+            text(64, ay + 16, L"保存", 15, has_unsaved_changes() ? amber : mint, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::save_work_as, 113, ay, 84, 32, hot(113, ay, 84, 32) ? key : ink, 5);
+            text(155, ay + 16, L"另存为", 14, white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::open_work, 204, ay, 84, 32, hot(204, ay, 84, 32) ? key : ink, 5);
+            text(246, ay + 16, L"打开", 15, white, chinese, wi::font::WIFALIGN_CENTER);
+
+            const float ry = ay + 40.f;
+            panel(Overlay::new_part, 22, ry, 129, 30, hot(22, ry, 129, 30) ? key : ink, 5);
+            text(86.5f, ry + 15, L"重画新件  N", 14, muted, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::fit_view, 159, ry, 129, 30, hot(159, ry, 129, 30) ? key : ink, 5);
+            text(223.5f, ry + 15, L"适配视野  F", 14, muted, chinese, wi::font::WIFALIGN_CENTER);
         } else {
-            const float by = last_alpha ? (hinge_outside_part ? 352.f : 328.f) : (hinge_outside_part ? 324.f : 300.f);
-            panel(Overlay::compare_open, 22, by, 252, 34, hot(22, by, 252, 34) ? Color(65, 195, 168) : mint, 6);
-            text(148, by + 17, L"比较支点  C （隔离试算）", 15, ink, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::new_part, 22, by + 42, 126, 32, hot(22, by + 42, 126, 32) ? key : ink, 6);
-            text(85, by + 58, L"新建零件  N", 15, white, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::fit_view, 156, by + 42, 118, 32, hot(156, by + 42, 118, 32) ? key : ink, 6);
-            text(215, by + 58, L"适配视野  F", 14, muted, chinese, wi::font::WIFALIGN_CENTER);
+            const float by = left_card_bottom;
+            panel(Overlay::edit_part, 22, by, 129, 34, hot(22, by, 129, 34) ? Color(65, 195, 168) : mint, 6);
+            text(86.5f, by + 17, L"编辑零件  G", 15, ink, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::compare_open, 159, by, 129, 34, hot(159, by, 129, 34) ? key : Color(34, 62, 82), 6);
+            text(223.5f, by + 17, L"比较支点  C", 15, white, chinese, wi::font::WIFALIGN_CENTER);
+
+            const float ay = by + 42.f;
+            panel(Overlay::save_work, 22, ay, 84, 32, hot(22, ay, 84, 32) ? key : ink, 5);
+            text(64, ay + 16, L"保存", 15, has_unsaved_changes() ? amber : mint, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::save_work_as, 113, ay, 84, 32, hot(113, ay, 84, 32) ? key : ink, 5);
+            text(155, ay + 16, L"另存为", 14, white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::open_work, 204, ay, 84, 32, hot(204, ay, 84, 32) ? key : ink, 5);
+            text(246, ay + 16, L"打开", 15, white, chinese, wi::font::WIFALIGN_CENTER);
+
+            const float ry = ay + 40.f;
+            panel(Overlay::new_part, 22, ry, 129, 30, hot(22, ry, 129, 30) ? key : ink, 5);
+            text(86.5f, ry + 15, L"新建零件  N", 14, muted, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::fit_view, 159, ry, 129, 30, hot(159, ry, 129, 30) ? key : ink, 5);
+            text(223.5f, ry + 15, L"适配视野  F", 14, muted, chinese, wi::font::WIFALIGN_CENTER);
+        }
+    }
+
+    // 6a. M2.3 Right-Side Part Edit Inspector Panel
+    if (part_edit_active()) {
+        const auto& ed = *part_edit;
+        const float pw = 332.f;
+        const float ph = ed.base_has_hinge ? 536.f : 496.f;
+        const float px0 = W - pw - 20.f;
+        const float py0 = std::max(72.f, std::min(76.f, H - ph - 58.f));
+        panel(Overlay::block, px0, py0, pw, ph, ink, 8);
+        text(px0 + 14, py0 + 20, L"编辑零件 · 实时预览", 17, mint);
+        text(px0 + pw - 14, py0 + 20, wide(ed.part_id), 14, muted, mono, wi::font::WIFALIGN_RIGHT);
+
+        // Section 1: Vertices & Dimensions
+        float y = py0 + 44.f;
+        const size_t n = ed.outline_mm.size();
+        const int sv = ed.selected_vertex;
+        const auto& vcur = ed.outline_mm[sv];
+        const auto& vnxt = ed.outline_mm[(sv + 1) % n];
+        const double elen = std::hypot(vnxt[0] - vcur[0], vnxt[1] - vcur[1]);
+        double minx = vcur[0], maxx = vcur[0], miny = vcur[1], maxy = vcur[1];
+        for (const auto& p : ed.outline_mm) {
+            minx = std::min(minx, p[0]); maxx = std::max(maxx, p[0]);
+            miny = std::min(miny, p[1]); maxy = std::max(maxy, p[1]);
+        }
+        text(px0 + 14, y, std::format(L"顶点 V{}/{}  ({:.2f}, {:.2f}) mm", sv + 1, n, vcur[0], vcur[1]), 14, amber, mono);
+        y += 20.f;
+        text(px0 + 14, y, std::format(L"宽 {:.2f} × 高 {:.2f}  ·  边长 {:.2f} mm", maxx - minx, maxy - miny, elen), 13, muted, mono);
+        y += 14.f;
+        auto btn = [&](Overlay ov, float bx, float by, float bw, float bh, const wchar_t* lbl, Color bg, Color fg, int sz = 13) {
+            panel(ov, bx, by, bw, bh, hot(bx, by, bw, bh) ? key : bg, 4);
+            text(bx + bw * 0.5f, by + bh * 0.5f, lbl, sz, fg, chinese, wi::font::WIFALIGN_CENTER);
+        };
+        const Color btn_bg(31, 49, 64);
+        btn(Overlay::edit_prev_vertex, px0 + 14, y, 70, 27, L"< 上一点", btn_bg, white);
+        btn(Overlay::edit_next_vertex, px0 + 90, y, 70, 27, L"下一点 >", btn_bg, white);
+        btn(Overlay::edit_vertex_xy, px0 + 166, y, 152, 27, L"顶点坐标  E", Color(34, 66, 76), mint);
+        y += 33.f;
+        btn(Overlay::edit_wh_dims, px0 + 14, y, 108, 27, L"整体尺寸 W×H", btn_bg, white);
+        btn(Overlay::edit_edge_len, px0 + 128, y, 72, 27, L"改边长", btn_bg, white);
+        btn(Overlay::edit_insert_vertex, px0 + 206, y, 53, 27, L"+插入", btn_bg, mint);
+        btn(Overlay::edit_delete_vertex, px0 + 265, y, 53, 27, L"-删除", btn_bg, n > 3 ? white : dim);
+
+        // Section 2: Thickness & Density
+        y += 38.f;
+        box(px0 + 14, y - 6, pw - 28, 1, Color(48, 70, 88));
+        text(px0 + 14, y + 10, L"厚度与材料密度 (按住 D 拖调厚)", 13, muted);
+        y += 24.f;
+        panel(Overlay::edit_field_thickness, px0 + 14, y, 148, 28,
+              hot(px0 + 14, y, 148, 28) ? key : Color(32, 53, 69), 4);
+        text(px0 + 22, y + 14, std::format(L"厚 {:.4g} mm", ed.thickness_mm), 13, white, mono);
+        panel(Overlay::edit_field_density, px0 + 168, y, 150, 28,
+              hot(px0 + 168, y, 150, 28) ? key : Color(32, 53, 69), 4);
+        text(px0 + 176, y + 14, std::format(L"密 {:.6g} kg/m³", ed.density_kg_m3), 13, white, mono);
+        y += 34.f;
+        btn(Overlay::edit_preset_alu, px0 + 14, y, 98, 25, L"示例 铝2700", btn_bg, white, 12);
+        btn(Overlay::edit_preset_steel, px0 + 118, y, 98, 25, L"示例 钢7850", btn_bg, white, 12);
+        btn(Overlay::edit_preset_sample, px0 + 222, y, 96, 25, L"示例 2500", btn_bg, white, 12);
+        y += 32.f;
+        text(px0 + 14, y + 6, L"来源：" + wide(ed.density_source), 12, muted);
+
+        // Section 3: Pose (Translate & Rotate)
+        y += 24.f;
+        box(px0 + 14, y - 6, pw - 28, 1, Color(48, 70, 88));
+        text(px0 + 14, y + 10, std::format(L"单件位姿  ({:.1f}, {:.1f}) mm · {:.1f}°",
+                                           ed.pose.position_mm[0], ed.pose.position_mm[1], ed.pose.rotation_deg),
+             13, white, mono);
+        y += 24.f;
+        btn(Overlay::edit_pose_xy, px0 + 14, y, 82, 27, L"平移 X/Y", btn_bg, white);
+        btn(Overlay::edit_pose_angle, px0 + 102, y, 74, 27, L"转角 θ°", btn_bg, white);
+        btn(Overlay::edit_rot_ccw, px0 + 182, y, 44, 27, L"+15°", btn_bg, mint, 12);
+        btn(Overlay::edit_rot_cw, px0 + 230, y, 44, 27, L"-15°", btn_bg, mint, 12);
+        btn(Overlay::edit_rot_zero, px0 + 278, y, 40, 27, L"0°", btn_bg, white, 12);
+        y += 32.f;
+        text(px0 + 14, y + 6, L"拖零件内部平移 · 按住 R 拖动旋转", 12, muted);
+
+        // Section 4: Temporary Pinned Reference Point (NO physical joint)
+        y += 24.f;
+        box(px0 + 14, y - 6, pw - 28, 1, Color(48, 70, 88));
+        text(px0 + 14, y + 10, ed.pin_active
+             ? std::format(L"已扶住 ({:.1f}, {:.1f}) mm · 非物理关节", ed.pin_local_mm[0], ed.pin_local_mm[1])
+             : L"临时参考点：未扶住（不增加物理关节）",
+             12, ed.pin_active ? blue : muted);
+        y += 24.f;
+        btn(Overlay::edit_toggle_pin, px0 + 14, y, 166, 27,
+            ed.pin_active ? L"松开参考点  H" : L"扶住选中点  H",
+            ed.pin_active ? Color(36, 72, 98) : btn_bg, ed.pin_active ? blue : white);
+        btn(Overlay::edit_pick_pin, px0 + 186, y, 132, 27,
+            ed.picking_pin ? L"请在视口点选..." : L"点选扶住点",
+            ed.picking_pin ? Color(36, 72, 98) : btn_bg, ed.picking_pin ? blue : white);
+
+        // Section 5: Existing Hinge Status
+        if (ed.base_has_hinge) {
+            y += 36.f;
+            box(px0 + 14, y, pw - 28, 32, ed.hinge_will_invalidate ? Color(86, 36, 36) : Color(26, 62, 56), 4);
+            text(px0 + 22, y + 16,
+                 ed.hinge_will_invalidate
+                     ? L"原试摆轴已落出轮廓，确认后将失效需重选"
+                     : std::format(L"原试摆轴有效，将更新至 ({:.1f}, {:.1f}) mm",
+                                   ed.hinge_preview_world_mm[0], ed.hinge_preview_world_mm[1]),
+                 12, ed.hinge_will_invalidate ? danger : mint);
+        }
+
+        // Section 6: Confirm / Reset / Cancel
+        y = py0 + ph - 50.f;
+        if (ed.building) {
+            box(px0 + 14, y, 210, 34, Color(31, 68, 72), 5);
+            text(px0 + 119, y + 17, L"OCCT 重建与积分中...", 14, mint, chinese, wi::font::WIFALIGN_CENTER);
+            btn(Overlay::edit_cancel, px0 + 230, y, 88, 34, L"取消  Esc", key, white, 14);
+        } else {
+            const bool can_ok = ed.geometry_valid && ed.has_changes;
+            panel(Overlay::edit_confirm, px0 + 14, y, 146, 34,
+                  can_ok ? (hot(px0 + 14, y, 146, 34) ? Color(65, 195, 168) : mint) : Color(42, 60, 74), 5);
+            text(px0 + 87, y + 17, L"确认修改  Enter", 14, can_ok ? ink : muted, chinese, wi::font::WIFALIGN_CENTER);
+            btn(Overlay::edit_reset, px0 + 166, y, 64, 34, L"重置", btn_bg, white, 14);
+            btn(Overlay::edit_cancel, px0 + 236, y, 82, 34, L"取消 Esc", key, white, 14);
         }
     }
 
     // 6b. M2.2-AI Stage 1 Adaptive Manual Comparison Panel (right/left/bottom dock + collapsible pill)
-    if (comparison_active()) {
+    if (part_edit_active()) {
+        text(24, H - 25, part_edit_numeric_active() ? L"零件参数精确输入" : L"编辑零件（实时预览）", 18, mint);
+        text(220, H - 25, part_edit_numeric_active()
+             ? L"Tab 切换字段     Enter 应用到预览     Esc 返回"
+             : L"拖顶点改形   拖内部平移   E 坐标   W 尺寸   D 调厚   R 旋转   H 扶住点   Enter 确认   Esc 取消",
+             14, muted);
+        text(W - 22, H - 25, L"确认后一次提交历史", 15, white, chinese, wi::font::WIFALIGN_RIGHT);
+    } else if (comparison_active()) {
         namespace cmp = world::comparison;
         const auto& cs = comparison->session;
         const auto& ev = cs.evaluation();
@@ -1036,7 +1296,14 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     // 8. Bottom Bar (fixed[1])
     fixed_panel(1, Overlay::block, ink, 0);
     if (active) box(0, H - 52, W * float(frame.time_ns * 1e-9 / end_s), 2, mint);
-    if (comparison_active()) {
+    if (part_edit_active()) {
+        text(24, H - 25, part_edit_numeric_active() ? L"零件参数精确输入" : L"编辑零件（实时预览）", 18, mint);
+        text(220, H - 25, part_edit_numeric_active()
+             ? L"Tab 切换字段     Enter 应用到预览     Esc 返回"
+             : L"拖顶点改形   拖内部平移   E 坐标   W 尺寸   D 调厚   R 旋转   H 扶住点   Enter 确认   Esc 取消",
+             14, muted);
+        text(W - 22, H - 25, L"确认后一次提交历史", 15, white, chinese, wi::font::WIFALIGN_RIGHT);
+    } else if (comparison_active()) {
         text(24, H - 25, comparison->numeric ? L"输入候选坐标" : L"支点比较（隔离只读）", 18, mint);
         text(220, H - 25, comparison->numeric
              ? L"Tab 切换 X/Y     Enter 确认候选     Esc 返回比较"
@@ -1075,13 +1342,13 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         text(208, H - 25, L"右键旋转    滚轮缩放    1 正视    Home 复原视角", 16, muted);
         std::wstring hint;
         if (active) hint = L"试摆时支点锁定";
-        else if (is_empty) hint = L"左键在 XY 创作面点下第一点   /   E 精确输入";
-        else if (has_part && !has_hinge) hint = L"点击「放试摆轴」或按 P   /   N 重画新件";
-        else if (selected) hint = std::format(L"X {:.7g}    Y {:.7g} mm     /     E 编辑", pivot[0], pivot[1]);
+        else if (is_empty) hint = L"左键在 XY 创作面点下第一点   /   E 精确输入   /   Ctrl+O 打开";
+        else if (has_part && !has_hinge) hint = L"G 编辑零件   /   P 放试摆轴   /   Ctrl+S 保存   /   Ctrl+O 打开";
+        else if (selected) hint = std::format(L"X {:.7g}    Y {:.7g} mm     /     E 编辑轴     G 编辑零件", pivot[0], pivot[1]);
         else if (hover) hint = wide(viewport.hinge_id) + L"   /   拖动转轴    E 输入坐标";
-        else if (!viewport.selected.empty()) hint = L"已选中   " + wide(viewport.selected);
+        else if (!viewport.selected.empty()) hint = L"已选中   " + wide(viewport.selected) + L"   /   G 编辑零件";
         else if (!viewport.hover.empty()) hint = L"悬停   " + wide(viewport.hover);
-        else if (has_hinge) hint = L"左键选择   /   拖动圆环移动支点";
+        else if (has_hinge) hint = L"G 编辑零件   /   拖动圆环移轴   /   Ctrl+S 保存";
         text(W - 22, H - 25, hint, 17, (selected || hover || is_empty || (has_part && !has_hinge)) ? mint : muted,
              chinese, wi::font::WIFALIGN_RIGHT);
     }
@@ -1171,11 +1438,79 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         text(x + 68, y + 148, L"取消  Esc", 15, white, chinese, wi::font::WIFALIGN_CENTER);
         panel(Overlay::compare_apply_num, x + 130, y + 132, 120, 32, mint, 5);
         text(x + 190, y + 148, L"确认候选  Enter", 14, ink, chinese, wi::font::WIFALIGN_CENTER);
+    } else if (part_edit_numeric_active()) {
+        const auto& ed = *part_edit;
+        const float w = 278.f;
+        const float h = ed.field_count == 1 ? 136.f : 180.f;
+        const float x = std::max(22.f, W - 332.f - 20.f - w - 16.f);
+        const float y = 136.f;
+        panel(Overlay::block, x, y, w, h, ink, 8);
+        const wchar_t* title = L"精确参数";
+        const wchar_t* unit = L"mm";
+        const wchar_t* flbl[2] = {L"X", L"Y"};
+        switch (ed.numeric) {
+        case PartEditNumeric::vertex_xy:
+            title = L"顶点局部坐标"; unit = L"局部 XY / mm"; flbl[0] = L"X"; flbl[1] = L"Y"; break;
+        case PartEditNumeric::edge_length:
+            title = L"修改选中边长"; unit = L"mm"; flbl[0] = L"边长"; break;
+        case PartEditNumeric::overall_wh:
+            title = L"整体尺寸 W×H"; unit = L"mm"; flbl[0] = L"宽 W"; flbl[1] = L"高 H"; break;
+        case PartEditNumeric::thick_density:
+            title = L"厚度与密度"; unit = L"mm / kg·m⁻³"; flbl[0] = L"厚度"; flbl[1] = L"密度"; break;
+        case PartEditNumeric::pose_xy:
+            title = L"单件平移位姿"; unit = L"世界 XY / mm"; flbl[0] = L"X"; flbl[1] = L"Y"; break;
+        case PartEditNumeric::pose_angle:
+            title = L"单件旋转角度"; unit = L"deg (+Z)"; flbl[0] = L"角度"; break;
+        default: break;
+        }
+        text(x + 15, y + 21, title, 17, white);
+        text(x + w - 15, y + 21, unit, 13, muted, chinese, wi::font::WIFALIGN_RIGHT);
+        for (int i = 0; i < ed.field_count; ++i) {
+            const bool focus = ed.field == i;
+            const float v = y + 42.f + 44.f * i;
+            text(x + 14, v + 17, flbl[i], 15, focus ? mint : muted);
+            const float fx = x + 64.f, fw = w - 78.f;
+            panel(i == 0 ? Overlay::edit_num_field_0 : Overlay::edit_num_field_1, fx, v, fw, 34,
+                  focus && ed.replace ? Color(40, 87, 93) : Color(32, 53, 69), 4);
+            if (focus) box(fx + 2, v + 32, fw - 4, 2, edit_error.empty() ? mint : danger);
+            auto value = wide(ed.buffer[i]);
+            if (value.size() > 18) value = L"…" + value.substr(value.size() - 17);
+            text(x + w - 24, v + 17, value, 16, white, mono, wi::font::WIFALIGN_RIGHT);
+            if (focus && !ed.replace) box(x + w - 22, v + 8, 1, 18, white);
+        }
+        const float by = y + h - 46.f;
+        panel(Overlay::edit_num_cancel, x + 14, by, 114, 32, key, 5);
+        text(x + 71, by + 16, L"取消  Esc", 15, white, chinese, wi::font::WIFALIGN_CENTER);
+        panel(Overlay::edit_num_apply, x + 136, by, 128, 32, mint, 5);
+        text(x + 200, by + 16, L"应用  Enter", 15, ink, chinese, wi::font::WIFALIGN_CENTER);
+    }
+
+    // 9b. Unsaved Changes Protection Modal (blocks background clicks until user decides)
+    if (unsaved_prompt_active()) {
+        panel(Overlay::block, 0, 0, W, H, Color(8, 14, 20, 175), 0);
+        const float mw = 440.f, mh = 176.f;
+        const float mx = (W - mw) * 0.5f, my = (H - mh) * 0.5f;
+        panel(Overlay::block, mx, my, mw, mh, ink, 10);
+        const wchar_t* verb = unsaved_prompt->action == GuardAction::close_window ? L"退出程序"
+                            : unsaved_prompt->action == GuardAction::open_work ? L"打开其他作品"
+                            : L"重画新零件";
+        text(mx + 22, my + 28, L"当前作品有未保存的修改", 19, amber);
+        text(mx + 22, my + 66, std::wstring(L"直接") + verb + L"将丢失未保存的更改，请选择处理方式：", 15, white);
+        const float by = my + 118.f;
+        panel(Overlay::guard_save_proceed, mx + 22, by, 144, 36,
+              hot(mx + 22, by, 144, 36) ? Color(65, 195, 168) : mint, 6);
+        text(mx + 94, by + 18, L"保存并继续  S", 15, ink, chinese, wi::font::WIFALIGN_CENTER);
+        panel(Overlay::guard_discard_proceed, mx + 176, by, 132, 36,
+              hot(mx + 176, by, 132, 36) ? danger : Color(108, 46, 46), 6);
+        text(mx + 242, by + 18, L"放弃修改  D", 14, white, chinese, wi::font::WIFALIGN_CENTER);
+        panel(Overlay::guard_cancel, mx + 318, by, 100, 36,
+              hot(mx + 318, by, 100, 36) ? key : Color(31, 49, 64), 6);
+        text(mx + 368, by + 18, L"取消  Esc", 14, white, chinese, wi::font::WIFALIGN_CENTER);
     }
 
     if (show_edit_error) {
         panel(Overlay::block, W * .5f - 250, 76, 500, 42, ink);
-        text(W * .5f, 97, wide(edit_error), 15, danger, chinese, wi::font::WIFALIGN_CENTER);
+        text(W * .5f, 97, wide(active_error_text), 15, danger, chinese, wi::font::WIFALIGN_CENTER);
     } else if (show_notice) {
         panel(Overlay::block, W * .5f - 230, 76, 460, 38, ink);
         text(W * .5f, 95, wide(status_notice), 15, amber, chinese, wi::font::WIFALIGN_CENTER);

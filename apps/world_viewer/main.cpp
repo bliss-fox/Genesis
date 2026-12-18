@@ -45,7 +45,7 @@ void Client::record(const char* kind, json data, Clock::time_point time) {
     data["revision"] = design ? world::view_data(design).at("revision").get<size_t>() : 0;
     if (design && (data["event"] == "start" || data["event"] == "commit" || data["event"] == "edit_begin")) {
         const auto& source = world::view_data(design);
-        data["work_id"] = "work-" + session;
+        data["work_id"] = work_id;
         data["design_state"] = design_state_name();
         data["part_id"] = viewport.part_id;
         data["hinge_id"] = viewport.hinge_id;
@@ -65,7 +65,7 @@ void Client::save_design_artifact(size_t revision, const world::View& view, cons
     if (!view) return;
     const auto& data = world::view_data(view);
     json doc{
-        {"work_id", "work-" + session},
+        {"work_id", work_id},
         {"revision", revision},
         {"state", design_state_name()},
         {"sample_mode", sample_mode},
@@ -111,6 +111,13 @@ void Client::load(fs::path file) {
     try {
         if (file.empty()) throw std::invalid_argument("--verify-view requires an explicit input document");
         input = world::parse_strict_json(world::read_document(file));
+        if (verify.empty() && world::is_work_archive_json(input)) {
+            if (!open_work_from_path(file, /*startup=*/true))
+                throw std::runtime_error(edit_error.empty() ? "无法打开作品存档" : edit_error);
+            save(out / "input.json", world::view_input(design));
+            save(out / "view.json", world::view_data(design));
+            return;
+        }
         design = world::prepare_view(input);
         const auto& data = world::view_data(design);
         world::validate_view(input, data);
@@ -145,7 +152,8 @@ void Client::load(fs::path file) {
 }
 
 void Client::start() {
-    if (active || !design || !world::view_has_hinge(design) || draft || creation || orbiting || comparison_active()) return;
+    if (active || !design || !world::view_has_hinge(design) || draft || creation || part_edit ||
+        unsaved_prompt || orbiting || comparison_active()) return;
     clear_notice();
     invalidate("start");
     ++generation;
@@ -203,7 +211,7 @@ void Client::harvest(bool closing) {
             generation == run.generation + (active.get() == &run ? 0 : 1);
         const auto& source = world::view_data(run.source);
         json ev{{"result_run", run.id}, {"status", run.status}, {"diagnostic", run.diagnostic},
-                {"run_id", session + "-" + std::to_string(run.id)}, {"work_id", "work-" + session},
+                {"run_id", session + "-" + std::to_string(run.id)}, {"work_id", work_id},
                 {"result_part_id", source.at("design").at("part").at("id")},
                 {"result_geometry_revision", source.at("geometry").at("revision")},
                 {"result_geometry_key", source.at("mesh").at("geometry_key")},
@@ -250,7 +258,7 @@ void Client::render_frame() {
     if (active) active->read_latest(frame);
     if (design && world::view_has_part(design)) {
         viewport.pose(frame);
-        viewport.hover = (draft || creation || comparison_active()) ? "" :
+        viewport.hover = (draft || creation || part_edit || unsaved_prompt || comparison_active()) ? "" :
             viewport.pick(float(mouse.x), float(mouse.y), canvas.GetDPIScaling() * ui_scale());
         viewport.highlight();
     } else {
@@ -294,7 +302,12 @@ void Client::render_frame() {
               {"status_notice", notice_active() ? status_notice : ""},
               {"creation_stage", stage_name(creation)},
               {"creation_seq", creation ? creation->seq : preview_serial},
-              {"comparison_active", comparison_active()}};
+              {"comparison_active", comparison_active()},
+              {"work_id", work_id},
+              {"unsaved_changes", has_unsaved_changes()},
+              {"part_edit_active", part_edit_active()},
+              {"part_edit_numeric", part_edit_numeric_active()},
+              {"unsaved_prompt_active", unsaved_prompt_active()}};
     if (comparison_active()) {
         const float px = canvas.GetDPIScaling() * ui_scale();
         const auto& cs = comparison->session;
@@ -454,8 +467,11 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     case WM_APP + 22:
         if (trace && ready) test_hold_first_reply = test_hold_first_result = false;
         return 0;
-    case WM_CLOSE: case WM_DESTROY:
-        begin_close(m == WM_CLOSE ? "close" : "destroy");
+    case WM_CLOSE:
+        request_close_window(h, "close");
+        return 0;
+    case WM_DESTROY:
+        begin_close("destroy");
         return 0;
     case WM_GETMINMAXINFO:
         reinterpret_cast<MINMAXINFO*>(p)->ptMinTrackSize = {800, 560};
@@ -479,6 +495,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
             orbiting = false;
             cancel_edit(h, "minimize");
             creation_revert_thickness_drag(h, "minimize");
+            part_edit_revert_drag(h, "minimize");
             revoke_active_build("minimize", true);
             invalidate_comparison("minimize");
             release_unused_capture(h);
@@ -488,11 +505,13 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     case WM_KILLFOCUS:
         orbiting = false;
         cancel_edit(h, "focus");
-        // Active drag reverts; in-flight build job is revoked back to editable extrude draft.
+        // Active drag reverts; in-flight build job is revoked back to editable draft.
         creation_revert_thickness_drag(h, "focus");
+        part_edit_revert_drag(h, "focus");
         revoke_active_build("focus", true);
         invalidate_comparison("focus");
         if (creation && creation->numeric) creation->composing = false;
+        if (part_edit && part_edit->numeric != PartEditNumeric::none) part_edit->composing = false;
         release_unused_capture(h);
         release("focus");
         break;
@@ -500,6 +519,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         orbiting = false;
         cancel_edit(h, "cancelmode");
         creation_revert_thickness_drag(h, "cancelmode");
+        part_edit_revert_drag(h, "cancelmode");
         revoke_active_build("cancelmode", true);
         invalidate_comparison("cancelmode");
         release_unused_capture(h);
@@ -510,6 +530,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         orbiting = false;
         if (grabbed) cancel_edit(h, "capture");
         creation_revert_thickness_drag(nullptr, "capture");
+        part_edit_revert_drag(nullptr, "capture");
         release_unused_capture(h);
         break;
     case WM_MOUSELEAVE:
@@ -527,6 +548,8 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         else if (grabbed) {
             ++draft->received_moves;
             pointer_move(pos, input);
+        } else if (ready && part_edit_active()) {
+            part_edit_pointer_move(pos, input);
         } else if (ready && comparison_active()) {
             comparison_pointer_move(pos, input);
         } else if (ready) {
@@ -542,8 +565,10 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         mouse = pos;
         break;
     case WM_RBUTTONDOWN:
-        if ((draft && draft->numeric) || creation_numeric_active() || comparison_numeric_active()) break;
+        if ((draft && draft->numeric) || creation_numeric_active() || comparison_numeric_active() ||
+            part_edit_numeric_active() || unsaved_prompt_active()) break;
         if (comparison_active() && viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
+        if (part_edit_active() && viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
         invalidate("orbit");
         mouse = pos;
         orbiting = true;
@@ -561,7 +586,8 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         break;
     case WM_MOUSEWHEEL:
         invalidate("zoom");
-        if (ready && (!draft || !draft->numeric) && !creation_numeric_active() && !comparison_numeric_active())
+        if (ready && (!draft || !draft->numeric) && !creation_numeric_active() &&
+            !comparison_numeric_active() && !part_edit_numeric_active() && !unsaved_prompt_active())
             viewport.dolly(float(GET_WHEEL_DELTA_WPARAM(w)));
         break;
     case WM_LBUTTONDOWN:
@@ -572,6 +598,8 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         if (grabbed) {
             if (!orbiting) pointer_move(pos, input);
             apply_edit(h);
+        } else if (part_edit_active()) {
+            part_edit_pointer_up(h, pos);
         } else {
             creation_pointer_up(h, pos);
         }
@@ -586,23 +614,28 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
             creation_composition(true);
         } else if (comparison_numeric_active()) {
             comparison_composition(true);
+        } else if (part_edit_numeric_active()) {
+            part_edit_composition(true);
         }
         return 0;
     case WM_IME_ENDCOMPOSITION:
         if (draft) draft->composing = false;
         if (creation) creation_composition(false);
         if (comparison) comparison_composition(false);
+        if (part_edit) part_edit_composition(false);
         return 0;
     case WM_IME_CHAR: case WM_CHAR:
         if (draft && draft->numeric) edit_char(wchar_t(w), LOWORD(p));
         else if (creation_numeric_active()) creation_edit_char(wchar_t(w), LOWORD(p));
         else if (comparison_numeric_active()) comparison_edit_char(wchar_t(w), LOWORD(p));
+        else if (part_edit_numeric_active()) part_edit_edit_char(wchar_t(w), LOWORD(p));
         return 0;
     case WM_KEYDOWN:
         if (ready) input_key(h, w, p);
         return 0;
     case WM_KEYUP:
         if (w == VK_SPACE) release("space");
+        else if (part_edit_active()) part_edit_key_up(h, w);
         else creation_key_up(h, w);
         break;
     }
@@ -614,9 +647,11 @@ int Client::run(HINSTANCE instance) {
     wchar_t path_buffer[32768];
     GetModuleFileNameW(nullptr, path_buffer, 32768);
     auto base = fs::path(path_buffer).parent_path();
+    exe_dir = base;
     std::optional<fs::path> explicit_input;
     session = std::format("{}-{}", std::chrono::system_clock::now().time_since_epoch().count(),
                           GetCurrentProcessId());
+    work_id = "work-" + session;
     out = base / "sessions" / session;
     int argc;
     auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -689,6 +724,8 @@ int Client::run(HINSTANCE instance) {
                            WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
                            nullptr, nullptr, instance, nullptr);
     if (!h) throw std::runtime_error("Win32 CreateWindowW failed");
+    main_hwnd = h;
+    update_window_title();
     // This HWND accepts viewport commands and numeric literals only. Route
     // the current layout directly here so an IME cannot turn an exponent
     // and the next digit into a candidate selection. No global IME change.
@@ -733,7 +770,8 @@ int Client::run(HINSTANCE instance) {
             // Unicode packets carry UTF-16 through WM_CHAR. Physical keys
             // are translated synchronously, in input order, by input_key.
             if (msg.hwnd == h && msg.message == WM_KEYDOWN && msg.wParam == VK_PACKET &&
-                ((draft && draft->numeric) || creation_numeric_active() || comparison_numeric_active()))
+                ((draft && draft->numeric) || creation_numeric_active() || comparison_numeric_active() ||
+                 part_edit_numeric_active()))
                 TranslateMessage(&msg);
             const auto previous = preview_serial;
             // MSG.time uses the 32-bit system tick clock (coarse, wrap-safe).
@@ -757,7 +795,7 @@ int Client::run(HINSTANCE instance) {
             ready = true;
             const double startup_ms = std::chrono::duration<double, std::milli>(
                 Clock::now() - startup_begin).count();
-            record("ready", {{"session", session}, {"work_id", "work-" + session}, {"hwnd", uintptr_t(h)},
+            record("ready", {{"session", session}, {"work_id", work_id}, {"hwnd", uintptr_t(h)},
                              {"wicked", wi::version::GetVersionString()}, {"sample_mode", sample_mode},
                              {"design_state", design_state_name()}, {"startup_ms", startup_ms},
                              {"assist_mode", assist_mode}, {"provider", inference->name()},
@@ -774,6 +812,7 @@ int Client::run(HINSTANCE instance) {
     begin_close("shutdown");
     cancel_edit(h, "close");
     cancel_creation("close");
+    cancel_part_edit("close");
     close_comparison("close");
     inference->shutdown();
     update_assist(); // drain replies for the archive only

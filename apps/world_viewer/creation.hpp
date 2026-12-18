@@ -75,6 +75,7 @@ struct CreationDraft {
 
 struct BuildJob {
     int id{}, draft_id{}, generation{};
+    bool is_edit = false;
     world::View base;
     json part_design;
     json raw_input;
@@ -89,8 +90,10 @@ struct BuildJob {
     std::jthread worker;
 
     BuildJob(int job_id, int draft, int epoch, world::View base_view,
-             json part, json raw, json sim_wrapper, int test_delay_ms, bool test_fail)
-        : id(job_id), draft_id(draft), generation(epoch), base(std::move(base_view)),
+             json part, json raw, json sim_wrapper, int test_delay_ms, bool test_fail,
+             bool edit_existing = false)
+        : id(job_id), draft_id(draft), generation(epoch), is_edit(edit_existing),
+          base(std::move(base_view)),
           part_design(std::move(part)), raw_input(std::move(raw)), submitted_at(Clock::now()),
           worker([this, sim_wrapper = std::move(sim_wrapper), test_delay_ms, test_fail](std::stop_token stop) {
         try {

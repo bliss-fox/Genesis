@@ -4,6 +4,7 @@
 #include "pivot_layout.hpp"
 #include "creation.hpp"
 #include "comparison.hpp"
+#include "part_edit.hpp"
 #include "event_journal.hpp"
 #include <unordered_map>
 
@@ -44,11 +45,19 @@ class Client final : public wi::Application {
     std::optional<double> last_alpha;
     std::optional<Edit> draft;
     std::optional<CreationDraft> creation;
+    std::optional<PartEditDraft> part_edit;
+    std::optional<UnsavedPrompt> unsaved_prompt;
     std::unique_ptr<ComparisonUi> comparison;
     std::unique_ptr<BuildJob> active_build;
     std::vector<std::unique_ptr<BuildJob>> retired_builds;
     std::optional<PendingPickableTiming> pending_pickable;
     std::unordered_map<std::string, json> part_raw_inputs;
+    std::string work_id;
+    fs::path exe_dir;
+    fs::path current_work_path;
+    std::optional<std::string> saved_design_fingerprint;
+    bool test_save_fail_once = false;
+    HWND main_hwnd = nullptr;
     int build_serial = 0, completed_builds = 0;
     int test_build_delay_ms = 0;
     bool test_hold_first_build = false, test_hold_first_reply = false, test_hold_first_result = false;
@@ -182,6 +191,49 @@ class Client final : public wi::Application {
     void comparison_pointer_move(POINT pos, Clock::time_point input);
     bool comparison_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_point input);
     bool comparison_key_down(HWND h, WPARAM key, bool repeat);
+    // M2.3 part edit, pose, temporary pin reference, work save/open & unsaved guard
+    bool part_edit_active() const;
+    bool part_edit_numeric_active() const;
+    bool unsaved_prompt_active() const;
+    bool has_unsaved_changes() const;
+    void update_window_title();
+    void begin_part_edit();
+    void cancel_part_edit(const char* reason);
+    void part_edit_reset_preview();
+    void part_edit_recompute_preview();
+    void part_edit_select_vertex(int idx);
+    void part_edit_insert_vertex();
+    void part_edit_delete_vertex();
+    void part_edit_toggle_pin();
+    void part_edit_set_pin_local(double lx, double ly, int vtx_idx);
+    void part_edit_apply_rotation(double target_deg);
+    void part_edit_apply_overall_wh(double target_w, double target_h);
+    void part_edit_apply_edge_length(double target_len);
+    void part_edit_select_preset(double density, const std::string& source);
+    void part_edit_open_numeric(PartEditNumeric kind, int field = 0);
+    bool part_edit_parse_entry(bool confirming = false);
+    void part_edit_edit_char(wchar_t c, unsigned count = 1);
+    void part_edit_composition(bool start);
+    void part_edit_confirm_numeric();
+    void part_edit_begin_drag(HWND h, PartEditDrag mode, POINT anchor);
+    void part_edit_finish_drag(HWND h);
+    void part_edit_revert_drag(HWND h, const char* reason);
+    void part_edit_confirm();
+    void part_edit_pointer_move(POINT pos, Clock::time_point input);
+    bool part_edit_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_point input);
+    void part_edit_pointer_up(HWND h, POINT pos);
+    bool part_edit_key_down(HWND h, WPARAM key, bool repeat);
+    void part_edit_key_up(HWND h, WPARAM key);
+    bool save_work(HWND h, bool save_as = false);
+    bool save_work_to_path(const fs::path& path);
+    void request_open_work(HWND h);
+    bool open_work_dialog(HWND h);
+    bool open_work_from_path(const fs::path& path, bool startup);
+    void request_new_part(HWND h);
+    void request_close_window(HWND h, const char* reason);
+    bool guard_pointer_down(HWND h, Overlay hit);
+    bool guard_key_down(HWND h, WPARAM key);
+    void execute_guard_action(HWND h, GuardAction action);
     void show_notice(const std::string& text, int ms = 2400);
     void clear_notice();
     bool notice_active() const;

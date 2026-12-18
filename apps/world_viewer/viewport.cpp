@@ -168,6 +168,7 @@ void Viewport::initialize(wi::RenderPath3D& path, const world::View& view, bool 
     path.setAORange(radius * .45f);
     studio();
     reset();
+    if (!sample_camera && has_part_entity) fit_part();
 }
 
 void Viewport::destroy_body(wi::graphics::GraphicsDevice* gpu) {
@@ -203,6 +204,7 @@ void Viewport::prepare_part_gpu(PreparedPartGpu& staged, const world::View& view
     staged.geometry_key = shape.at("geometry_key").get<std::string>();
     staged.part_id = shape.at("part_id").get<std::string>();
     staged.part_origin_mm = geo.at("origin_mm").get<XYZ>();
+    staged.part_pose = world::view_part_pose(view);
     staged.part_thickness_mm = data.at("design").at("part").at("thickness_mm").get<double>();
 
     auto g = data.at("simulation").at("gravity_m_s2").get<XYZ>();
@@ -401,6 +403,7 @@ void Viewport::activate_prepared_part(PreparedPartGpu& staged) noexcept {
     has_part_entity = body != wi::ecs::INVALID_ENTITY;
     has_hinge_entity = !hinge_id.empty();
     part_origin_mm = staged.part_origin_mm;
+    part_pose = staged.part_pose;
     part_thickness_mm = staged.part_thickness_mm;
     com = rest_com = staged.rest_com;
     gravity = staged.gravity;
@@ -469,6 +472,7 @@ double Viewport::sync_view(const world::View& view, wi::graphics::GraphicsDevice
     }
 
     part_origin_mm = geo.at("origin_mm").get<XYZ>();
+    part_pose = world::view_part_pose(view);
     part_thickness_mm = data.at("design").at("part").at("thickness_mm").get<double>();
     const auto world_com = geo.at("com_m").get<XYZ>();
     rest_com = render(world_com, 1.0, scene_origin);
@@ -499,12 +503,22 @@ double Viewport::sync_view(const world::View& view, wi::graphics::GraphicsDevice
 }
 
 void Viewport::set_preview_contour(const std::vector<std::array<double, 2>>& outline_mm, double thickness_mm) {
+    set_preview_contour_posed(outline_mm, thickness_mm, world::PartPose{});
+}
+
+void Viewport::set_preview_contour_posed(const std::vector<std::array<double, 2>>& outline_mm,
+                                         double thickness_mm, const world::PartPose& pose) {
     clear_preview(nullptr);
     auto tris = ear_clip(outline_mm);
     if (tris.empty()) return;
     std::vector<std::array<double, 2>> pts = outline_mm;
     if (pts.size() >= 2 && pts.front() == pts.back()) pts.pop_back();
     const size_t n = pts.size();
+    std::vector<std::array<double, 2>> world_pts(n);
+    for (size_t i = 0; i < n; ++i) {
+        const auto w = world::local_to_world_mm(pose, {pts[i][0], pts[i][1], 0.0});
+        world_pts[i] = {w[0], w[1]};
+    }
 
     auto& scene = GetScene();
     preview_body = scene.Entity_CreateObject("__preview__");
@@ -513,7 +527,7 @@ void Viewport::set_preview_contour(const std::vector<std::array<double, 2>>& out
     obj->meshID = preview_body;
     obj->SetCastShadow(false);
     scene.materials.Create(preview_body);
-    finish(preview_body, {.32f, .86f, .76f}, .18f, .42f, .48f);
+    finish(preview_body, {.32f, .86f, .76f}, .18f, .42f, .52f);
 
     // Build unit-thickness preview in render coordinates: z_local in [-0.5, +0.5] (1 m unit),
     // scaled by thickness_mm * 0.001 along Z so D-drag never reallocates GPU buffers!
@@ -535,20 +549,20 @@ void Viewport::set_preview_contour(const std::vector<std::array<double, 2>>& out
     };
     // Front face (world +Z => Wicked -Z) and back face (world -Z => Wicked +Z)
     for (const auto& t : tris) {
-        const auto a = to_xy(pts[t[0]]), b = to_xy(pts[t[1]]), c = to_xy(pts[t[2]]);
+        const auto a = to_xy(world_pts[t[0]]), b = to_xy(world_pts[t[1]]), c = to_xy(world_pts[t[2]]);
         add_tri({a.x, a.y, -0.5f}, {b.x, b.y, -0.5f}, {c.x, c.y, -0.5f}, {0.f, 0.f, -1.f});
         add_tri({a.x, a.y, 0.5f}, {c.x, c.y, 0.5f}, {b.x, b.y, 0.5f}, {0.f, 0.f, 1.f});
     }
     // Side walls
     double area2 = 0;
     for (size_t i = 0; i < n; ++i) {
-        const auto& a = pts[i];
-        const auto& b = pts[(i + 1) % n];
+        const auto& a = world_pts[i];
+        const auto& b = world_pts[(i + 1) % n];
         area2 += a[0] * b[1] - b[0] * a[1];
     }
     const float sign = area2 >= 0 ? 1.f : -1.f;
     for (size_t i = 0; i < n; ++i) {
-        const auto a = to_xy(pts[i]), b = to_xy(pts[(i + 1) % n]);
+        const auto a = to_xy(world_pts[i]), b = to_xy(world_pts[(i + 1) % n]);
         const float dx = b.x - a.x, dy = b.y - a.y;
         const float len = std::max(1e-7f, hypotf(dx, dy));
         const XMFLOAT3 nrm{sign * dy / len, -sign * dx / len, 0.f};
@@ -568,13 +582,14 @@ void Viewport::set_preview_contour(const std::vector<std::array<double, 2>>& out
     mesh.SetQuantizedPositionsDisabled(true);
     mesh.CreateRenderData();
     scene.materials.GetComponent(preview_body)->CreateRenderData();
-    set_preview_thickness(thickness_mm);
+    set_preview_thickness(thickness_mm, pose.position_mm[2]);
 }
 
-void Viewport::set_preview_thickness(double thickness_mm) {
+void Viewport::set_preview_thickness(double thickness_mm, double midplane_z_mm) {
     if (preview_body == wi::ecs::INVALID_ENTITY) return;
     auto* t = GetScene().transforms.GetComponent(preview_body);
     if (!t) return;
+    t->translation_local = {0.f, 0.f, float(-(midplane_z_mm - scene_origin_mm[2]) * 0.001)};
     t->scale_local = {1.f, 1.f, float(std::max(1e-6, thickness_mm) * 0.001)};
     t->SetDirty();
     t->UpdateTransform();
@@ -586,6 +601,21 @@ void Viewport::clear_preview(wi::graphics::GraphicsDevice* gpu) {
         GetScene().Entity_Remove(preview_body);
         preview_body = wi::ecs::INVALID_ENTITY;
     }
+}
+
+void Viewport::set_body_hidden(bool hidden) {
+    if (!has_part_entity || body == wi::ecs::INVALID_ENTITY) return;
+    auto* obj = GetScene().objects.GetComponent(body);
+    if (!obj) return;
+    obj->SetRenderable(!hidden);
+    obj->SetCastShadow(!hidden);
+}
+
+std::optional<XYZ> Viewport::part_com_mm() const {
+    if (!has_part_entity) return std::nullopt;
+    return XYZ{(rest_com.x + scene_origin[0]) * 1000.0,
+               (rest_com.y + scene_origin[1]) * 1000.0,
+               (-rest_com.z + scene_origin[2]) * 1000.0};
 }
 
 void Viewport::studio() {
@@ -909,7 +939,8 @@ FaceHit Viewport::pick_part_face(float x, float y, float scale) const {
         return result;
     }
     const bool front = best_normal.z < 0.0f;
-    const double face_z_mm = front ? (part_thickness_mm * 0.5) : (-part_thickness_mm * 0.5);
+    const double mid_z = part_pose.position_mm[2];
+    const double face_z_mm = mid_z + (front ? (part_thickness_mm * 0.5) : (-part_thickness_mm * 0.5));
     const auto exact_face = plane_hit(x, y, {0.0, 0.0, face_z_mm}, {0.0, 0.0, 1.0});
     if (!exact_face) {
         result.kind = FaceHit::Kind::side_wall;
@@ -917,8 +948,8 @@ FaceHit Viewport::pick_part_face(float x, float y, float scale) const {
     }
     result.kind = front ? FaceHit::Kind::front_face : FaceHit::Kind::back_face;
     result.face_point_mm = *exact_face;
-    // Project orthogonally along thickness normal (0, 0, +-1) onto midplane Z = 0.
-    result.midplane_mm = {(*exact_face)[0], (*exact_face)[1], 0.0};
+    // Project orthogonally along thickness normal (0, 0, +-1) onto part midplane.
+    result.midplane_mm = {(*exact_face)[0], (*exact_face)[1], mid_z};
     return result;
 }
 

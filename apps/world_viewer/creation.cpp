@@ -254,6 +254,10 @@ void Client::revoke_active_build(const char* reason, bool return_to_extrude) {
         creation->stage = CreationStage::extrude;
         creation->generation = generation;
     }
+    if (part_edit && part_edit->building) {
+        part_edit->building = false;
+        part_edit->generation = generation;
+    }
 }
 
 void Client::begin_sketch(bool open_numeric) {
@@ -404,12 +408,13 @@ void Client::creation_pointer_move(POINT pos, Clock::time_point input) {
 }
 
 bool Client::creation_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_point input) {
+    if (part_edit || unsaved_prompt) return false;
     const float x = float(pos.x), y = float(pos.y);
     const float px = canvas.GetDPIScaling() * ui_scale();
 
     // Top/action buttons accessible when idle (not in creation draft)
     if (!creation) {
-        if (hit == Overlay::new_part) { begin_sketch(false); return true; }
+        if (hit == Overlay::new_part) { request_new_part(h); return true; }
         if (hit == Overlay::place_hinge) { begin_place_hinge(false); return true; }
         if (hit == Overlay::fit_view) { viewport.fit_part(); return true; }
         if (hit == Overlay::enter_coords && design && world::view_state(design) == world::DesignState::empty) {
@@ -977,60 +982,104 @@ void Client::harvest_builds(bool closing) {
                {"part_id", job.part_design.at("id")}, {"candidate_ready", bool(job.candidate)},
                {"submitted_ms", elapsed_ms(job.submitted_at)}});
         const bool is_active = active_build.get() == &job;
+        const bool draft_matches = job.is_edit
+            ? (part_edit && part_edit->building && part_edit->id == job.draft_id)
+            : (creation && creation->stage == CreationStage::building && creation->id == job.draft_id);
         const bool applicable = is_active && !closing && !closing_state && !job.cancelled.load() &&
-            job.base == design && job.generation == generation &&
-            creation && creation->stage == CreationStage::building && creation->id == job.draft_id;
+            job.base == design && job.generation == generation && draft_matches;
         if (!applicable) {
             const std::string reason = (closing || closing_state) ? "close"
                 : job.cancelled.load() ? (job.cancel_reason.empty() ? "cancelled" : job.cancel_reason)
                 : "stale";
             record("build_result", {{"job_id", job.id}, {"draft_id", job.draft_id},
+                                    {"is_edit", job.is_edit},
                                     {"applied", false}, {"reason", reason}});
             return;
         }
         if (!job.error.empty() || !job.candidate) {
             const std::string err = job.error.empty() ? "OCCT 建形失败" : job.error;
             record("build_result", {{"job_id", job.id}, {"draft_id", job.draft_id},
+                                    {"is_edit", job.is_edit},
                                     {"applied", false}, {"reason", "failed"}, {"diagnostic", err}});
-            creation->stage = CreationStage::extrude;
-            reject_creation(err);
+            if (job.is_edit) {
+                part_edit->building = false;
+                edit_error = err;
+            } else {
+                creation->stage = CreationStage::extrude;
+                reject_creation(err);
+            }
             return;
         }
 
         // 4-phase atomic commit: Prepare History -> Stage GPU -> Final Check -> Single Atomic Publish.
         world::PreparedPartCommit prepared_commit;
+        bool hinge_preserved = false;
+        bool hinge_invalidated = false;
+        std::string hinge_diag;
         try {
-            prepared_commit = history.prepare_part_commit(job.base, job.candidate);
+            if (job.is_edit) {
+                auto er = history.prepare_part_edit(
+                    job.base, job.candidate, world::HingeEditPolicy::invalidate_if_broken);
+                prepared_commit = std::move(er.commit);
+                hinge_preserved = er.hinge_preserved;
+                hinge_invalidated = er.hinge_invalidated;
+                hinge_diag = std::move(er.hinge_diagnostic);
+            } else {
+                prepared_commit = history.prepare_part_commit(job.base, job.candidate);
+            }
         } catch (const std::exception& ex) {
             record("build_result", {{"job_id", job.id}, {"draft_id", job.draft_id},
+                                    {"is_edit", job.is_edit},
                                     {"applied", false}, {"reason", "commit_rejected"},
                                     {"diagnostic", ex.what()}});
-            creation->stage = CreationStage::extrude;
-            reject_creation(ex.what());
+            if (job.is_edit) {
+                part_edit->building = false;
+                edit_error = ex.what();
+            } else {
+                creation->stage = CreationStage::extrude;
+                reject_creation(ex.what());
+            }
             return;
         }
 
         double gpu_upload_ms = 0.0;
-        if (!publish_geometry(prepared_commit, "create_part", &job, gpu_upload_ms)) return;
+        if (!publish_geometry(prepared_commit, job.is_edit ? "edit_part" : "create_part", &job, gpu_upload_ms))
+            return;
         const auto& part_id = viewport.part_id;
         const double commit_ms = std::chrono::duration<double, std::milli>(
             Clock::now() - job.submitted_at).count();
         const bool cold = (++completed_builds == 1);
-        const int draft_id = creation->id;
+        const int draft_id = job.draft_id;
         const size_t rev = world::view_data(design).at("revision").get<size_t>();
-        record("build_result", {{"job_id", job.id}, {"draft_id", draft_id}, {"applied", true},
-                                {"revision", rev}, {"part_id", part_id}, {"cold_build", cold},
-                                {"occt_build_ms", job.timings.occt_build_ms},
-                                {"occt_mesh_ms", job.timings.occt_mesh_ms},
-                                {"gpu_upload_ms", gpu_upload_ms},
-                                {"confirm_to_commit_ms", commit_ms},
-                                {"formal_part_count", viewport.formal_part_count()},
-                                {"scene_object_count", viewport.scene_object_count()}});
+        json res_ev{{"job_id", job.id}, {"draft_id", draft_id}, {"is_edit", job.is_edit},
+                    {"applied", true}, {"revision", rev}, {"part_id", part_id}, {"cold_build", cold},
+                    {"occt_build_ms", job.timings.occt_build_ms},
+                    {"occt_mesh_ms", job.timings.occt_mesh_ms},
+                    {"gpu_upload_ms", gpu_upload_ms},
+                    {"confirm_to_commit_ms", commit_ms},
+                    {"formal_part_count", viewport.formal_part_count()},
+                    {"scene_object_count", viewport.scene_object_count()}};
+        if (job.is_edit) {
+            res_ev["hinge_preserved"] = hinge_preserved;
+            res_ev["hinge_invalidated"] = hinge_invalidated;
+            if (!hinge_diag.empty()) res_ev["hinge_diagnostic"] = hinge_diag;
+        }
+        record("build_result", std::move(res_ev));
         pending_pickable = PendingPickableTiming{
             job.id, rev, cold, job.submitted_at,
             job.timings.occt_build_ms, job.timings.occt_mesh_ms, gpu_upload_ms, commit_ms
         };
-        creation.reset();
+        if (job.is_edit) {
+            part_edit.reset();
+            if (hinge_invalidated) {
+                show_notice("改形后原试摆轴已落出轮廓并失效，请按 P 重新放置试摆轴", 5000);
+            } else {
+                show_notice("已重建实体并提交至历史", 2400);
+            }
+        } else {
+            creation.reset();
+        }
+        update_window_title();
     };
 
     // Hold only the completed CPU candidate, never the OCCT thread. A retry

@@ -18,6 +18,8 @@ void Client::pointer_down(HWND h, POINT pos) {
     if (!design || orbiting || grabbed) return;
     const float x = float(pos.x), y = float(pos.y);
     const auto hit = viewport.overlay_at(x,y);
+    if (unsaved_prompt_active()) { guard_pointer_down(h, hit); return; }
+    if (part_edit_active()) { part_edit_pointer_down(h, pos, hit, click); return; }
     if (hit == Overlay::compare_open && !comparison_active()) { begin_comparison(); return; }
     if (comparison_active()) { comparison_pointer_down(h, pos, hit, click); return; }
     if (hit == Overlay::assist && !creation) { toggle_assist(); return; }
@@ -30,6 +32,12 @@ void Client::pointer_down(HWND h, POINT pos) {
         default: break;
         }
         return;
+    }
+    if (!active && !creation) {
+        if (hit == Overlay::edit_part) { begin_part_edit(); return; }
+        if (hit == Overlay::save_work) { save_work(h, false); return; }
+        if (hit == Overlay::save_work_as) { save_work(h, true); return; }
+        if (hit == Overlay::open_work) { request_open_work(h); return; }
     }
     if (!active && creation_pointer_down(h, pos, hit, click)) return;
     edit_error.clear();
@@ -80,7 +88,9 @@ void Client::preview(XYZ point, Clock::time_point input, bool injected) {
 
 void Client::release_unused_capture(HWND h) {
     const bool pointer_drag = creation && creation->thickness_dragging && !creation->thickness_drag_by_key;
-    if (!h || orbiting || grabbed || pointer_drag || GetCapture() != h || releasing_capture) return;
+    const bool pe_drag = part_edit && (part_edit->drag == PartEditDrag::vertex ||
+                                       part_edit->drag == PartEditDrag::translate);
+    if (!h || orbiting || grabbed || pointer_drag || pe_drag || GetCapture() != h || releasing_capture) return;
     // ReleaseCapture synchronously notifies this window. A voluntary release
     // by the last pointer gesture must not cancel an independent held D.
     releasing_capture = true;
@@ -229,7 +239,7 @@ void Client::apply_edit(HWND h, bool accept) {
 }
 
 void Client::navigate(bool undo) {
-    if (active || draft || creation || orbiting || comparison_active()) return;
+    if (active || draft || creation || part_edit || unsaved_prompt || orbiting || comparison_active()) return;
     world::PreparedPartCommit prepared;
     try {
         prepared = history.prepare_navigation(undo);
@@ -263,8 +273,15 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
             reject_edit(std::string("切换历史几何失败：") + error);
         } else {
             record("build_result", {{"job_id", job_id}, {"draft_id", job->draft_id},
+                                    {"is_edit", job->is_edit},
                                     {"applied", false}, {"reason", reason}, {"diagnostic", error}});
-            if (creation && creation->id == job->draft_id && active_build.get() == job &&
+            if (job->is_edit) {
+                if (part_edit && part_edit->id == job->draft_id && active_build.get() == job &&
+                    !closing_state && !job->cancelled.load()) {
+                    part_edit->building = false;
+                    edit_error = error;
+                }
+            } else if (creation && creation->id == job->draft_id && active_build.get() == job &&
                 !closing_state && !job->cancelled.load()) {
                 creation->stage = CreationStage::extrude;
                 reject_creation(error);
@@ -305,8 +322,11 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
             if (data.at("mesh").at("part_id") != id || job->raw_input.at("part_id") != id)
                 throw std::invalid_argument("raw input identity mismatch");
             inputs.emplace(part_raw_inputs);
-            if (!inputs->emplace(id, job->raw_input).second)
+            if (job->is_edit) {
+                (*inputs)[id] = job->raw_input;
+            } else if (!inputs->emplace(id, job->raw_input).second) {
                 throw std::invalid_argument("reissued part identity");
+            }
             if (job_id == test_gpu_prep_fail_at)
                 throw std::runtime_error("simulated GPU preparation failure before allocation");
         }
@@ -330,13 +350,17 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
 
     if (job && job_id == test_publish_abort_at)
         return reject("publish_aborted", "发布前一致性检查中止（测试注入）");
+    const bool job_draft_ok = job ? (job->is_edit
+        ? (part_edit && part_edit->base == base && part_edit->generation == stamp &&
+           part_edit->id == job->draft_id && part_edit->building)
+        : (creation && creation->base == base && creation->generation == stamp &&
+           creation->id == job->draft_id && creation->stage == CreationStage::building))
+        : (!creation && !part_edit && !orbiting);
     const bool authorized = !closing_state && !quit && !active && !draft && !request &&
         design == base && generation == stamp &&
         (job ? active_build.get() == job && !job->cancelled.load() && job->base == base &&
-               job->generation == stamp && creation && creation->base == base &&
-               creation->generation == stamp && creation->id == job->draft_id &&
-               creation->stage == CreationStage::building
-             : !creation && !orbiting);
+               job->generation == stamp && job_draft_ok
+             : job_draft_ok);
     if (!authorized || !history.try_publish(prepared))
         return reject("stale", "发布前授权或基版已变化");
 
@@ -368,7 +392,9 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
     clear_notice();
     invalidate_comparison("formal_edit");
     gpu_upload_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-    record_change(action, job ? "creation" : action, base_revision, 0, job ? &job->raw_input : nullptr);
+    update_window_title();
+    record_change(action, job ? (job->is_edit ? "part_edit" : "creation") : action, base_revision, 0,
+                  job ? &job->raw_input : nullptr);
     return true;
 }
 
@@ -421,6 +447,7 @@ void Client::changed(const char* action, const std::string& source, const json* 
     evaluation.clear();
     trajectory.clear();
     last_alpha.reset();
+    update_window_title();
 
     record_change(action, source, base, request_id, raw_override);
 }
@@ -448,14 +475,20 @@ void Client::record_change(const char* action, const std::string& source, size_t
 
 void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
     const bool repeat = (flags & (1LL << 30)) != 0;
+    if (unsaved_prompt_active()) {
+        if (!repeat) guard_key_down(h, key);
+        return;
+    }
     if (key == VK_F8) {
-        if (!repeat && !comparison_active()) toggle_assist();
+        if (!repeat && !comparison_active() && !part_edit_active()) toggle_assist();
         return;
     }
     const bool in_pivot_num = draft && draft->numeric;
     const bool in_create_num = creation_numeric_active();
     const bool in_cmp_num = comparison_numeric_active();
-    if (!in_pivot_num && !in_create_num && !in_cmp_num) {
+    const bool in_pe_num = part_edit_numeric_active();
+    if (!in_pivot_num && !in_create_num && !in_cmp_num && !in_pe_num) {
+        if (part_edit_active()) { part_edit_key_down(h, key, repeat); return; }
         if (comparison_active()) { comparison_key_down(h, key, repeat); return; }
         if (creation) { creation_key_down(h, key, repeat); return; }
         if (!repeat) key_down(h,key);
@@ -465,17 +498,19 @@ void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
     if (key == VK_BACK) {
         if (in_pivot_num) edit_char(VK_BACK, LOWORD(flags));
         else if (in_create_num) creation_edit_char(VK_BACK, LOWORD(flags));
+        else if (in_pe_num) part_edit_edit_char(VK_BACK, LOWORD(flags));
         else comparison_edit_char(VK_BACK, LOWORD(flags));
         return;
     }
     // A held E can open the editor. Its repeats still belong to that
     // shortcut, whereas repeated digits are part of the numeric literal.
-    if (repeat && key == 'E' && (in_pivot_num ? draft->replace : (in_create_num ? creation->replace : comparison->replace))) return;
+    if (repeat && key == 'E' && (in_pivot_num ? draft->replace : (in_create_num ? creation->replace : (in_pe_num ? part_edit->replace : comparison->replace)))) return;
     if (key == VK_ESCAPE || key == VK_RETURN || key == VK_TAB || key == VK_DELETE ||
         (GetKeyState(VK_CONTROL) & 0x8000)) {
         if (!repeat) {
             if (in_pivot_num) key_down(h, key);
             else if (in_create_num) creation_key_down(h, key, false);
+            else if (in_pe_num) part_edit_key_down(h, key, false);
             else comparison_key_down(h, key, false);
         }
         return;
@@ -492,6 +527,10 @@ void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
             creation->replace = false;
             creation->unconfirmed[creation->field] = true;
             creation_parse_entry();
+        } else if (in_pe_num) {
+            part_edit->replace = false;
+            part_edit->unconfirmed[part_edit->field] = true;
+            part_edit_parse_entry();
         } else {
             comparison->replace = false;
             comparison->unconfirmed[comparison->field] = true;
@@ -505,6 +544,7 @@ void Client::input_key(HWND h, WPARAM key, LPARAM flags) {
     auto emit = [&](wchar_t c, unsigned cnt = 1) {
         if (in_pivot_num) edit_char(c, cnt);
         else if (in_create_num) creation_edit_char(c, cnt);
+        else if (in_pe_num) part_edit_edit_char(c, cnt);
         else comparison_edit_char(c, cnt);
     };
     if (n < 0) emit(L'?');
@@ -534,10 +574,17 @@ void Client::key_down(HWND h, WPARAM key) {
         }
         return;
     }
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    if (ctrl && key == 'S') { save_work(h, shift); return; }
+    if (ctrl && key == 'O') { request_open_work(h); return; }
     switch (key) {
-    case VK_ESCAPE: begin_close("escape"); break;
+    case VK_ESCAPE: request_close_window(h, "escape"); break;
     case VK_HOME: case '1': viewport.reset(key == '1'); edit_error.clear(); break;
     case 'F': viewport.fit_part(); edit_error.clear(); break;
+    case 'G':
+        if (design && world::view_has_part(design) && !sample_mode) begin_part_edit();
+        break;
     case VK_SPACE:
         if (!design) break;
         if (world::view_state(design) == world::DesignState::hinged) start();
@@ -558,7 +605,7 @@ void Client::key_down(HWND h, WPARAM key) {
         break;
     case 'N':
         if (design && world::view_state(design) != world::DesignState::empty)
-            begin_sketch(false);
+            request_new_part(h);
         break;
     case 'C':
         begin_comparison();

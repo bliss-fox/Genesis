@@ -67,7 +67,7 @@ json Client::binding(const assist::Context& input, int id) const {
     auto fresh = context();
     fresh.choices = input.choices;
     const auto described = fresh.describe();
-    return {{"work_id","work-"+session},{"part_id",viewport.part_id},{"hinge_id",viewport.hinge_id},
+    return {{"work_id",work_id},{"part_id",viewport.part_id},{"hinge_id",viewport.hinge_id},
             {"base_revision",data.at("revision")},{"design_fingerprint",data.at("design_fingerprint")},
             {"geometry_key",data.at("mesh").at("geometry_key")},
             {"experiment_fingerprint",data.at("experiment_fingerprint")},

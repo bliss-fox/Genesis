@@ -70,7 +70,7 @@ json Client::formal_state_snapshot() const {
     if (!design) return {{"state", "invalid"}};
     const auto& data = world::view_data(design);
     json snap{
-        {"work_id", "work-" + session},
+        {"work_id", work_id},
         {"session_id", session},
         {"state", design_state_name()},
         {"revision", data.at("revision")},
@@ -107,7 +107,7 @@ json Client::formal_state_snapshot() const {
 void Client::begin_comparison() {
     if (closing_state) return;
     if (comparison_active()) return;
-    if (active || draft || creation || orbiting) {
+    if (active || draft || creation || orbiting || part_edit || unsaved_prompt) {
         const std::string msg = "请先完成或取消当前编辑/试摆后再进入支点比较";
         show_notice(msg);
         record("comparison_rejected", {{"reason", "busy"}, {"message", msg}});
@@ -139,7 +139,7 @@ void Client::begin_comparison() {
     auto ui = std::make_unique<ComparisonUi>();
     ui->formal_before = formal_state_snapshot();
     ui->saved_camera = viewport.save_camera_frame();
-    auto opened = ui->session.open(design, generation, session, "work-" + session, "user_created");
+    auto opened = ui->session.open(design, generation, session, work_id, "user_created");
     if (!opened.eligible) {
         show_notice(opened.reason);
         record("comparison_rejected", {{"reason", opened.reason}});
@@ -241,7 +241,7 @@ void Client::close_comparison(const char* reason) {
 void Client::poll_comparison(bool closing) {
     if (!comparison_active()) return;
     const auto receipts = comparison->session.poll_results(
-        design, generation, "work-" + session, closing);
+        design, generation, work_id, closing);
     for (const auto& r : receipts) {
         comparison->dirty_export = true;
         record("comparison_result", {
@@ -364,7 +364,7 @@ void Client::comparison_confirm_numeric() {
 void Client::comparison_start_trials(bool retry_only) {
     if (!comparison_active()) return;
     auto [ok, msg] = comparison->session.start_trials(
-        design, generation, "work-" + session, retry_only);
+        design, generation, work_id, retry_only);
     if (!ok) {
         edit_error = msg;
         record("comparison_start_rejected", {{"reason", msg}});

@@ -18,7 +18,16 @@ enum class Overlay {
     compare_open, compare_close, compare_toggle_panel,
     compare_pick_a, compare_pick_b, compare_edit_a, compare_edit_b,
     compare_run, compare_retry, compare_cancel_a, compare_cancel_b, compare_cancel_all,
-    compare_field_x, compare_field_y, compare_apply_num, compare_cancel_num
+    compare_field_x, compare_field_y, compare_apply_num, compare_cancel_num,
+    // M2.3 part edit, pose, temporary pin reference, work save/open & unsaved guard
+    edit_part, save_work, save_work_as, open_work,
+    edit_prev_vertex, edit_next_vertex, edit_vertex_xy, edit_edge_len, edit_wh_dims,
+    edit_insert_vertex, edit_delete_vertex,
+    edit_field_thickness, edit_field_density, edit_preset_alu, edit_preset_steel, edit_preset_sample,
+    edit_pose_xy, edit_pose_angle, edit_rot_ccw, edit_rot_cw, edit_rot_zero,
+    edit_toggle_pin, edit_pick_pin, edit_confirm, edit_reset, edit_cancel,
+    edit_num_field_0, edit_num_field_1, edit_num_apply, edit_num_cancel,
+    guard_save_proceed, guard_discard_proceed, guard_cancel
 };
 
 struct FaceHit {
@@ -39,6 +48,7 @@ struct PreparedPartGpu {
     std::string part_id, hinge_id;
     DirectX::XMFLOAT3 pin{}, axis{0.f, 0.f, -1.f};
     XYZ part_origin_mm{};
+    world::PartPose part_pose{};
     double part_thickness_mm = 0.0;
     DirectX::XMFLOAT3 rest_com{};
     DirectX::XMFLOAT3 gravity{};
@@ -60,6 +70,7 @@ class Viewport {
     std::vector<HitBox> overlays;
     XYZ scene_origin{}, scene_origin_mm{};
     XYZ part_origin_mm{};
+    world::PartPose part_pose{};
     Entity body = wi::ecs::INVALID_ENTITY;
     Entity preview_body = wi::ecs::INVALID_ENTITY;
     std::string loaded_geometry_key;
@@ -97,8 +108,13 @@ public:
     json retire_part_gpu(PreparedPartGpu& staged, bool trace);
     double sync_view(const world::View& view, wi::graphics::GraphicsDevice* gpu);
     void set_preview_contour(const std::vector<std::array<double, 2>>& outline_mm, double thickness_mm);
-    void set_preview_thickness(double thickness_mm);
+    void set_preview_contour_posed(const std::vector<std::array<double, 2>>& outline_mm,
+                                   double thickness_mm, const world::PartPose& pose);
+    void set_preview_thickness(double thickness_mm, double midplane_z_mm = 0.0);
     void clear_preview(wi::graphics::GraphicsDevice* gpu = nullptr);
+    void set_body_hidden(bool hidden);
+    world::PartPose current_part_pose() const { return part_pose; }
+    std::optional<XYZ> part_com_mm() const;
     void reset(bool front = false);
     void fit_part();
     struct CameraBookmark {
