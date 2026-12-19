@@ -1,18 +1,41 @@
 # Genesis
 
-**机械系统设计与多体仿真平台 · Mechanical design & multibody simulation**
+**以物理规律为基础的工程探索平台 · A physics sandbox for engineering and invention**<br>
+C++20 · Open CASCADE Technology · Project Chrono · Wicked Engine
 
-从一张空白工作台开始，画出零件，定义连接，给输入轴施加有限转矩。机器如何运动、能否克服负载、能量损失在哪里，由几何、物性、约束和控制指令共同决定。Genesis 的目标是让设计者造出引擎开发者从未预设的机器，并能解释它为何成功或失效。
+**如果一台机器没能完成你给它的任务，你愿意再看它运行一次吗？**<br>
+*If a machine failed the task you set it, would you watch it run one more time?*
 
-Start with a blank workspace, draw parts, define joints, and apply a finite torque to an input shaft. Geometry, material properties, constraints, and control signals determine how the machine moves and how much work reaches the load. Genesis aims to let designers invent mechanisms the engine authors never anticipated and explain why they work or fail.
+也许你想让一根轴摆得更远。它没做到。再看一遍，你却发现它去得慢、回得快。这个原本没写进任务书的现象，能不能用在另一台机器上？
 
-[产品愿景 / Vision](docs/PROJECT_VISION.md) · [世界引擎 / World engine](docs/WORLD_ENGINE.md) · [运行 / Run](#run) · [阶段记录 / Release status](docs/ARCHITECTURE.md#genesis-release)
+我想让人从空白工作台出发，亲手造出引擎开发者从未预设的机器。更期待有一天，创作者能从自己的作品里，发现动手之前连自己也没想到的可能性。
+
+Suppose a shaft swings through a smaller angle than you intended. Watch again. It takes its time on the outward stroke and hurries back. Could that unexpected motion be useful in another machine?
+
+I want people to start at an empty workbench and build mechanisms the engine’s authors never anticipated. I’m even more curious about what inventors might discover in their own work that they never imagined at the outset.
+
+> **最终，我希望自己能够创造出那些让别人也成为创造者的工具。**<br>
+> **Ultimately, I want to make tools that help other people become creators too.**<br>
+> [三个项目的共同愿景 / Our shared vision](docs/PROJECT_VISION.md#shared-vision)
+
+[项目愿景 / Vision](docs/PROJECT_VISION.md) · [总体蓝图 / Blueprint](docs/WORLD_ENGINE.md) · [运行 / Run](#run) · [阶段记录 / Release status](docs/ARCHITECTURE.md#genesis-release)
+
+**现在可以试什么？** [M2.6 已通过独立验收](docs/reviews/M2.6.md)。可以在原生窗口搭建平面刚体机构、设置有限转矩与粘性阻尼负载，试动、保存、离线重开。[M3 首台机械](docs/GENESIS_ROADMAP.md#m3)的四项现场结果仍待核验。上面的快回情景是假想例子。
+
+**What can I try today?** M2.6 passed independent review. Build a planar mechanism, apply a finite torque and a viscous load, run it, save it and reopen it offline. All four M3 checks with the creator are still pending. The quick-return example above is illustrative.
 
 ## 产品蓝图 · Product blueprint
+
+以下描述长期体验。已验证范围见[实现进度](#status)。<br>
+The following sections describe the intended experience. See [implementation status](#status) for verified capabilities.
 
 **从零件到机器。** 在三维空间绘制轮廓、设定材料与尺寸、选择机架。在零件的局部坐标系中定义运动副，修改连杆长度或支点后，系统指出受影响的连接。设计者可以从同一初态重跑不同版本，比较行程、峰值转矩和负载做功，保存可继续编辑的作品与试验依据。
 
 **From parts to machines.** Sketch profiles, assign materials and dimensions, and fix a frame. Define joints in part-local coordinates. Moving a pivot or changing a link length exposes the affected connections. Replay each revision from the same initial state to compare travel, peak torque, and work delivered to the load. Save the editable design alongside its experiment history.
+
+**从意外到发现。** 让未达标的原题留在原处，在副本里提出新假设。例如量出同一段角度内的往返时间，再改变负载或减小步长，分别检查差异是否稳定。人可以改变目标，评价目标却不能反过来驱动物体。[怎样检验一次发现](docs/WORLD_ENGINE.md#discovery)
+
+**From an observation to an experiment.** Keep the failed trial and ask a new question in a copy. Time both strokes over the same angular interval. Vary the load and refine the time step in separate trials. Does the difference hold up? A new goal can change the verdict. It must never drive the motion. [Exploring a result](docs/WORLD_ENGINE.md#discovery)
 
 **从机器到工厂。** 同一工件经过夹持、搬运和释放，在工位之间传递。传感器读取物理状态，PLC 按周期采样并更新执行器。移走夹块后，工件是否仍被约束、到位信号是否触发、下一工位是否启动，都可以沿时间线追查。
 
@@ -52,6 +75,10 @@ flowchart LR
 
 **AI-assisted design.** The designer locks essential relationships. A model ranks admissible edits and tools test them in isolated copies. Accepting a proposal commits the selected operations through the manual editing path and triggers a fresh solve on the actual design. The designer can reject, undo, or disable assistance.
 
+**当另一个人接手。** 我希望他能带着自己的问题打开作品，质疑我的判断，关掉 AI，再做一次实验，最后把机器改成他需要的样子。衡量辅助的价值，也要看人能否坚持自己的设计思路、在下一道陌生题上独立作判断。[四种可拒绝的帮助](docs/WORLD_ENGINE.md#creative-ai) · [与 ReplayDelta、TraceDesk 的协作设想](docs/WORLD_ENGINE.md#collaboration)
+
+**When someone else takes over.** I want the next person to open the design with a question of their own, challenge my reasoning, turn off AI, run an experiment and adapt the machine to their needs. A useful assistant leaves people better able to defend their own design choices and tackle an unfamiliar problem. [AI roles](docs/WORLD_ENGINE.md#creative-ai) · [Optional integrations](docs/WORLD_ENGINE.md#collaboration)
+
 ### 如何验证机器在做功 · Verifying power transmission
 
 首台机械的[验收目标](docs/GENESIS_ROADMAP.md#machine)只规定功能。让单向转动的输入轴带动另一根轴克服阻力往复摆动，结构由创作者决定。对含重力势能的机械能记账时，将负载吸收的功与其他耗散分开，检查能量残差。
@@ -66,15 +93,19 @@ $$
 
 Repeat from the same initial state with power removed, a different load, and a halved time step. Check the trajectory, constraint residuals, and energy balance. Changing only the target amplitude must leave motion unchanged. Report insufficient torque, unsupported physics, and solver failure separately.
 
+<a id="status"></a>
+
 ## 实现进度 · Implementation status
 
 | 阶段 / Milestone | 当前边界 | Scope |
 | --- | --- | --- |
 | [M2.3](docs/reviews/M2.3.md) · [M2.4](docs/reviews/M2.4.md) | 单件造形、可编辑存档、多零件世界已独立验收。 | Independent review complete for part editing, editable archives, and multi-part designs. |
 | [M2.5](docs/reviews/M2.5.md) | 自由连接与重力试动的创作、保护两个出口均已独立通过。 | Independent review passed for creating planar mechanisms and protecting designs during editing and gravity trials. |
-| [M2.6 → M3](docs/GENESIS_ROADMAP.md#m26) | 当前进入动力与负载阶段。有限转矩、阻尼负载和功率核算待实现。M3 通过后恢复完整 AI 验收。 | M2.6 is the current stage. Limited torque, damping loads and power accounting are planned. Full AI evaluation resumes after M3. |
+| [M2.6](docs/reviews/M2.6.md) | 有限恒转矩、可调粘性阻尼、断能计功及存档保护在指定工况下已独立通过。 | Independent review covered finite constant torque, adjustable viscous damping, work across power cutoff and archive integrity in the tested cases. |
+| [M3](docs/GENESIS_ROADMAP.md#m3) | 亲手创造、带载运行、因果对照、重开再改四项均待现场核验。M3 通过后恢复完整 AI 验收。 | Pending on-site trials cover original design, work under load, a controlled change and editing after restart. Full AI evaluation resumes after M3. |
+| 适用范围 / Limits | 当前限平面刚体、理想固定连接与旋转副。接触、摩擦、柔性、产线与实物性能另需验证。 | The current model covers planar rigid bodies, fixed joints and ideal revolute joints. Contact, friction, flexibility, production lines and real hardware need separate evidence. |
 
-**内核实现 / Inside the kernel**　[连接拓扑 / Topology](native/world/src/connections.cpp) · [质量特性 / Mass properties](native/world/src/geometry.cpp) · [多体求解 / Dynamics](native/world/src/dynamics.cpp) · [无窗口复核 / Headless tests](tests/test_m25_headless.py)
+**内核实现 / Inside the kernel**　[连接拓扑 / Topology](native/world/src/connections.cpp) · [质量特性 / Mass properties](native/world/src/geometry.cpp) · [多体求解 / Dynamics](native/world/src/dynamics.cpp) · [连接测试 / Joint tests](tests/test_m25_headless.py) · [能量测试 / Energy tests](tests/test_m26_headless.py)
 
 M2.5 用雅可比矩阵的秩检查约束。每个可动刚体单独限制出平面运动，旋转副只需约束两个锚点在平面内重合。求解器先计算一致的初始加速度和约束反力，再用固定步长 HHT 积分。[数值方法与复核](native/world/README.md#m25)
 
@@ -89,15 +120,15 @@ Windows x64 · PowerShell · Visual Studio 2022 C++ · Windows SDK · CMake · N
 在仓库根目录运行，首次构建联网获取依赖。原生视口还需要 DX12、v143 和 Windows SDK 10.0.26100.0。<br>
 Run from the repository root. The first build downloads dependencies. The native viewer also requires DX12, v143, and Windows SDK 10.0.26100.0.
 
-**[原生窗口 / Native viewer](apps/world_viewer/README.md#m25)**
+**[原生窗口 / Native viewer](apps/world_viewer/README.md#m26)**
 
 ```powershell
 .\scripts\build_viewer.ps1
 & .\build\world_viewer\Genesis.exe --assist off
 ```
 
-画出第一件，按 `A` 添加零件、`M` 指定机架、`J` 编辑连接。按住 `Space` 观察重力试动，松开复位。`Ctrl+S` 保存作品。<br>
-Draw the first part. Use `A` to add a part, `M` to set the frame, and `J` to edit joints. Hold `Space` for a gravity trial and release to reset. Save with `Ctrl+S`.
+画出第一件，按 `A` 添加零件、`M` 指定机架、`J` 编辑连接。按住 `Space` 试动，松开复位。选好旋转副后按 `T` 配置动力与负载，`Enter` 确认。`F5` 启动，`F6` 暂停或继续回放，`F7` 停止，`F9` 复位。`Ctrl+S` 保存作品。<br>
+Draw the first part. Use `A` to add a part, `M` to set the frame, and `J` to edit joints. Hold `Space` for a quick trial and release to reset. With revolute joints in place, use `T` to configure drive and load, then confirm with `Enter`. Use `F5` to run, `F6` to pause or resume playback, `F7` to stop and `F9` to reset. Save with `Ctrl+S`.
 
 **[无窗口求解 / Headless solver](native/world/README.md)**
 

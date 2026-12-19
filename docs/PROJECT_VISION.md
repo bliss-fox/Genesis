@@ -1,10 +1,22 @@
-# Genesis 的愿景｜一个人能造出开发者没见过的机器
+# Genesis 的愿景｜从自由创造机械，到探索物理世界
 
-[总体蓝图](WORLD_ENGINE.md) · [决策与经验](PROJECT_MEMORY.md) · [开发规划](GENESIS_ROADMAP.md) · [当前交接](CURRENT_HANDOFF.md)
+[总体蓝图](WORLD_ENGINE.md) · [决策与经验](PROJECT_MEMORY.md) · [开发规划](GENESIS_ROADMAP.md) · [当前交接](CURRENT_HANDOFF.md) · [三个项目的共同愿景](#shared-vision)
+
+**我想造一台源码里找不到的机器。** 写引擎时，我可以和 AI 一起读论文、推方程、写 C++。轮到我做第一位创作者时，我想留给自己一张空白工作台。图纸画得太早，我怕自己写着写着，顺手就把答案写进了引擎。
+
+Genesis 从机械设计与多体动力学出发，想给一个人一处可以自由发明、试错、观察和追问的地方。人决定想造什么，物理模型决定它会怎样运动。这里有两道我想亲自追下去的问题。
 
 **如果今天冻结引擎，移走样机、设备库和解题脚本，关掉 AI，明天创作者能否从一张空台开始，亲手造出开发团队从未预设、能带载完成任务的机械？**
 
 这是负责人选择开发方向时最关心的问题。只要作品用到的物理规律已经支持，开发团队就无需预先知道机构名称、零件数量、杆长或连法。“未预设”指创作过程不依赖引擎内置答案，并不要求作品在人类历史上从未出现。
+
+**再往前一步，能不能在自己的作品里，发现一件连自己也没想到的事？**
+
+设想我想把输出轴的摆幅做大。试了几次，摆幅始终不够。我却注意到，它朝一个方向摆得慢，退回来很快。如果一台设备需要缓慢地完成工作，再迅速返回，这个原本没在任务书上的现象有没有用？
+
+原题仍然没过。我想留下那次运行，在副本里另问一个问题。排除启动瞬间的影响，在同一段角度上量一量往返各用了多久。换一个负载、换小步长再试。如果差异消失，就去查它依赖的条件。如果差异稳定，就有理由继续研究另一种用途。这是假想的探索过程，尚无这台机器的实测结论。
+
+**一次失败的工程设计，完全可能成为另一次成功发明的起点。** 我希望人有改变主意的自由，也能随时看清自己改的是设计、试验条件，还是问题本身。[从观察到新实验](WORLD_ENGINE.md#discovery)说明怎样保住这种区别。
 
 ## 创作者应当拥有的能力
 
@@ -15,6 +27,12 @@
 **让一个人有能力比较多条路。** 人可以说“先替我比较两个支点，原件别动”，也可以划定绝不能改的关系。AI 解释意图、列出可行选项，确定性工具在隔离副本上试验，说明改了什么、为何失败、还有哪些未知。人能拒绝、改口、接管和撤销。采纳时只提交确认的动作，在正式作品上重验。关掉辅助，手工路径仍然完整。
 
 **能把作品交给未来的自己和别人。** 保存让人继续设计所需的数据。长期还要让接手人理解某个支点为什么留在这里、哪次试验排除了哪条路、换材料后哪些结论得重算。个人偏好和外发权限由本人掌握。仓库里的开发记忆只服务维护者，不能替产品取得访问私人作品的许可。
+
+## 一个人怎样把创造的自由交给另一个人
+
+我给自己留的第一道题是独自造出机器。更远的一道题，是把作品交给一个没有参加过开发、也没看过原对话的人。只把我愿意分享的作品、试验条件和必要依据交给他。他能否看懂这个设计曾在哪种负载下停住，质疑我对原因的解释，换一个条件亲手验证，再把它改成他需要的样子？
+
+如果他只能重复我的演示，我还欠他一套能继续提问的工具。如果他拒绝了我的推荐方案，做出另一种有依据的设计，这恰好是我希望看到的结果。工具占用的整理时间、被打断的尝试和放弃的思路，也要算进它的代价。这是长期的产品检验，不增加首台机械的放行条件。
 
 ## 什么时候才算造出了第一台机械
 
@@ -42,3 +60,40 @@
 长期画质目标覆盖零件、工位和厂房三个尺度。外观、拾取和工程物性分别核验。未来 AI 的价值要在陌生任务中看人能否独立完成、减少无效尝试、解释选择并保留自己的设计思路。分别比较关闭辅助、确定性工具和真实模型，保留没有提升的结果。
 
 这些目标用于选择方向。已经交付的能力和现在能做的工作查[真实状态与放行表](ARCHITECTURE.md#genesis-release)。
+
+## 同一个实验，三个问题
+
+假设 AI 同时移动支点、减轻负载，机器达标了。要知道移支点有没有用，三款工具各能帮人回答一个问题。这是协作设想，三者都应能独立使用。
+
+- [Genesis · 原负载下，改过的机构能否完成任务？](https://github.com/bliss-fox/Genesis/blob/main/docs/WORLD_ENGINE.md#collaboration)
+- [ReplayDelta · 两次运行实际改变了哪些条件？](https://github.com/bliss-fox/ReplayDelta/blob/main/docs/design.md#integration)
+- [TraceDesk · 原来的证据还支持哪一条判断？](https://github.com/bliss-fox/TraceDesk/blob/main/docs/product-form.md#controlled-comparison)
+
+<a id="shared-vision"></a>
+
+## 共同愿景 · 让更多人拥有创造的自由
+
+> **我希望探索人工智能时代，一个人的创造力究竟能够抵达怎样的边界。**
+>
+> 为此，我尝试构建能够自由创造的工程世界，能够理解复杂行为的实验工具，以及能够陪伴创造者持续成长的研发环境。
+>
+> 我希望人能够凭借好奇心进入陌生的领域，借助科学理解世界，通过工程改变世界，并在这一过程中不断拓展自己的知识、判断力与想象力。
+>
+> 我希望自己创造的每一个工具，都能够帮助人提出更大胆的问题，尝试更复杂的想法，拥有更多面对未知的勇气。
+>
+> **最终，我希望自己能够创造出那些让别人也成为创造者的工具。**
+
+<details>
+<summary>Our shared vision · The freedom to create</summary>
+
+**I want to find out how far one person’s creativity can reach in the age of AI.**
+
+I’m building a world where people can invent freely, tools for experiments that make complex behavior intelligible, and a workspace where engineers can grow with every project.
+
+I want people to follow their curiosity into unfamiliar fields, use science to understand the world and engineering to change it, and expand their knowledge, judgment and imagination along the way.
+
+I hope every tool I build helps someone ask a bolder question, try a more ambitious idea and find the courage to venture further into the unknown.
+
+**Ultimately, I want to make tools that help other people become creators too.**
+
+</details>
