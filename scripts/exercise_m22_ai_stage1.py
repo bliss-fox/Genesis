@@ -19,10 +19,12 @@ import time
 import numpy as np
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+TESTS_DIR = SCRIPTS_DIR.parent / "tests"
+for _path in (SCRIPTS_DIR, TESTS_DIR):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
-from exercise_m22 import (  # noqa: E402
+from harness.window_driver import (  # noqa: E402
     LiveDriver,
     VK_ESCAPE,
     VK_RETURN,

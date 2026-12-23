@@ -12,8 +12,7 @@ pytestmark = pytest.mark.skipif(os.getenv("GENESIS_WINDOW") != "1", reason="requ
 
 
 def test_drag_changes_the_next_release(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    from exercise_viewer import DOWN, LEFT, MOVE, UP, launch, project
+    from harness.legacy_viewer import DOWN, LEFT, MOVE, UP, launch, project
 
     with launch(tmp_path, "drag") as window:
         window.send(DOWN, ord("1"))

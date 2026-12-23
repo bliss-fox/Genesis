@@ -848,12 +848,11 @@ def test_m23_r4_window_driver_contract(tmp_path: Path, monkeypatch):
     import inspect
     import sys
 
-    sys.path.insert(0, str(ROOT / "scripts"))
-    import exercise_m22  # noqa: E402
+    from harness import window_driver  # noqa: E402
     import tests.test_m23_window as win_mod  # noqa: E402
 
-    init_sig = inspect.signature(exercise_m22.LiveDriver.__init__)
-    send_sig = inspect.signature(exercise_m22.LiveDriver.send)
+    init_sig = inspect.signature(window_driver.LiveDriver.__init__)
+    send_sig = inspect.signature(window_driver.LiveDriver.send)
 
     recorded_inits: list[tuple] = []
     recorded_sends: list[tuple] = []

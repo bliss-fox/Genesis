@@ -11,12 +11,10 @@ pytestmark = pytest.mark.skipif(os.getenv("GENESIS_WINDOW") != "1", reason="need
 
 @pytest.fixture(scope="module")
 def assist(tmp_path_factory):
-    import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-    import exercise_assist as assist
+    import harness.legacy_viewer as assist
 
     # Don't launch an old binary with unrecognised test flags (modal usage dialog).
-    with assist.launch(tmp_path_factory.mktemp("assist"), "version") as w:
+    with assist.assist_launch(tmp_path_factory.mktemp("assist"), "version") as w:
         assert "assist_mode" in w.wait("ready"), "missing guarded suggestion protocol"
     return assist
 
@@ -36,8 +34,8 @@ def drag(ui, w):
     "unavailable", "disconnect", "cancel", "slow",
 ])
 def test_fail_closed_and_keep_manual_drag(assist, tmp_path, fault):
-    with assist.launch(tmp_path, fault, "start", "--test-assist", fault) as w:
-        ui = assist.p
+    with assist.assist_launch(tmp_path, fault, "start", "--test-assist", fault) as w:
+        ui = assist
         end = drag(ui, w)
         if fault == "slow":
             # The window must present and process Tab during outstanding inference.
@@ -56,8 +54,8 @@ def test_fail_closed_and_keep_manual_drag(assist, tmp_path, fault):
 
 
 def test_no_revival_after_undo_and_numeric_tab(assist, tmp_path):
-    with assist.launch(tmp_path, "late", "start", "--test-assist", "late") as w:
-        ui = assist.p
+    with assist.assist_launch(tmp_path, "late", "start", "--test-assist", "late") as w:
+        ui = assist
         end = drag(ui, w)
         w.send(ui.LEFT + 1, 0, end)
         ui.key(w, "Z")
@@ -75,16 +73,16 @@ def test_no_revival_after_undo_and_numeric_tab(assist, tmp_path):
 
 
 def test_stuck_provider_cannot_hold_window_open(assist, tmp_path):
-    with assist.launch(tmp_path, "stop", "start", "--test-assist", "slow") as w:
-        drag(assist.p, w)
+    with assist.assist_launch(tmp_path, "stop", "start", "--test-assist", "slow") as w:
+        drag(assist, w)
         started = time.monotonic()
     assert time.monotonic() - started < 4
 
 
 def test_replacement_with_same_coordinates_needs_a_new_request(assist, tmp_path):
     """Same pointer, work, revision, generation and draft. Only the sequence changed."""
-    ui = assist.p
-    with assist.launch(tmp_path, "replace", "start", "--test-assist", "reverse") as w:
+    ui = assist
+    with assist.assist_launch(tmp_path, "replace", "start", "--test-assist", "reverse") as w:
         end = drag(ui, w)
         first = w.wait("assist_request")
         w.send(ui.MOVE, 1, (end[0] + 8, end[1]))
@@ -107,8 +105,8 @@ def test_replacement_with_same_coordinates_needs_a_new_request(assist, tmp_path)
 
 
 def test_hidden_candidate_cannot_be_accepted(assist, tmp_path):
-    ui = assist.p
-    with assist.launch(tmp_path, "hidden", "start", "--test-assist", "duplicate") as w:
+    ui = assist
+    with assist.assist_launch(tmp_path, "hidden", "start", "--test-assist", "duplicate") as w:
         ui.key(w, "1")
         origin = ui.point(ui.frame(w)["pin_px"])
         end = origin[0] + 3, origin[1] - 1

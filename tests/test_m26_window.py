@@ -1,6 +1,6 @@
 """M2.6 Power & Load Real-Window Verification Suite (requires GENESIS_WINDOW=1 and explicit desktop authorization).
 
-Synchronized strictly with LiveDriver (scripts/exercise_m22.py) and real Genesis.exe CLI/event schema:
+Synchronized strictly with LiveDriver (tests/harness/window_driver.py) and real Genesis.exe CLI/event schema:
   1. test_m26_window_reopen_v4_four_bar_edit_playback_save_reopen_undo_redo:
      - Reopens v4 Grashof four-bar offline via positional archive path (--assist off), verifies
        preserved work_id, renewed session, restored drive/load, zero trial/auth revival.
@@ -47,7 +47,7 @@ CONTRACT = WORLD_DIR / "world_m26_contract.exe"
 VIEWER = VIEWER_DIR / "Genesis.exe"
 
 sys.path.insert(0, str(ROOT / "scripts"))
-from exercise_m22 import LiveDriver  # noqa: E402
+from harness.window_driver import LiveDriver  # noqa: E402
 from recheck_m26 import (  # noqa: E402
     default_limits,
     default_sim,

@@ -14,7 +14,6 @@ import pytest
 from test_world_release import run
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
 APP = ROOT / "build/world_viewer/Genesis.exe"
 pytestmark = pytest.mark.skipif(os.getenv("GENESIS_WINDOW") != "1", reason="opt in to a visible DX12 window")
 
@@ -41,9 +40,9 @@ def live_window(folder, *args, exit_code=0):
     try:
         ready = wait_for(lambda r: r["event"] == "ready")
         window = ctypes.c_void_p(ready["hwnd"])
-        from m22_target import begin, check_input, owner
-        from record_m22_session import _loaded
-        from exercise_m22 import sha256_file, write_json
+        from harness.win32_target import begin, check_input, owner
+        from harness.session_runtime import _loaded
+        from harness.window_driver import sha256_file, write_json
 
         target = owner(proc, ready["hwnd"], APP)
         paths = _loaded(proc, APP.parent, {"Genesis.exe", "world.dll"})

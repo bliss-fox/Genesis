@@ -1,22 +1,22 @@
-"""Exercise the visible DX12 window via Win32 messages. Never supply a pose or a trajectory."""
-
-import argparse
+# Extracted from scripts/exercise_viewer.py, exercise_pivot.py, exercise_keyboard.py and
+# exercise_assist.py at aaad711 (ADR-022).
+"""Drive the visible DX12 window via Win32 messages. Never supply a pose or a trajectory."""
 from contextlib import contextmanager
 import ctypes as ct
+from ctypes import wintypes as wt
 from ctypes.wintypes import POINT, RECT
 import json
 import math
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import time
 
 import numpy as np
-from capture_m22 import developer_movie, screenshot
-import m22_target
+from harness.capture import screenshot
+from harness import win32_target as m22_target
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 APP = Path(os.environ.get("GENESIS_VIEWER_DIR", ROOT / "build/world_viewer")) / "Genesis.exe"
 CASES = ROOT / "apps/world_viewer/cases"
 USER = ct.windll.user32
@@ -32,8 +32,8 @@ def require(condition, reason):
 
 class Window:
     def __init__(self, folder, proc):
-        from record_m22_session import _loaded
-        from recheck_m22 import digest
+        from harness.session_runtime import _loaded
+        from harness.strict_json import digest
         self.folder, self.proc = folder, proc
         self.log = folder / "events.jsonl"
         self.sent = []
@@ -160,108 +160,115 @@ def project(row, mm):
     return round(row["width"]/2+x), round(row["height"]/2+y)
 
 
-def picking(w):
-    # Fixture points in the local mm frame of start.json.
-    targets = [((-20,-15,0), "pin-01"), ((35,6,5), "example-01"),
-               ((-55,12,5), ""), ((-117,-50,5), "")]
-    for size in ("large","small"):
-        if size == "small":
-            require(USER.SetWindowPos(w.hwnd, None, 0, 0, 1180, 820, 6), "resize failed")
-            time.sleep(.35)
-        for view, key in (("front",ord("1")), ("oblique",36)):
-            w.send(DOWN, key)
-            w.send(UP, key)
-            if size == "small":
-                w.send(WHEEL, 120 << 16)
-            time.sleep(.18)
-            row = w.wait("present")
-            for i, (point, expected) in enumerate(targets):
-                xy = project(row, point)
-                w.send(MOVE, 0, xy)
-                time.sleep(.09)
-                hovered = w.wait("present",mouse_px=list(xy))["hover"]
-                require(hovered == expected, (size, view, point, hovered, expected))
-                w.click(xy)
-                time.sleep(.1)
-                pick = w.wait("pick")
-                require((pick["x"],pick["y"],pick["id"]) == (*xy,expected), pick)
-                require(w.wait("present")["selected"] == expected, "selection changed")
-                w.shot(f"{size}-{view}-{i}")
-            print(size,view,row["width"],row["height"],row["dpi"],"pin, part, cut, background OK",flush=True)
-    w.complete()
+# --- exercise_pivot.py helpers ---
+ENTER, ESC, TAB, HOME, CHAR = 13, 27, 9, 36, 0x102
 
 
-def record(w):
-    h = w.wait("present")
-    part, pin, clear = [project(h, p) for p in ((35,6,5),(-20,-15,0),(-117,-50,5))]
-    # Time only the inputs and screen grabs. The simulation has its own time base.
-    actions = [
-        (.45, w.send, (MOVE,0,part)), (.85, w.click, (part,)),
-        (1.4, w.send, (MOVE,0,pin)), (1.8, w.click, (pin,)),
-        (2.35, w.send, (MOVE,0,clear)), (2.56, w.click, (clear,)),
-        (2.95, w.send, (DOWN,SPACE)), (4.52, w.send, (UP,SPACE)),
-        (5.2, w.send, (RIGHT,2,(560,420))),
-        *[(5.22+i*.025,w.send,(MOVE,2,(560-i*6,420+i*2))) for i in range(32)],
-        (6.06, w.send, (RIGHT+1,)), (6.45, w.send, (DOWN,SPACE)), (7.98,w.send,(UP,SPACE)),
-        (8.5, w.send, (DOWN,36)), (8.53, w.send, (UP,36)),
-    ]
-    stills = {"initial": 300, "middle": 3130, "restored": 4900, "selected": 2150}
-    with developer_movie(w, stills=stills) as movie:
-        for offset, callback, args in actions:
-            movie.wait(offset - (time.perf_counter_ns() - movie.origin_ns) / 1e9)
-            callback(*args)
-        movie.wait(9.1 - (time.perf_counter_ns() - movie.origin_ns) / 1e9)
-    require(len({p.read_bytes() for p in w.folder.glob("*.png")}) == 4, "frozen window capture")
-    require(sum(r["event"] == "result" and r["status"] == "completed" for r in w.rows()) == 2,
-            "recording did not include two complete runs")
+def save(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def suite(root):
-    with launch(root,"picking") as w:
-        picking(w)
-    with launch(root,"closing") as w:
-        w.send(DOWN,SPACE)
-        time.sleep(.22)
-        w.shot("before-close")
-    with launch(root,"restart") as w:
-        for i in range(3):
-            w.send(DOWN,SPACE)
-            time.sleep(.08)
-            w.send(UP,SPACE)
-        w.complete(4)
-        require([w.wait("result",result_run=i)["status"] for i in range(1,4)] == ["cancelled"]*3,
-                "rapid restart did not cancel")
-    for hz in (30,60,144):
-        with launch(root, f"hz{hz}", "start", "--hz", str(hz)) as w:
-            for run in range(1,4):
-                w.complete(run)
-    with launch(root,"orbit") as w:
-        w.complete(orbit=True)
-    with launch(root,"slow","start","--slow-ms","90") as w:
-        w.complete()
-    for case in ("tee","shifted","zero-g","coarse","wrong-target","extreme-density"):
-        with launch(root,case,case) as w:
-            w.shot("initial")
-            w.complete()
-    for case in ("missing-density","wrong-pin","zero-axis","bad-solver","mismatch"):
-        wrong = root/"tee/view.json"
-        options = ["--verify-view",wrong] if case=="mismatch" else []
-        with launch(root,case,"start" if options else case,*options,invalid=True) as w:
-            if options:
-                shutil.copyfile(wrong,w.folder/"rejected-view.json")
-            w.send(DOWN,SPACE)
-            time.sleep(.15)
-            w.shot("rejected")
-            require(w.wait("present")["state"] == "invalid", "invalid model displayed")
+def point(xy):
+    return tuple(map(round, xy))
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("root", type=Path)
-    parser.add_argument("--movie",action="store_true",help="Record two live swings instead of the test matrix")
-    args = parser.parse_args()
-    if args.movie:
-        with launch(args.root,"movie") as client:
-            record(client)
-    else:
-        suite(args.root)
+def center(row, overlay):
+    x, y, width, height = row["overlays"][overlay]
+    return point((x + width / 2, y + height / 2))
+
+
+def key(w, value):
+    code = ord(value) if isinstance(value, str) else value
+    w.send(DOWN, code)
+    w.send(UP, code)
+
+
+def text(w, value):
+    for ch in value:
+        w.send(CHAR, ord(ch))
+
+
+def frame(w, **fields):
+    # Only accept a fresh presentation, never an old frame matching the query.
+    time.sleep(0.10)
+    row = w.wait("present")
+    for field, value in fields.items():
+        require(row[field] == value, (w.folder, field, row[field], value, row.get("edit_error")))
+    return row
+
+
+def drag(w, start, delta, count=12, delay=0.021):
+    w.send(LEFT, 1, start)
+    for i in range(1, count + 1):
+        xy = tuple(round(a + d * i / count) for a, d in zip(start, delta))
+        w.send(MOVE, 1, xy)
+        time.sleep(delay)
+    frame(w, edit_mode="drag")
+    return xy
+
+
+# --- exercise_keyboard.py: user32 prototypes set at import time, which
+# exercise_assist.launch always ran under (SendInput prototype omitted) ---
+u = USER
+u.GetForegroundWindow.restype = wt.HWND
+u.WindowFromPoint.restype = wt.HWND
+u.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
+u.GetKeyboardLayout.restype = wt.HANDLE
+
+
+class ForegroundLost(RuntimeError):
+    """Stop the suite instead of falling through to another application."""
+
+
+# --- exercise_assist.py ---
+@contextmanager
+def assist_launch(*args, **kwargs):
+    """Reserve a foreground test window. Never try to regain focus during a test."""
+    with launch(*args, **kwargs) as w:
+        pid = wt.DWORD()
+        thread = USER.GetWindowThreadProcessId(w.hwnd, ct.byref(pid))
+        require(thread and pid.value == w.proc.pid and w.proc.poll() is None, "wrong process")
+        if USER.GetForegroundWindow() != w.hwnd:
+            # Same initial activation as the keyboard suite, before any input.
+            # A later loss of focus always raises; never resume an interrupted gesture.
+            if not USER.SetForegroundWindow(w.hwnd):
+                subprocess.run([
+                    "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                    "Add-Type -AssemblyName Microsoft.VisualBasic; "
+                    f"[Microsoft.VisualBasic.Interaction]::AppActivate({w.proc.pid})",
+                ], creationflags=subprocess.CREATE_NO_WINDOW, timeout=8, check=True)
+            until = time.monotonic() + 5
+            while USER.GetForegroundWindow() != w.hwnd and time.monotonic() < until:
+                time.sleep(0.05)
+
+        def guard():
+            front = USER.GetForegroundWindow()
+            owner = wt.DWORD()
+            current = USER.GetWindowThreadProcessId(front, ct.byref(owner))
+            if (front != w.hwnd or current != thread or owner.value != w.proc.pid
+                    or w.proc.poll() is not None):
+                raise ForegroundLost("Foreground changed. Stopped test input and capture.")
+
+        guard()
+        post, capture = w.send, w.capture
+        inputs = []
+        origin = time.perf_counter_ns()
+
+        def checked_send(message, key=0, point=None):
+            guard()
+            inputs.append([time.perf_counter_ns() - origin, message, key, point])
+            post(message, key, point)
+
+        def checked_capture(*args, **kwargs):
+            guard()
+            return capture(*args, **kwargs)
+
+        w.send, w.capture = checked_send, checked_capture
+        try:
+            yield w
+        finally:
+            w.send, w.capture = post, capture
+            save(w.folder / "sent-messages.json", {
+                "pid": w.proc.pid, "hwnd": w.hwnd, "thread": thread, "origin_ns": origin,
+                "fields": ["elapsed_ns", "message", "wparam", "xy"], "input": inputs,
+            })

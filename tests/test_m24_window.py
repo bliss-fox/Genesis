@@ -26,8 +26,7 @@ WORLD_DIR = Path(os.environ.get("GENESIS_WORLD_DIR", ROOT / "build/world"))
 CONTRACT = WORLD_DIR / "world_m24_contract.exe"
 VIEWER = VIEWER_DIR / "Genesis.exe"
 
-sys.path.insert(0, str(ROOT / "scripts"))
-from exercise_m22 import LiveDriver  # noqa: E402
+from harness.window_driver import LiveDriver  # noqa: E402
 
 WM_CLOSE = 0x0010
 VK_TAB, VK_RETURN, VK_ESCAPE, VK_SPACE, VK_DELETE = 0x09, 0x0D, 0x1B, 0x20, 0x2E

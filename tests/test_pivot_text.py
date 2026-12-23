@@ -13,10 +13,9 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 def editor(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    import exercise_pivot as p
+    import harness.legacy_viewer as p
 
-    with p.win.launch(tmp_path, "text") as w:
+    with p.launch(tmp_path, "text") as w:
         start = p.frame(w)
         w.click(p.point(start["pin_px"]))
         w.click(p.center(p.frame(w, selected="pin-01"), "label"))
@@ -105,10 +104,10 @@ def test_repeat_in_text_is_distinct_from_command_repeat(editor):
 def test_coalesced_text_and_backspace_preserve_character_count(editor):
     p, w = editor
     # Post the Win32 repeat count directly, independent of the keyboard's repeat speed.
-    assert p.win.USER.PostMessageW(w.hwnd, 0x100, ord("1"), 3)
-    assert p.win.USER.PostMessageW(w.hwnd, 0x102, ord("7"), 2)
+    assert p.USER.PostMessageW(w.hwnd, 0x100, ord("1"), 3)
+    assert p.USER.PostMessageW(w.hwnd, 0x102, ord("7"), 2)
     assert p.frame(w, edit_mode="numeric")["buffer"][0] == "11177"
-    assert p.win.USER.PostMessageW(w.hwnd, 0x100, 8, 2)
+    assert p.USER.PostMessageW(w.hwnd, 0x100, 8, 2)
     p.key(w, p.ENTER)
     p.frame(w, edit_mode="idle", revision=2, pivot_mm=[111, 15, 0])
 

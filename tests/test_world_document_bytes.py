@@ -9,8 +9,6 @@ import pytest
 
 from test_m22_source_bytes import CLI, TRIANGLE
 
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 VALID = json.dumps(TRIANGLE).encode()
 
 
@@ -77,7 +75,7 @@ def test_d01_windows_path_is_not_converted_to_ansi(tmp_path):
 
 @pytest.mark.skipif(os.getenv("GENESIS_WINDOW") != "1", reason="requires visible DX12 desktop")
 def test_d04_unconfirmed_and_single_field_preservation(m22_blank_exe, tmp_path):
-    from exercise_m22 import LiveDriver, VK_RETURN, VK_TAB, WM_IME_STARTCOMPOSITION, WM_IME_ENDCOMPOSITION
+    from harness.window_driver import LiveDriver, VK_RETURN, VK_TAB, WM_IME_STARTCOMPOSITION, WM_IME_ENDCOMPOSITION
 
     with LiveDriver(m22_blank_exe, tmp_path / "trace", "--assist", "off") as w:
         def enter(event, **fields):

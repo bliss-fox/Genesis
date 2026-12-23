@@ -37,7 +37,7 @@ CONTRACT = WORLD_DIR / "world_m25_contract.exe"
 VIEWER = VIEWER_DIR / "Genesis.exe"
 
 sys.path.insert(0, str(ROOT / "scripts"))
-from exercise_m22 import LiveDriver  # noqa: E402
+from harness.window_driver import LiveDriver  # noqa: E402
 from recheck_m25 import (  # noqa: E402
     default_limits,
     default_sim,

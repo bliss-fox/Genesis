@@ -18,12 +18,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 WORLD_EXE = Path(os.environ.get("GENESIS_VIEWER_DIR", ROOT / "build/world")) / "world_release.exe"
-SCRIPTS = ROOT / "scripts"
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
-
-import exercise_m22 as ex  # noqa: E402
-from capture_m22 import WindowCapture
+import harness.window_driver as ex  # noqa: E402
+from harness.capture import WindowCapture  # noqa: E402
+from harness.prism_reference import independent_prism_analysis  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("GENESIS_WINDOW") != "1",
@@ -538,19 +535,19 @@ def test_m22_concave_heptagon_regression_from_blank(m22_blank_exe, tmp_path: Pat
         w.key(VK_Y)
         assert w.present(revision=10)["design_state"] == "hinged"
 
-    r1 = ex.independent_prism_analysis(
+    r1 = independent_prism_analysis(
         json.loads((out / "input-3.json").read_bytes()),
         json.loads((out / "view-3.json").read_bytes()),
         json.loads((out / "run-1.json").read_bytes()),
         WORLD_EXE, 3, 1,
     )
-    r2 = ex.independent_prism_analysis(
+    r2 = independent_prism_analysis(
         json.loads((out / "input-4.json").read_bytes()),
         json.loads((out / "view-4.json").read_bytes()),
         json.loads((out / "run-2.json").read_bytes()),
         WORLD_EXE, 4, 1,
     )
-    r3 = ex.independent_prism_analysis(
+    r3 = independent_prism_analysis(
         json.loads((out / "input-5.json").read_bytes()),
         json.loads((out / "view-5.json").read_bytes()),
         json.loads((out / "run-3.json").read_bytes()),

@@ -10,8 +10,7 @@ pytestmark = pytest.mark.skipif(os.getenv("GENESIS_WINDOW") != "1", reason="requ
 
 @pytest.fixture
 def viewer(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    from exercise_viewer import launch
+    from harness.legacy_viewer import launch
 
     with launch(tmp_path, "routing") as w:
         yield w
@@ -156,8 +155,7 @@ def test_drag_plane_survives_camera_change(viewer):
 
 
 def test_changed_design_keeps_failed_solver_prefix(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    from exercise_viewer import launch
+    from harness.legacy_viewer import launch
 
     with launch(tmp_path, "failed", "extreme-density") as w:
         key(w, ord("E"))

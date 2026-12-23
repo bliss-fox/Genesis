@@ -1,15 +1,20 @@
 """Read-only M2.2 runtime shared by otherwise independent native processes."""
 import os
 from pathlib import Path
+import sys
 
 import pytest
+
+# Shared live-window harness: import as `harness.<module>` (tests/harness, ADR-022).
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 @pytest.fixture(scope="session")
 def m22_blank_exe(tmp_path_factory):
     # Each caller imports the same driver and writes into a fresh --out directory.
-    from exercise_m22 import sha256_file, stage_blank_client
-    from record_m22_session import _runtime
+    from harness.window_driver import sha256_file, stage_blank_client
+    from harness.session_runtime import _runtime
 
     src = Path(os.environ.get("GENESIS_VIEWER_DIR", Path(__file__).resolve().parents[1] / "build/world_viewer"))
     app = stage_blank_client(src, tmp_path_factory.mktemp("m22") / "blank")

@@ -11,11 +11,9 @@ pytestmark = pytest.mark.skipif(os.getenv("GENESIS_WINDOW") != "1", reason="need
 
 @pytest.fixture
 def gesture(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    import exercise_assist as assist
-    import exercise_pivot as p
+    import harness.legacy_viewer as p
 
-    with assist.launch(tmp_path, "drag") as w:
+    with p.assist_launch(tmp_path, "drag") as w:
         p.key(w, "1")
         first = p.frame(w, revision=1)
         drop = p.drag(w, p.point(first["pin_px"]), (180, -9))

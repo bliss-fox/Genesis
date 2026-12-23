@@ -1,8 +1,8 @@
+# Extracted from scripts/check_m22_gestures.py at aaad711 (ADR-022).
 """Trace real Win32 capture after an input fence. Only target the launched application."""
 import ctypes as ct
 from ctypes.wintypes import DWORD, HWND, RECT
 import json
-from pathlib import Path
 import time
 
 
@@ -13,7 +13,7 @@ class GUIInfo(ct.Structure):
 
 
 def observe(w, tag):
-    import exercise_m22 as ex
+    from harness import window_driver as ex
 
     before = w.rows()[-1]["wall_ms"]
     w.send(ex.WM_KEYUP, 0x87)
@@ -51,7 +51,7 @@ def audit(path):
 
 
 def exercise(w):
-    import exercise_m22 as ex
+    from harness import window_driver as ex
 
     p = (720, 450)
     w.move(p)
@@ -70,8 +70,3 @@ def exercise(w):
     ex.require(sum(row["event"] == "commit" for row in w.rows()) == 1, "expected one published part")
     design = json.loads((w.folder / "design-r2.json").read_bytes())
     ex.require(design["design"]["part"]["thickness_mm"] == 8, "cross gesture changed thickness")
-
-
-if __name__ == "__main__":
-    import sys
-    audit(Path(sys.argv[1]))

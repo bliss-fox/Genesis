@@ -10,8 +10,8 @@ import time
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-import exercise_m22 as ex
+from harness import win32_target
+import harness.window_driver as ex
 from test_m22_source_bytes import raw_input
 
 pytestmark = pytest.mark.skipif(os.environ.get("GENESIS_WINDOW") != "1", reason="requires Windows DX12")
@@ -183,7 +183,7 @@ def post_pair(w, first, second):
     posted = []
     for message, vk in (first, second):
         assert ex.USER.GetWindowThreadProcessId(HWND(w.hwnd), ct.byref(pid)) and pid.value == w.proc.pid
-        guard = ex.m22_target.check_input(w.proc, w.hwnd, w.exe, w.target)
+        guard = win32_target.check_input(w.proc, w.hwnd, w.exe, w.target)
         before = time.perf_counter_ns()
         ok = ex.USER.PostMessageW(HWND(w.hwnd), message, vk, int(bool(vk)))
         posted.append(dict(hwnd=w.hwnd, pid=pid.value, msg=message, key=vk, start=before, guard=guard,

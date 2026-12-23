@@ -18,8 +18,7 @@ from scipy.integrate import solve_ivp
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = Path(os.environ.get("GENESIS_VIEWER_DIR", ROOT / "build/world")) / "world_release.exe"
-sys.path.insert(0, str(ROOT / "scripts"))
-from exercise_m22 import LiveDriver
+from harness.window_driver import LiveDriver
 
 WM_CLOSE = 0x0010
 WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101

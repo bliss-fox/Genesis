@@ -8,8 +8,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-import exercise_m22 as ex  # noqa: E402
+import harness.window_driver as ex  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("GENESIS_WINDOW") != "1",

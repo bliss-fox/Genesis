@@ -1,3 +1,4 @@
+# Extracted from scripts/m22_target.py at aaad711 (ADR-022).
 """Check the exact native test window at dispatch time. Never reactivate a lost gesture."""
 import ctypes as ct
 from ctypes import wintypes as wt
