@@ -10,7 +10,10 @@ target_compile_definitions(Eigen3::Eigen INTERFACE EIGEN_DONT_PARALLELIZE)
 include("${chrono_build}/cmake/ChronoTargets.cmake")
 
 set(occt TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKShHealing TKMesh)
-add_library(world SHARED src/geometry.cpp src/connections.cpp src/dynamics.cpp src/experiment.cpp src/trajectory.cpp src/comparison.cpp)
+add_library(world SHARED
+    src/geometry.cpp src/connections.cpp src/dynamics.cpp src/trajectory.cpp src/comparison.cpp
+    src/strict_json.cpp src/design_parse.cpp src/bom.cpp src/drive_load.cpp src/view.cpp
+    src/experiment.cpp src/history.cpp src/history_connections.cpp src/work_archive.cpp)
 target_compile_features(world PUBLIC cxx_std_20)
 target_include_directories(world PUBLIC include)
 target_include_directories(world SYSTEM PUBLIC "${sdk}/include" PRIVATE "${sdk}/include/opencascade")

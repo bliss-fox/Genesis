@@ -1,0 +1,615 @@
+// design_parse.cpp - Design parsing: parts, poses, hinges, simulation, connections and topology.
+// Split mechanically from experiment.cpp at aaad711 (ADR-022); bodies unchanged.
+#include "experiment_internal.hpp"
+
+namespace world {
+namespace detail {
+
+Outline outline(const json& points, const char* key) {
+    if (!points.is_array()) throw std::invalid_argument(std::string(key) + " must be an array");
+    Outline result;
+    for (const auto& point : points) result.push_back(coordinates<2>(point, key));
+    return result;
+}
+
+Pose parse_pose(const json& pose_obj) {
+    fields(pose_obj, {"position_mm", "rotation_deg"});
+    const auto pos = coordinates<3>(pose_obj.at("position_mm"), "pose.position_mm");
+    const double rot = number(pose_obj.at("rotation_deg"), "pose.rotation_deg");
+    if (std::abs(rot) > max_rotation_deg)
+        throw std::invalid_argument("pose.rotation_deg exceeds supported range");
+    return Pose{pos, rot, true};
+}
+
+Part parse_part(const json& p) {
+    fields(p, {"id", "outline_mm", "cuts_mm", "thickness_mm", "density_kg_m3", "density_source", "pose",
+               "name", "part_number", "category", "bom_id", "definition_id", "is_example", "copied_from_id"});
+    Part part{text(p, "id"), outline(p.at("outline_mm"), "outline_mm"), {},
+              number(p.at("thickness_mm"), "thickness_mm"),
+              number(p.at("density_kg_m3"), "density_kg_m3"), text(p, "density_source"), Pose{}};
+    if (part.thickness_mm <= 0) throw std::invalid_argument("thickness_mm must be positive");
+    if (part.density_kg_m3 <= 0) throw std::invalid_argument("density_kg_m3 must be positive");
+    if (!p.at("cuts_mm").is_array()) throw std::invalid_argument("cuts_mm must be an array");
+    for (const auto& cut : p.at("cuts_mm")) part.cuts_mm.push_back(outline(cut, "cuts_mm"));
+    if (p.contains("pose")) part.pose = parse_pose(p.at("pose"));
+    if (p.contains("name")) part.name = text(p, "name");
+    if (p.contains("part_number")) part.part_number = text(p, "part_number");
+    if (p.contains("category")) part.category = text(p, "category");
+    if (p.contains("bom_id")) part.bom_id = text(p, "bom_id");
+    if (p.contains("definition_id")) part.definition_id = text(p, "definition_id");
+    if (p.contains("copied_from_id")) part.copied_from_id = text(p, "copied_from_id");
+    if (p.contains("is_example")) {
+        if (!p.at("is_example").is_boolean())
+            throw std::invalid_argument("part.is_example must be a boolean");
+        part.is_example = p.at("is_example").get<bool>();
+    }
+    return part;
+}
+
+Hinge parse_hinge(const json& h, const Part& part, const Vec3& origin_mm) {
+    fields(h, {"id", "part_id", "pivot_mm", "axis", "local_pivot_mm", "attachment"});
+    if (text(h, "id") == part.id) throw std::invalid_argument("duplicate hinge and part id");
+    if (text(h, "part_id") != part.id) throw std::invalid_argument("hinge.part_id is unresolved");
+    auto axis = coordinates<3>(h.at("axis"), "axis");
+    const double length = std::hypot(axis[0], axis[1], axis[2]);
+    if (!std::isfinite(length) || length == 0) throw std::invalid_argument("invalid hinge axis");
+    for (auto& x : axis) x /= length;
+    auto pivot = coordinates<3>(h.at("pivot_mm"), "pivot_mm");
+    // Transform world pivot into the part's local frame so consistency and
+    // interior checks never loosen under large world translations.
+    const Vec3 world_as_local = pose_world_to_local_mm(part.pose, pivot);
+    const double ulp_x = localization_error_mm(pivot[0], pivot[0] - part.pose.position_mm[0])
+                       + localization_error_mm(part.pose.position_mm[0], pivot[0] - part.pose.position_mm[0]);
+    const double ulp_y = localization_error_mm(pivot[1], pivot[1] - part.pose.position_mm[1])
+                       + localization_error_mm(part.pose.position_mm[1], pivot[1] - part.pose.position_mm[1]);
+    const double ulp_z = localization_error_mm(pivot[2], pivot[2] - part.pose.position_mm[2])
+                       + localization_error_mm(part.pose.position_mm[2], pivot[2] - part.pose.position_mm[2]);
+    Vec3 claimed_local = world_as_local;
+    const bool has_local = h.contains("local_pivot_mm");
+    if (has_local) {
+        claimed_local = coordinates<3>(h.at("local_pivot_mm"), "local_pivot_mm");
+        const double local_xy_scale = std::max({1.0,
+            std::hypot(world_as_local[0], world_as_local[1]),
+            std::hypot(claimed_local[0], claimed_local[1])});
+        const double local_z_scale = std::max({1.0, std::abs(world_as_local[2]), std::abs(claimed_local[2])});
+        const double tol_xy = 1e-9 + 64.0 * std::numeric_limits<double>::epsilon() * local_xy_scale
+                            + 8.0 * std::hypot(ulp_x, ulp_y);
+        const double tol_z = 1e-9 + 64.0 * std::numeric_limits<double>::epsilon() * local_z_scale
+                           + 8.0 * ulp_z;
+        if (std::abs(world_as_local[0] - claimed_local[0]) > tol_xy ||
+            std::abs(world_as_local[1] - claimed_local[1]) > tol_xy ||
+            std::abs(world_as_local[2] - claimed_local[2]) > tol_z) {
+            throw std::invalid_argument("hinge local_pivot_mm contradicts world pivot_mm under part pose");
+        }
+    }
+    if (h.contains("attachment")) {
+        const std::string attachment = text(h, "attachment");
+        if (attachment != "part_face" && attachment != "external_assumption")
+            throw std::invalid_argument("unsupported hinge attachment");
+        if (attachment == "part_face") {
+            const double z_tol = std::max(1e-6, 8.0 * ulp_z);
+            const bool world_inside = std::abs(world_as_local[2]) <= z_tol &&
+                                      point_in_part_strict(part, world_as_local[0], world_as_local[1]);
+            const bool local_inside = !has_local || (std::abs(claimed_local[2]) <= z_tol &&
+                                      point_in_part_strict(part, claimed_local[0], claimed_local[1]));
+            if (!world_inside || !local_inside)
+                throw std::invalid_argument("hinge marked part_face lies outside part interior");
+        }
+    }
+    // Subtract in sketch units, before the conversion to SI loses low bits.
+    Vec3 error_m;
+    for (int i = 0; i < 3; ++i) {
+        const double local = pivot[i] - origin_mm[i];
+        error_m[i] = localization_error_mm(pivot[i], local) * 1e-3;
+        pivot[i] = local * 1e-3;
+    }
+    return {pivot, axis, error_m};
+}
+
+Simulation parse_simulation(const json& s) {
+    fields(s, {"solver", "gravity_m_s2", "step_us", "steps"});
+    if (text(s, "solver") != "chrono_sparse_qr") throw std::invalid_argument("unavailable solver");
+    return {coordinates<3>(s.at("gravity_m_s2"), "gravity_m_s2"),
+            1000LL * count(s, "step_us", 1'000'000), count(s, "steps", 100'000)};
+}
+
+std::string fingerprint(const json& obj) {
+    auto bytes = obj.dump();
+    unsigned char hash[32];
+    if (bytes.size() > std::numeric_limits<ULONG>::max() ||
+        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<PUCHAR>(bytes.data()),
+                   static_cast<ULONG>(bytes.size()), hash, sizeof(hash)) != 0)
+        throw std::runtime_error("SHA-256 unavailable");
+    std::string result;
+    for (auto b : hash) result += std::format("{:02x}", b);
+    return result;
+}
+
+Vec3 world_position(Vec3 local_m, const Vec3& origin_mm) {
+    for (int i = 0; i < 3; ++i) local_m[i] += origin_mm[i] * 1e-3;
+    return local_m;
+}
+
+json serialize(const Snapshot& s, const Vec3& origin_mm) {
+    return {{"time_us", s.time_ns / 1000}, {"com_m", world_position(s.com_m, origin_mm)},
+            {"rotation_wxyz", s.rotation_wxyz}, {"velocity_m_s", s.velocity_m_s},
+            {"omega_rad_s", s.omega_rad_s}, {"omega_body_rad_s", s.omega_body_rad_s}};
+}
+
+std::int64_t observation_count(std::int64_t end_ns, int hz) {
+    constexpr std::int64_t limit = 1'000'000;
+    // Include t=0. Check the product bound before multiplying: end_ns * hz
+    // can exceed int64 even when the step, step count and rate are valid.
+    if (end_ns > (limit * ns_per_second - 1) / hz)
+        throw std::invalid_argument("more than 1000000 observations");
+    return 1 + end_ns * hz / ns_per_second;
+}
+
+// A display deadline reads the last committed tick, never a future step.
+json observe_at_rate(const std::vector<Snapshot>& frames, int hz) {
+    const auto step = frames.at(1).time_ns;
+    const auto samples = observation_count(frames.back().time_ns, hz);
+    json indices = json::array();
+    for (std::int64_t i = 0; i < samples; ++i) {
+        // Use the rational deadline directly even when 1 s / hz isn't integral.
+        const auto tick = i * ns_per_second / (step * hz);
+        indices.push_back(tick);
+    }
+    return {{"rate_hz", hz}, {"snapshot_indices", std::move(indices)}};
+}
+
+// Independent of the integrator. Project gravity torque and the parallel-axis
+// tensor onto the same signed unit axis, only after obtaining the motion.
+double reference_alpha(const MassProperties& props, const Hinge& hinge, const Vec3& gravity) {
+    const auto& n = hinge.axis;
+    const auto& c = props.com_m;
+    const auto& p = hinge.pivot_m;
+    const Vec3 r{c[0] - p[0], c[1] - p[1], c[2] - p[2]};
+    const Vec3 arm{n[1]*r[2] - n[2]*r[1], n[2]*r[0] - n[0]*r[2], n[0]*r[1] - n[1]*r[0]};
+    double torque = 0;
+    double moment = 0;
+    for (int i = 0; i < 3; ++i) {
+        torque += props.mass_kg * arm[i] * gravity[i];
+        moment += props.mass_kg * arm[i] * arm[i];
+        for (int j = 0; j < 3; ++j) moment += n[i] * props.inertia_kg_m2[i][j] * n[j];
+    }
+    return torque / moment;
+}
+
+// No previous revision participates in evaluation, even if an edit fails.
+json evaluate(const json& input, const json& current) {
+    json evaluation{{"revision", current.at("revision")}, {"status", "not_checked"}};
+    if (input.contains("target_alpha_rad_s2")) {
+        const double target = number(input.at("target_alpha_rad_s2"), "target_alpha_rad_s2");
+        const double error = std::abs(current.at("initial_alpha_rad_s2").get<double>() - target);
+        const double tolerance = current.at("tolerance_rad_s2");
+        evaluation.update({{"target_alpha_rad_s2", target}, {"absolute_error_rad_s2", error},
+                           {"tolerance_rad_s2", tolerance}, {"status", error <= tolerance ? "passed" : "failed"}});
+    }
+    return evaluation;
+}
+
+void validate_trajectory_limits_json(const json& limits) {
+    fields(limits, {"radius_mm", "pin_mm", "angle_deg", "energy_fraction"});
+    for (const auto* key : {"radius_mm", "pin_mm", "angle_deg", "energy_fraction"})
+        if (number(limits.at(key), key) <= 0)
+            throw std::invalid_argument(std::string(key) + " limit must be positive");
+}
+
+Simulation validate_request(const json& input) {
+    fields(input, {"design", "simulation", "edits", "target_alpha_rad_s2",
+                   "observation_hz", "trajectory_limits"});
+    const auto simulation = parse_simulation(input.at("simulation"));
+    if (input.contains("observation_hz")) {
+        const int hz = count(input, "observation_hz", 1'000'000);
+        observation_count(simulation.step_ns * simulation.steps, hz);
+    }
+    if (input.contains("target_alpha_rad_s2"))
+        number(input.at("target_alpha_rad_s2"), "target_alpha_rad_s2");
+    if (input.contains("trajectory_limits")) {
+        validate_trajectory_limits_json(input.at("trajectory_limits"));
+    }
+    if (input.contains("edits") && !input.at("edits").is_array())
+        throw std::invalid_argument("edits must be an array");
+    return simulation;
+}
+
+json metadata(const json& design, const json& config, const MassProperties& props,
+              std::size_t revision, std::size_t geometry_revision) {
+    json geometry{{"revision", geometry_revision}, {"backend", "OCCT " OCC_VERSION_COMPLETE},
+                  {"volume_mm3", props.volume_mm3}, {"solid_count", props.solid_count},
+                  {"brep_valid", props.brep_valid},
+                  {"origin_mm", props.origin_mm}, {"local_com_m", props.com_m},
+                  {"mass_kg", props.mass_kg}, {"com_m", world_position(props.com_m, props.origin_mm)},
+                  {"inertia_kg_m2", props.inertia_kg_m2}};
+    return {{"revision", revision}, {"design", design}, {"geometry", std::move(geometry)},
+            {"design_fingerprint", fingerprint(design)}, {"simulation", config},
+            {"simulation_fingerprint", fingerprint(config)}, {"frame", "world_xy_midplane_z0"}};
+}
+
+json exact_json_number(double x) {
+    if (std::abs(x) <= 0x1p53 && x == std::trunc(x)) return static_cast<std::int64_t>(x);
+    return x;
+}
+
+json connection_to_json(const Connection& c) {
+    json out{
+        {"id", c.id},
+        {"type", c.type == ConnectionType::fixed ? "fixed" : "revolute"},
+        {"part_a_id", c.part_a_id},
+        {"part_b_id", c.part_b_id},
+        {"local_anchor_a_mm", {exact_json_number(c.local_anchor_a_mm[0]),
+                               exact_json_number(c.local_anchor_a_mm[1]),
+                               exact_json_number(c.local_anchor_a_mm[2])}},
+        {"local_anchor_b_mm", {exact_json_number(c.local_anchor_b_mm[0]),
+                               exact_json_number(c.local_anchor_b_mm[1]),
+                               exact_json_number(c.local_anchor_b_mm[2])}},
+        {"status", c.status == ConnectionStatus::valid ? "valid" : "invalid"}
+    };
+    if (c.type == ConnectionType::revolute) {
+        out["axis"] = {exact_json_number(c.axis[0]),
+                       exact_json_number(c.axis[1]),
+                       exact_json_number(c.axis[2])};
+    } else {
+        out["relative_rotation_deg"] = exact_json_number(c.relative_rotation_deg);
+    }
+    if (c.status == ConnectionStatus::invalid) {
+        out["invalid_reason"] = c.invalid_reason;
+    }
+    return out;
+}
+
+json connections_to_json_array(const std::vector<Connection>& conns) {
+    json arr = json::array();
+    for (const auto& c : conns) arr.push_back(connection_to_json(c));
+    return arr;
+}
+
+json topology_to_json(const TopologyReport& t) {
+    return {
+        {"part_count", t.part_count},
+        {"moving_body_count", t.moving_body_count},
+        {"connection_count", t.connection_count},
+        {"valid_connection_count", t.valid_connection_count},
+        {"invalid_connection_count", t.invalid_connection_count},
+        {"fixed_count", t.fixed_count},
+        {"revolute_count", t.revolute_count},
+        {"planar_coordinates", t.planar_coordinates},
+        {"constraint_equations", t.constraint_equations},
+        {"gruebler_dof", t.gruebler_dof},
+        {"jacobian_rank", t.jacobian_rank},
+        {"redundant_constraints", t.redundant_constraints},
+        {"instantaneous_dof", t.instantaneous_dof},
+        {"independent_loop_count", t.independent_loop_count},
+        {"has_closed_loop", t.has_closed_loop},
+        {"min_singular_value", t.min_singular_value},
+        {"condition_number", std::isfinite(t.condition_number) ? json(t.condition_number) : json(nullptr)},
+        {"frame_part_id", t.frame_part_id.empty() ? json(nullptr) : json(t.frame_part_id)},
+        {"conflicting_connection_ids", t.conflicting_connection_ids},
+        {"disconnected_part_ids", t.disconnected_part_ids}
+    };
+}
+
+Connection parse_connection_json(
+    const json& c,
+    const std::unordered_map<std::string, const Part*>& part_map,
+    bool allow_auto_rel_rot,
+    const std::string* forced_id,
+    bool strict_archive,
+    std::optional<std::size_t> array_index) {
+    auto format_loc = [&](const std::string& cid_hint,
+                          const std::string& pa_hint = {},
+                          const std::string& pb_hint = {}) -> std::string {
+        std::string loc = "连接";
+        if (!cid_hint.empty()) loc += " " + cid_hint;
+        if (array_index.has_value()) loc += std::format("（#{}）", *array_index);
+        if (!pa_hint.empty() || !pb_hint.empty()) {
+            loc += " [" + (pa_hint.empty() ? std::string("?") : pa_hint) + " <-> " +
+                   (pb_hint.empty() ? std::string("?") : pb_hint) + "]";
+        }
+        return loc;
+    };
+
+    if (!c.is_object()) {
+        throw std::invalid_argument(format_loc(forced_id ? *forced_id : std::string{}) + " 必须为 JSON 对象");
+    }
+    std::string peek_id = forced_id ? *forced_id : std::string{};
+    if (c.contains("id") && c.at("id").is_string() && !c.at("id").get<std::string>().empty()) {
+        peek_id = c.at("id").get<std::string>();
+    }
+    std::string peek_pa, peek_pb;
+    if (c.contains("part_a_id") && c.at("part_a_id").is_string()) peek_pa = c.at("part_a_id").get<std::string>();
+    if (c.contains("part_b_id") && c.at("part_b_id").is_string()) peek_pb = c.at("part_b_id").get<std::string>();
+    const std::string loc_early = format_loc(peek_id, peek_pa, peek_pb);
+
+    try {
+        fields(c, {"id", "type", "part_a_id", "part_b_id",
+                   "local_anchor_a_mm", "local_anchor_b_mm",
+                   "axis", "relative_rotation_deg", "status", "invalid_reason"});
+    } catch (const std::exception& ex) {
+        throw std::invalid_argument(loc_early + " 包含非法字段：" + ex.what());
+    }
+
+    Connection conn{};
+    if (forced_id && !c.contains("id")) {
+        conn.id = *forced_id;
+    } else {
+        try {
+            conn.id = text(c, "id");
+        } catch (const std::exception& ex) {
+            throw std::invalid_argument(loc_early + " 缺少或非法的 id：" + ex.what());
+        }
+        if (forced_id && conn.id != *forced_id) {
+            throw std::invalid_argument(format_loc(*forced_id) + " 修改不允许更换稳定连接 ID");
+        }
+    }
+    const std::string loc = format_loc(conn.id, peek_pa, peek_pb);
+
+    std::string type_s;
+    try {
+        type_s = text(c, "type");
+    } catch (const std::exception& ex) {
+        throw std::invalid_argument(loc + " 缺少或非法的 type：" + ex.what());
+    }
+    if (type_s == "fixed") {
+        conn.type = ConnectionType::fixed;
+    } else if (type_s == "revolute") {
+        conn.type = ConnectionType::revolute;
+    } else {
+        throw std::invalid_argument(loc + " 不支持的连接类型：" + type_s + "（仅支持 fixed / revolute）");
+    }
+
+    try {
+        conn.part_a_id = text(c, "part_a_id");
+        conn.part_b_id = text(c, "part_b_id");
+    } catch (const std::exception& ex) {
+        throw std::invalid_argument(loc + " 缺少或非法的零件引用：" + ex.what());
+    }
+    const std::string loc_full = format_loc(conn.id, conn.part_a_id, conn.part_b_id);
+    const auto ita = part_map.find(conn.part_a_id);
+    if (ita == part_map.end()) {
+        throw std::invalid_argument(loc_full + " 引用了不存在的零件 part_a_id：" + conn.part_a_id);
+    }
+    const auto itb = part_map.find(conn.part_b_id);
+    if (itb == part_map.end()) {
+        throw std::invalid_argument(loc_full + " 引用了不存在的零件 part_b_id：" + conn.part_b_id);
+    }
+    if (conn.part_a_id == conn.part_b_id) {
+        throw std::invalid_argument(loc_full + " 禁止同件自连（part_a_id == part_b_id == " + conn.part_a_id + "）");
+    }
+    const Part& pa = *ita->second;
+    const Part& pb = *itb->second;
+
+    if (!c.contains("local_anchor_a_mm") || !c.contains("local_anchor_b_mm")) {
+        throw std::invalid_argument(loc_full + " 缺少局部连接点 local_anchor_a_mm / local_anchor_b_mm");
+    }
+    try {
+        conn.local_anchor_a_mm = coordinates<3>(c.at("local_anchor_a_mm"), "local_anchor_a_mm");
+        conn.local_anchor_b_mm = coordinates<3>(c.at("local_anchor_b_mm"), "local_anchor_b_mm");
+    } catch (const std::exception& ex) {
+        throw std::invalid_argument(loc_full + " 局部连接点非法：" + ex.what());
+    }
+
+    if (c.contains("status")) {
+        const std::string st = text(c, "status");
+        if (st == "valid") conn.status = ConnectionStatus::valid;
+        else if (st == "invalid") conn.status = ConnectionStatus::invalid;
+        else throw std::invalid_argument(loc_full + " 的状态无效：" + st);
+    } else if (strict_archive) {
+        throw std::invalid_argument(loc_full + " 缺少必填字段 status（valid / invalid）");
+    } else {
+        conn.status = ConnectionStatus::valid;
+    }
+
+    if (conn.type == ConnectionType::revolute) {
+        if (c.contains("relative_rotation_deg")) {
+            throw std::invalid_argument(loc_full + "（旋转副）不支持 relative_rotation_deg 字段");
+        }
+        if (c.contains("axis")) {
+            try {
+                conn.axis = coordinates<3>(c.at("axis"), "axis");
+            } catch (const std::exception& ex) {
+                throw std::invalid_argument(loc_full + " 转轴 axis 非法：" + ex.what());
+            }
+        } else if (strict_archive) {
+            throw std::invalid_argument(loc_full + "（旋转副）缺少必填字段 axis（[0,0,1] 或 [0,0,-1]）");
+        } else {
+            conn.axis = {0.0, 0.0, 1.0};
+        }
+        const double norm = std::hypot(conn.axis[0], conn.axis[1], conn.axis[2]);
+        const bool is_unit_z = std::abs(norm - 1.0) <= 1e-12 &&
+                               std::abs(conn.axis[0]) <= 1e-12 &&
+                               std::abs(conn.axis[1]) <= 1e-12 &&
+                               std::abs(std::abs(conn.axis[2]) - 1.0) <= 1e-12;
+        if (!is_unit_z) {
+            throw std::invalid_argument(
+                loc_full + "（旋转副）的转轴非法：M2.5 平面机构仅支持单位 Z 轴 [0,0,1] 或 [0,0,-1]");
+        }
+        conn.axis = {0.0, 0.0, conn.axis[2] >= 0.0 ? 1.0 : -1.0};
+    } else {
+        if (c.contains("axis")) {
+            throw std::invalid_argument(loc_full + "（固定连接）不支持 axis 字段");
+        }
+        if (c.contains("relative_rotation_deg")) {
+            conn.relative_rotation_deg = number(c.at("relative_rotation_deg"), "relative_rotation_deg");
+            if (std::abs(conn.relative_rotation_deg) > 180.0 + 1e-9) {
+                throw std::invalid_argument(loc_full + "（固定连接）的 relative_rotation_deg 超出 [-180, 180]");
+            }
+        } else if (allow_auto_rel_rot && !strict_archive) {
+            conn.relative_rotation_deg = std::remainder(pb.pose.rotation_deg - pa.pose.rotation_deg, 360.0);
+        } else {
+            throw std::invalid_argument(loc_full + "（固定连接）缺少必填字段 relative_rotation_deg");
+        }
+    }
+
+    const std::string geom_reason = check_connection_geometry_reason(conn, pa, pb);
+    if (conn.status == ConnectionStatus::valid) {
+        if (c.contains("invalid_reason")) {
+            throw std::invalid_argument(loc_full + " 处于 valid 状态不能携带 invalid_reason");
+        }
+        if (!geom_reason.empty()) {
+            throw std::invalid_argument(geom_reason);
+        }
+    } else {
+        if (!c.contains("invalid_reason")) {
+            throw std::invalid_argument(loc_full + " 处于 invalid 状态必须提供非空 invalid_reason");
+        }
+        conn.invalid_reason = text(c, "invalid_reason");
+        if (geom_reason.empty()) {
+            throw std::invalid_argument(
+                loc_full + " 声明为 invalid 但其局部连接点与重合/相对位姿均有效（拒绝伪造失效状态）");
+        }
+    }
+    return conn;
+}
+
+std::string format_conflict_list(const std::vector<std::string>& ids) {
+    std::string out;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        if (i) out += ", ";
+        out += ids[i];
+    }
+    return out;
+}
+
+TopologyReport validate_connections_and_topology(
+    const std::vector<Part>& parts,
+    const std::vector<MassProperties>& props,
+    const std::string& frame_part_id,
+    const std::vector<Connection>& conns) {
+    std::set<std::string> seen_ids;
+    std::map<std::pair<std::string, std::string>, std::string> seen_pairs;
+    for (const auto& c : conns) {
+        if (!seen_ids.insert(c.id).second) {
+            throw std::invalid_argument("装配中存在重复的连接 ID：" + c.id);
+        }
+        auto pair_key = (c.part_a_id < c.part_b_id)
+            ? std::make_pair(c.part_a_id, c.part_b_id)
+            : std::make_pair(c.part_b_id, c.part_a_id);
+        const auto [it, inserted] = seen_pairs.emplace(std::move(pair_key), c.id);
+        if (!inserted) {
+            throw std::invalid_argument(std::format(
+                "零件 {} 与 {} 之间已存在连接 {}，拒绝重复或矛盾连接 {}",
+                c.part_a_id, c.part_b_id, it->second, c.id));
+        }
+    }
+    auto topo = analyze_assembly_topology(parts, props, frame_part_id, conns);
+    if (topo.redundant_constraints > 0) {
+        throw std::invalid_argument(std::format(
+            "检测到矛盾/过约束或奇异锁死（约束方程数 {}，有效秩 {}，冗余数 {}；涉及连接：{}）",
+            topo.constraint_equations, topo.jacobian_rank, topo.redundant_constraints,
+            format_conflict_list(topo.conflicting_connection_ids)));
+    }
+    if (topo.constraint_equations > 0 &&
+        (!std::isfinite(topo.condition_number) || topo.condition_number > connection_max_condition_number)) {
+        throw std::invalid_argument(std::format(
+            "检测到奇异构型或近锁死约束（条件数 {:.3e} > {:.1e}；涉及连接：{}）",
+            topo.condition_number, connection_max_condition_number,
+            format_conflict_list(topo.conflicting_connection_ids)));
+    }
+    return topo;
+}
+
+std::vector<Connection> parse_connections_array(
+    const json& arr,
+    const std::vector<Part>& parts,
+    bool allow_auto_rel_rot,
+    bool strict_archive) {
+    if (!arr.is_array()) {
+        throw std::invalid_argument("design.connections 必须为数组");
+    }
+    std::unordered_map<std::string, const Part*> part_map;
+    part_map.reserve(parts.size());
+    for (const auto& p : parts) part_map.emplace(p.id, &p);
+    std::vector<Connection> out;
+    out.reserve(arr.size());
+    for (std::size_t i = 0; i < arr.size(); ++i) {
+        out.push_back(parse_connection_json(arr.at(i), part_map, allow_auto_rel_rot, nullptr, strict_archive, i));
+    }
+    return out;
+}
+
+// Shared two-phase order-independent connection reconciliation on final candidate poses (R4).
+// Phase 1 evaluates pure geometry for every connection against the final candidate poses
+// (never depending on connection array order and never silently rebinding local anchors).
+// Phase 2 validates duplicate IDs/pairs and full-set Jacobian rank & conditioning on the
+// final reconciled valid set before atomic commit.
+void reconcile_connections_for_candidate_poses(
+    const std::vector<Part>& candidate_parts,
+    const std::vector<MassProperties>& candidate_props,
+    const std::string& frame_part_id,
+    std::vector<Connection>& conns,
+    const std::string& moved_part_id,
+    HingeEditPolicy policy,
+    const std::string& protected_conn_id,
+    const std::string& break_prefix,
+    PartEditResult* edit_res) {
+    std::unordered_map<std::string, const Part*> part_map;
+    part_map.reserve(candidate_parts.size());
+    for (const auto& p : candidate_parts) part_map.emplace(p.id, &p);
+
+    std::vector<bool> was_valid(conns.size(), false);
+    for (std::size_t i = 0; i < conns.size(); ++i) {
+        was_valid[i] = (conns[i].status == ConnectionStatus::valid);
+    }
+
+    std::vector<std::string> broken_msgs;
+    for (std::size_t i = 0; i < conns.size(); ++i) {
+        auto& c = conns[i];
+        const bool touches = !moved_part_id.empty() &&
+                             (c.part_a_id == moved_part_id || c.part_b_id == moved_part_id);
+        const std::string reason = check_connection_geometry_reason(
+            c, *part_map.at(c.part_a_id), *part_map.at(c.part_b_id));
+        if (reason.empty()) {
+            c.status = ConnectionStatus::valid;
+            c.invalid_reason.clear();
+            if (edit_res && touches) {
+                edit_res->preserved_connection_ids.push_back(c.id);
+            }
+        } else {
+            if (!protected_conn_id.empty() && c.id == protected_conn_id) {
+                throw std::invalid_argument(reason);
+            }
+            if (was_valid[i] && policy == HingeEditPolicy::reject_if_invalid) {
+                if (!break_prefix.empty()) {
+                    throw std::invalid_argument(break_prefix + c.id + "（" + reason + "），请手动调整位姿");
+                }
+                throw std::invalid_argument(reason);
+            }
+            // Never silently rebind local_anchor_a_mm / local_anchor_b_mm / relative_rotation_deg.
+            c.status = ConnectionStatus::invalid;
+            c.invalid_reason = reason;
+            if (was_valid[i]) {
+                if (edit_res) edit_res->invalidated_connection_ids.push_back(c.id);
+                broken_msgs.push_back(reason);
+            }
+        }
+    }
+
+    // Phase 2: validate full reconciled set (order-independent rank & conditioning).
+    (void)validate_connections_and_topology(candidate_parts, candidate_props, frame_part_id, conns);
+
+    if (edit_res && !broken_msgs.empty()) {
+        for (std::size_t i = 0; i < broken_msgs.size(); ++i) {
+            if (i) edit_res->connection_diagnostic += "；";
+            edit_res->connection_diagnostic += broken_msgs[i];
+        }
+    }
+}
+
+void extract_parts_and_props(
+    const std::vector<std::shared_ptr<const CompiledPart>>& compiled,
+    std::vector<Part>& parts_out,
+    std::vector<MassProperties>& props_out) {
+    parts_out.clear();
+    props_out.clear();
+    parts_out.reserve(compiled.size());
+    props_out.reserve(compiled.size());
+    for (const auto& cp : compiled) {
+        parts_out.push_back(cp->part);
+        props_out.push_back(cp->props);
+    }
+}
+
+}  // namespace detail
+}  // namespace world
