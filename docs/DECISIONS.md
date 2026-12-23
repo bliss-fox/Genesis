@@ -3,7 +3,7 @@
 > 本文件记录 `assembly-engine-client` 相对初版理想蓝图所做的全部务实架构取舍、原因、当前边界及重审触发条件。
 > 规则：**禁止静默降级**——任何与初版设计不一致的实现，都必须在此登记并同步更新 `docs/ARCHITECTURE.md` 状态矩阵。
 
-**当前决策入口**　[ADR-017](#adr-017) 决定首台机械的优先级、第一阶段技术交接和完整 AI 验收的恢复时点。各条历史决策保留当时的授权和验收结论。[ADR-006](#adr-006) 规定新平台技术路线，[ADR-007](#adr-007) 规定原生观察的边界，[ADR-008](#adr-008) 规定设计历史与输入，[ADR-009](#adr-009) 规定支点建议的权限和失效条件，[ADR-010](#adr-010) 规定 M2.2 空白台面、三类正式状态、几何修订与启动兼容边界。[ADR-011](#adr-011) 和 [ADR-012](#adr-012) 分别记录两轮验收退回后的修复边界。[ADR-014](#adr-014) 规定 AI 辅助创作的工程边界与原前置验证，[ADR-015](#adr-015) 记录 M2.2 限定放行授权，[ADR-016](#adr-016) 规定基于不可变正式作品的候选派生、隔离试算与工程比较机制。ADR-001 至 ADR-005 继续解释现有工作台的实现与兼容义务。两条路径的交付状态分别见[架构基线](ARCHITECTURE.md)。
+**当前决策入口**　[ADR-017](#adr-017) 决定首台机械的优先级、第一阶段技术交接和完整 AI 验收的恢复时点；[ADR-022](#adr-022) 记录 M3 冻结前的源码拆分门禁、共享测试底座收敛与已结项工具退役。各条历史决策保留当时的授权和验收结论。[ADR-006](#adr-006) 规定新平台技术路线，[ADR-007](#adr-007) 规定原生观察的边界，[ADR-008](#adr-008) 规定设计历史与输入，[ADR-009](#adr-009) 规定支点建议的权限和失效条件，[ADR-010](#adr-010) 规定 M2.2 空白台面、三类正式状态、几何修订与启动兼容边界。[ADR-011](#adr-011) 和 [ADR-012](#adr-012) 分别记录两轮验收退回后的修复边界。[ADR-014](#adr-014) 规定 AI 辅助创作的工程边界与原前置验证，[ADR-015](#adr-015) 记录 M2.2 限定放行授权，[ADR-016](#adr-016) 规定基于不可变正式作品的候选派生、隔离试算与工程比较机制。ADR-001 至 ADR-005 继续解释现有工作台的实现与兼容义务。两条路径的交付状态分别见[架构基线](ARCHITECTURE.md)。
 
 ---
 
@@ -435,3 +435,35 @@
 - **R2 入口共用校验与目标透传**：抽取共用 `validate_trajectory_limits_json` 供 `validate_request` 与 `run_assembly_impl` 共同调用（CLI 与 View 统一拒绝 `trajectory_limits.prescribed_angle_deg`）；`normalize_sim_wrapper` 严格校验外层字段白名单、实时调用 `validate_assembly_target_json` 并保留合法 `target` 至 `view->input`，确保原生 View 与 CLI 对可达、不可达与受禁目标行为完全一致且不改变物理轨迹。
 - **R3 断能事件分段计功**：`world.hpp` 提供共用 `integrate_drive_step_work_j`，`dynamics.cpp` 与 `trajectory.cpp` 共同调用并在 `cutoff_time_s` 处严格分段积分，消除断能后首个零功率帧的虚假梯形功增量，保证快照、实窗遥测、轨迹汇总与独立复算偏差 $\le 10^{-6}\,\text{J}$。
 - **R4 严格反转判据与六级 P5 结论优先级**：移除 `trajectory.cpp` 未冻结的 `-0.1°` 反转门槛，按冻结工单严格执行 `reversed`（`d_active_min_deg < -0.5` 或 `d_active_final_deg < -1e-6 && d_active_work_j <= 0`）与 `stalled`（`d_active_max_deg < 0.5 && d_active_final_w < 1e-3`）；半步求解异常显式标记 `computation_failed`；关闭必需半步且主步超差时强制判 `not_checked / incomplete` 同时保留全部主步 `violations` 明细；`run_assembly_impl` 按 `computation_failed > not_checked > tolerance_exceeded > insufficient_power > target_not_met > passed` 严格分列。
+
+---
+
+## ADR-022
+
+### M3 冻结前的源码拆分门禁、共享测试底座与历史验证工具退役
+
+**状态**　2026-12-23 获项目负责人授权执行（作为 M3 通用工具冻结前的工程准备，同期获批本机实窗像素对照与回归，不录像）。本决定为管理与结构重构，不改变任何产品行为、物理方程、存档格式、M2.6 独立签署（`2cbd2aaa4d52`）或 M3 四项现场验收判据。
+
+**动因**　M2.1 至 M2.6 连续交付后暴露出两类结构债务：
+1. **单文件与单函数过大**：`native/world/src/experiment.cpp` 膨胀至 4,872 行（混杂严格 JSON、设计解析、BOM、视图构建、历史事务、装配运行与 v1–v4 存档），`apps/world_viewer/hud.cpp` 膨胀至 2,415 行（其中 `Client::Compose()` 单个函数占约 2,350 行），后续推进 M3.1 接触与摩擦极易引入回归且难以审阅；
+2. **验证代码重于产品代码**：`scripts/` 累积 43 个 Python 脚本共 21,181 行（其中已结项的 M2.1c/M2.2 专用复验、封包与录制脚本及互引用网占 ~1.8 万行），`tests/` 另有 3,190 行仅测这些历史工具本身的自测，且多阶段测试直接依赖 `scripts/exercise_m22.py` 充当窗口驱动。
+
+**决定**
+
+1. **只重组、不改行为的机械拆分与 1,200 行源码门禁**：
+   - 先在 `tests/test_architecture_gates.py` 建立 `test_gate_genesis_source_files_stay_reviewable` 红线门禁：`native/world/src`、`native/world/include`、`apps/world_viewer` 下单文件不超过 1,200 行；对四个既有历史超限文件（`comparison.cpp` 1,750、`viewport.cpp` 1,362、`creation.cpp` 1,264、`main.cpp` 1,215）设只降不升棘轮，拆至 1,200 行以内后从豁免表移除。
+   - 提交 `d393ca6` 将 `experiment.cpp` 逐字拆为 9 个内聚单元（`strict_json.cpp`、`design_parse.cpp`、`bom.cpp`、`drive_load.cpp`、`view.cpp`、`experiment.cpp`、`history.cpp`、`history_connections.cpp`、`work_archive.cpp`）及内部头 `experiment_internal.hpp`，保持全部 `WORLD_API` 导出符号和函数体不变；原匿名命名空间迁移为 `world::detail` 并以 `using namespace detail` 保持一致查表语义。
+   - 提交 `af4b68a` 将 `hud.cpp` 中 `Client::Compose()` 拆为 `hud.cpp`（帧初始化与调度）及 5 个按绘制顺序拆分的成员阶段文件（`hud_scene.cpp`、`hud_top_left.cpp`、`hud_right_panels.cpp`、`hud_comparison.cpp`、`hud_bottom.cpp`），共享帧状态存于 `hud_frame.hpp` 并由 `hud_frame_locals.inc` 按原名引用绑定。
+2. **行为等价基线与验证证据**：
+   - 在改动前冻结 `aaad711` 签核二进制副本至 `build/verification/aaad711/refactor-baseline/signed-bin/`，并通过被测子进程拦截器记录全量无窗测试与 `world_release.exe` 及全部 8 个 `world_*_contract.exe` 的 592 次完整 stdin/stdout 交互（两次重跑自动识别 55 个非确定性 `run_id`/`task_id`/`candidate_id`/`wall_ms`/`cancel_response_ms` 字段）。
+   - `experiment.cpp` 拆分重建后，全部 592 次交互在掩码上述 55 个字段后与 `aaad711` 签核产物**逐字节一致**（0 差异）。
+   - `hud.cpp` 拆分重建后，在 1280×800 分辨率下对照 11 组脚本状态（空台、新建、示例、四杆、动力负载面板、连接面板、停机与复位）：10 组确定性画面与 `aaad711` 签核 `Genesis.exe` **逐像素完全一致（0 像素差异）**；仅运行中途停机一帧因时序差异在旧版自比与新旧对比中均波动。M2.3–M2.6 及支点实窗回归全部通过。
+3. **共享测试底座 `tests/harness/` 与已结项工具退役（`cb3c09a`）**：
+   - 将所有现役产品测试共用的窗口驱动、WGC 捕获、严格 JSON、进程运行库核验、跨手势观测、单件棱柱独立参照与旧窗口辅助抽至 `tests/harness/`（9 模块、1,502 行），改写全部现役测试及 `scripts/exercise_m22_ai_stage1.py` 指向底座。
+   - 从 `HEAD` 退役 33 个已结项的 M2.1c/M2.2 专用脚本（14,588 行）和 8 个纯工具自测文件（3,190 行，其中 `test_capture_rejects_missing_or_exited_hwnd` 迁入 `tests/test_m22_wgc.py` 保留；另移除 `test_m22_repair_headless.py` 中强依赖外部 `GENESIS_M22_KIT` 的打包自测与 `test_m22_round3.py` 中的合成计量自测）。`scripts/recheck_m22_ai_stage1.py` 与 `scripts/exercise_m22_ai_stage1.py` 因仍为现役比较面板的唯一独立复算与实窗入口予以保留；`recheck_m23.py`–`recheck_m26.py` 保留。
+   - 建立 [docs/VERIFICATION_TOOLS.md](VERIFICATION_TOOLS.md) 索引，逐项登记退役文件的最后提交号（`af4b68a`）、归属签署及 `git archive` 临时恢复命令。已签署的 `docs/reviews/*.md` 与历史冻结文档不作改动。
+4. **后续阶段验证工具纪律**：
+   - 写入 [GENESIS_ROADMAP.md#stop-patching](GENESIS_ROADMAP.md#stop-patching)：新阶段复用 `tests/harness/`，用例尽量声明式化；单阶段专用复验脚本不超过 300 行（超出抽回底座）；阶段独立签署后将不再依赖的专用脚本登记索引并从 `HEAD` 退役。
+
+**代价与边界**　重构改变了 `world.dll`、`world_release.exe` 与 `Genesis.exe` 的构建哈希（详见[当前交接](CURRENT_HANDOFF.md)），原 M2.6 独立签署仍严格归属 `2cbd2aaa4d52` 及其记录的旧二进制哈希；本轮等价证明支撑在冻结 M3 通用工具前采用重构后二进制。退役脚本中未进入 `pytest` 的若干独立实窗专项（如前台 `SendInput` 键盘专项 `exercise_keyboard.py`、V1–V12 实窗可见性 `exercise_visibility.py`、离线日志全量审计 `check_viewer.py`/`audit_m22.py`）不再常驻 `HEAD`，需要复现时须按索引从 `af4b68a` 或对应冻结提交取出。另记录既有现象：M2.2 早期实窗测试未适配 M2.3 新增的未保存修改防丢弹窗，退出时 `WM_CLOSE` 会等待弹窗而超时（在 `aaad711` 签核二进制上行为完全相同，本轮未作行为修改）。
+

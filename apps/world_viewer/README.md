@@ -151,6 +151,8 @@ Set-Location -LiteralPath 'E:\Genesis'
 
 ### M2.2 验证与真人记录入口
 
+> **工具状态提示（[ADR-022](../../docs/DECISIONS.md#adr-022)）**：本节及下方 M2.1 历史复核章节中引用的 M2.1c/M2.2 专用脚本（`package_m22.py`、`exercise_m22.py`、`replay_m22_runs.py`、`record_m22_session.py`、`check_m22_*.py`、`exercise_assist.py`、`exercise_visibility.py`、`exercise_keyboard.py`、`exercise_pivot.py`、`exercise_viewer.py`、`check_viewer*.py`、`check_pivot.py`、`recheck_m21c*.py`、`assist_metrics.py`、`record_pivot_session.py`）已从 `HEAD` 退役，共享驱动与捕获已迁入 `tests/harness/`。需要复现历史阶段时按[工具索引](../../docs/VERIFICATION_TOOLS.md)通过 `git archive af4b68a` 取出至系统临时目录运行。
+
 调厚时以上下位移为准。左键取松手位置，D 取最后一次有效移动。按住右键旋转视角时暂停调厚，这时松开左键保留旋转前的厚度。先松开右键则从当前位置继续调厚。调厚净位移回到零时保留原值和输入来源。切到 E 会退回手势前的厚度，Enter 会结清手势并尝试生成一次。失焦、取消、最小化或丢失捕获会撤销当前拖动。建形时失焦会保留可修改的草稿，需要重新确认。失焦或关窗后返回的试摆结果只供查阅。
 
 提交证据的 `design-r*.json` 分开记录实际设计和 `raw_input`。指针的 x/y 为可回读的坐标，附客户区物理像素、相机和工作面。数字框的 typed 保留实际键入的字面，raw 保存规范化数值串，未键入的字段不虚构输入。只有已经放轴的手工移轴可调用原本地模型，Tab 仍要求同一请求的候选已实际呈现。
@@ -402,7 +404,7 @@ Intel Core Ultra 9 285K、RTX 5060 Ti、Windows 11 26200，桌面 2560 × 1440�
 
 ## M2.1a 输入预检修正复测 · 2026-12-14
 
-**复验范围**　基线 `e0e54d7` 在主步发布后才检查观测总数，超限时窗口显示完整运动却没有本轮记录。字符串目标也要等到评价才报错。两项检查现已移到建形前的[世界库预检](../../native/world/src/experiment.cpp)。上限包含初态，计数方法见[无窗口说明](../../native/world/README.md)。本次没有改变渲染、动力学、容差或独立核验脚本。
+**复验范围**　基线 `e0e54d7` 在主步发布后才检查观测总数，超限时窗口显示完整运动却没有本轮记录。字符串目标也要等到评价才报错。两项检查现已移到建形前的[世界库预检](../../native/world/src/design_parse.cpp)（原位于 `experiment.cpp`，按 [ADR-022](../../docs/DECISIONS.md#adr-022) 拆分）。上限包含初态，计数方法见[无窗口说明](../../native/world/README.md)。本次没有改变渲染、动力学、容差或独立核验脚本。
 
 独立 `gate.py` 在旧版上有 4 项失败，退出码 1。新构建的 9 项全部通过，退出码 0。两种拒绝情形均实测按空格，窗口显示“输入无效”，产生与 CLI 报告相同的 `error.json`，记录为空、两项评价均未完成。没有 `view.json`、`start`、姿态或运行文件。
 

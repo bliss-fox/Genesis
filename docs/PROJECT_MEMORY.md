@@ -101,7 +101,7 @@ git log -5 --oneline
 & .\build\world_viewer\Genesis.exe --assist off
 ~~~
 
-Python 检查使用 [pyproject.toml](../pyproject.toml) 声明的 3.12 和开发依赖。以下命令用于尚无虚拟环境且已装 Python 启动器的新机。依赖范围不保证逐版本复原。M2.5 实窗工具另需 Pillow，使用[窗口捕获入口](../scripts/capture_m22.py)时按其要求安装 `windows-capture==2.0.1`。
+Python 检查使用 [pyproject.toml](../pyproject.toml) 声明的 3.12 和开发依赖。以下命令用于尚无虚拟环境且已装 Python 启动器的新机。依赖范围不保证逐版本复原。M2.5 实窗工具另需 Pillow，使用[窗口捕获入口](../tests/harness/capture.py)时按其要求安装 `windows-capture==2.0.1`。
 
 ~~~powershell
 py -3.12 -m venv .venv

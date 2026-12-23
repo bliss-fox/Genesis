@@ -36,7 +36,7 @@ $trial | ConvertTo-Json -Depth 12 -Compress | .\build\world\world_release.exe - 
 
 ### M2.1a 试验预检
 
-命令行和窗口在建形前调用同一个 [validate_request](src/experiment.cpp)。`target_alpha_rad_s2` 若存在必须为有限数值。零是有效目标，只有试验完成后才评判是否达到。观察频率限 1–1,000,000 Hz，每版索引数为 `1 + floor(step_ns × steps × observation_hz / 10⁹)`，首项对应 0 时刻。先把总时长与 `floor((1,000,000 × 10⁹ − 1) / observation_hz)` 比较，通过后再乘频率，避免 64 位乘法溢出。预检和生成索引共用计数函数。
+命令行和窗口在建形前调用同一个 [validate_request](src/design_parse.cpp)（严格词法见 [strict_json.cpp](src/strict_json.cpp)）。`target_alpha_rad_s2` 若存在必须为有限数值。零是有效目标，只有试验完成后才评判是否达到。观察频率限 1–1,000,000 Hz，每版索引数为 `1 + floor(step_ns × steps × observation_hz / 10⁹)`，首项对应 0 时刻。先把总时长与 `floor((1,000,000 × 10⁹ − 1) / observation_hz)` 比较，通过后再乘频率，避免 64 位乘法溢出。预检和生成索引共用计数函数。
 
 这两项预检失败时没有已提交运动，报告的 `records` 为空，两项评价均为 `incomplete`。已开始的真实数值求解失败仍保留有效快照和诊断。[回归测试](../../tests/test_world_view.py)还用无效轮廓确认参数检查先于几何编译。
 
@@ -207,7 +207,7 @@ M2.1c 将原有的同轴判定提取为只读接口 `different_axis(base, from_m
 
 - 文件与 Windows 标准输入以二进制读到实际 EOF，读取错误和模式设置错误均阻止试摆。`world::parse_strict_json` 在语法解析前检查整个字节范围。原始 NUL、SUB、非法 UTF-8 和字符串内未转义控制字节均拒绝，保留合法尾空白和转义文本。字节诊断报告从零起算的序列起点、可定位的字段路径和最多四个原始字节的十六进制值。已解析文档仍执行原有的字段和物性预检。
 - `Genesis.exe <输入> --verify-view <视图>` 使用相同的文档读取和校验路径。缺少显式输入时单独给出视图文件也会报错。非法输入没有正式设计。语义校验失败时可留存已解析的 `input.json` 以便复核。
-- `tests/test_world_document_bytes.py` 覆盖原始字节、Windows 路径及未确认输入。使用 [check_m22_bytes.py](../../scripts/check_m22_bytes.py) 的 `--client` 指向新解压的 Genesis 目录，`--inputs` 指向第三轮 79 份原始请求和索引，另传全新输出目录。默认只跑文件和标准输入。独占桌面许可下的 `--windows` 追加 79 次显式装载和 12 项视图对照。直接调用世界 API 的原生探针单独记账。
+- `tests/test_world_document_bytes.py` 覆盖原始字节、Windows 路径及未确认输入。历史第三轮 79 份语料专项脚本 `check_m22_bytes.py` 已按 [ADR-022](../../docs/DECISIONS.md#adr-022) 从 `HEAD` 退役，需要复现时按[工具索引](../../docs/VERIFICATION_TOOLS.md)从 `af4b68a` 取出，以 `--client` 指向新解压的 Genesis 目录、`--inputs` 指向第三轮 79 份原始请求和索引并传全新输出目录。默认只跑文件和标准输入，独占桌面许可下的 `--windows` 追加 79 次显式装载和 12 项视图对照。直接调用世界 API 的原生探针单独记账。
 
 <a id="m22-ai-stage1"></a>
 
@@ -232,7 +232,7 @@ M2.1c 将原有的同轴判定提取为只读接口 `different_axis(base, from_m
 对应 [ADR-018](../../docs/DECISIONS.md#adr-018) 与 [docs/M2_3.md](../../docs/M2_3.md)。
 
 - **局部坐标与平面位姿**（[experiment.hpp](include/experiment.hpp)、[geometry.cpp](src/geometry.cpp)）：`design.part` 新增可选 `pose: {position_mm, rotation_deg}`，未提供时保持恒等位姿并向后兼容全部历史输入。`outline_mm` 位于零件局部平面坐标系，`compile_geometry` 在局部系由 OCCT 建形后施加精确 `gp_Trsf` 绕 `+Z` 旋转，直接重算 `BRepGProp::VolumeProperties` 与 `TKMesh` 三角化，输出一致的世界质心、旋转后惯量张量与显示网格。`local_to_world_mm` / `world_to_local_mm` / `view_part_pose` 供世界库与客户端共用。
-- **原位编辑与试摆轴失效策略**（[experiment.cpp](src/experiment.cpp)）：`History::prepare_part_edit` / `edit_part` 强制保持稳定 `part.id`，递增 `revision` 与 `geometry.revision` 并更新 `geometry_key` 与指纹；当既有试摆轴随位姿移动时按 `local_pivot_mm` 更新世界坐标，改形使 `part_face` 轴落出轮廓时按 `HingeEditPolicy` 显式拒绝（`reject_if_invalid`）或剥离回退 `part_only` 并报告诊断（`invalidate_if_broken`）。
+- **原位编辑与试摆轴失效策略**（[history.cpp](src/history.cpp)）：`History::prepare_part_edit` / `edit_part` 强制保持稳定 `part.id`，递增 `revision` 与 `geometry.revision` 并更新 `geometry_key` 与指纹；当既有试摆轴随位姿移动时按 `local_pivot_mm` 更新世界坐标，改形使 `part_face` 轴落出轮廓时按 `HingeEditPolicy` 显式拒绝（`reject_if_invalid`）或剥离回退 `part_only` 并报告诊断（`invalidate_if_broken`）。
 - **`genesis.work` v1 可编辑存档**：`serialize_work_archive` / `save_work_archive` / `load_work_archive` 仅持久化继续编辑所需的设计真值数据、显式单位与 SHA-256 `integrity` 指纹，严格拒绝缓存网格、旧试算、旧授权、未知字段、损坏字节、指纹不符及不支持版本；保存走同目录临时文件 + `FlushFileBuffers` + Win32 `ReplaceFileW` / `MoveFileExW` 原子替换；打开强制经 OCCT 从零编译。
 
 ```powershell
@@ -248,7 +248,7 @@ M2.1c 将原有的同轴判定提取为只读接口 `different_axis(base, from_m
 
 对应 [ADR-019](../../docs/DECISIONS.md#adr-019) 与 [docs/M2_4.md](../../docs/M2_4.md)。
 
-- **统一多零件设计模型与跨会话永久身份**（[experiment.hpp](include/experiment.hpp)、[experiment.cpp](src/experiment.cpp)）：新增 `DesignState::assembly` 及 `prepare_assembly_view`、`view_is_assembly`、`view_part_count`、`view_part_ids`、`view_issued_part_ids`、`view_has_part_id`、`view_frame_part_id`、`view_part_pose(view, part_id)`、`point_in_part_interior(view, part_id, ...)`。每件由 OCCT 独立拉伸、旋转、直接积分与三角化，未改动零件跨修订复用原不可变 `CompiledPart`、`thickness_source` 与 `geometry_key`；已发放 ID 经 `issued_part_ids` 跨删除、撤销、历史分支与跨进程重开永久保留，杜绝复用或撞号。
+- **统一多零件设计模型与跨会话永久身份**（[experiment.hpp](include/experiment.hpp)、[view.cpp](src/view.cpp)、[history.cpp](src/history.cpp)、[work_archive.cpp](src/work_archive.cpp)）：新增 `DesignState::assembly` 及 `prepare_assembly_view`、`view_is_assembly`、`view_part_count`、`view_part_ids`、`view_issued_part_ids`、`view_has_part_id`、`view_frame_part_id`、`view_part_pose(view, part_id)`、`point_in_part_interior(view, part_id, ...)`。每件由 OCCT 独立拉伸、旋转、直接积分与三角化，未改动零件跨修订复用原不可变 `CompiledPart`、`thickness_source` 与 `geometry_key`；已发放 ID 经 `issued_part_ids` 跨删除、撤销、历史分支与跨进程重开永久保留，杜绝复用或撞号。
 - **多零件可逆历史与保护边界**：`History` 新增 `prepare_add_part`/`add_part`、`prepare_duplicate_part`/`duplicate_part`、`prepare_delete_part`/`delete_part`、`prepare_set_frame`/`set_frame`、`prepare_set_bom`/`set_bom`，并扩展 `prepare_part_edit`/`edit_part` 按 `part.id` 精准修改目标件（副本仅改分类/编号/名称或改形均立即分叉 `definition_id`）；删除零件永不复用旧 ID，删除机架自动清空 `frame_part_id`；全部单件试算与比较入口（`run_experiment`、`world_release.exe`、`prepare_view`、`check_comparison_base`、`prepare_pivot_candidate`、`ComparisonSession::open`、`place_hinge`、`move`）显式拒绝多件输入。
 - **同版装配 BOM 与 `genesis.work` v2 严格存档**：`view_assembly_bom(view, sample_mode)` 输出绑定当前修订与 `design_fingerprint` 的分组汇总（项目始终分列加工件/标准件，保留采购总成/内部件等原类别，缺失项标「待确认」，示例单列单计）；`serialize_work_archive` / `load_work_archive_json` 支持 `format_version: 2` 多件存档，强制 `saved_part_geometry_revisions` 与现存零件 ID 一一对应（缺表、空表、漏项、多项一律拒绝）、强制 `issued_part_ids` 与 `integrity.issued_part_ids_fingerprint` 完整匹配（缺表、删减已删号或旧开发缺历史档均在替换前明确拒绝，严禁静默回退）并保留各件 `thickness_source`，同时完整兼容 M2.3 `format_version: 1` 单件存档。
 
