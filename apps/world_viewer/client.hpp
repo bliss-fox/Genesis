@@ -13,6 +13,7 @@
 #include <unordered_map>
 
 namespace genesis {
+struct HudFrame;
 
 // Only an accepted history operation changes a View. A drag owns its plane,
 // initial ray hit and offset until release. Numeric entry reuses that draft.
@@ -308,6 +309,11 @@ class Client final : public wi::Application {
     float ui_scale() const;
     void font_setup();
     void Compose(wi::graphics::CommandList cmd) override;
+    void compose_scene(HudFrame& f);
+    void compose_top_left(HudFrame& f);
+    void compose_right_panels(HudFrame& f);
+    void compose_comparison(HudFrame& f);
+    void compose_bottom(HudFrame& f);
 public:
     int run(HINSTANCE instance);
     LRESULT message(HWND h, UINT m, WPARAM w, LPARAM p);

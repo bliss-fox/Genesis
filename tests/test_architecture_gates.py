@@ -280,6 +280,38 @@ def test_gate_zero_gplv3_dependencies_in_manifests() -> None:
             assert bad not in lower, f"Forbidden GPL dependency {bad!r} found in {path}"
 
 
+GENESIS_SOURCE_DIRS = ("native/world/src", "native/world/include", "apps/world_viewer")
+GENESIS_MAX_SOURCE_LINES = 1200
+# ADR-022 ratchet: files that predate the limit may shrink but never grow past
+# their recorded size. Remove an entry once the file is split below the limit.
+GENESIS_OVERSIZE_CEILINGS = {
+    "native/world/src/comparison.cpp": 1750,
+    "apps/world_viewer/viewport.cpp": 1362,
+    "apps/world_viewer/creation.cpp": 1264,
+    "apps/world_viewer/main.cpp": 1215,
+}
+
+
+def test_gate_genesis_source_files_stay_reviewable() -> None:
+    """ADR-022: no Genesis product source file may exceed the reviewable size."""
+    over = []
+    seen = set()
+    for folder in GENESIS_SOURCE_DIRS:
+        for path in sorted((REPO_ROOT / folder).rglob("*")):
+            if path.suffix.lower() not in (".cpp", ".hpp", ".h"):
+                continue
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            n = len(path.read_text(encoding="utf-8").splitlines())
+            ceiling = GENESIS_OVERSIZE_CEILINGS.get(rel, GENESIS_MAX_SOURCE_LINES)
+            seen.add(rel)
+            if n > ceiling:
+                over.append(f"{rel}: {n} > {ceiling}")
+            elif rel in GENESIS_OVERSIZE_CEILINGS and n <= GENESIS_MAX_SOURCE_LINES:
+                over.append(f"{rel}: now {n} lines, drop it from GENESIS_OVERSIZE_CEILINGS")
+    stale = sorted(set(GENESIS_OVERSIZE_CEILINGS) - seen)
+    assert not over and not stale, {"oversize": over, "stale_ceilings": stale}
+
+
 def test_gate_native_capabilities_reporting_is_honest() -> None:
     """AGENTS.md §2.4: backend_name must match compiled C++ OCCT capability."""
     kernel = BRepKernel()
