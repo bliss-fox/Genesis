@@ -1,14 +1,16 @@
-# Genesis 当前交接｜M3 首台机械（已进入，四项待验；M3 冻结前结构瘦身完成）
+# Genesis 当前交接｜M3 首台机械（已进入，四项待验；M3 冻结前审查问题修复与工程加固完成）
 
-2026-12-23 · [阶段放行表](ARCHITECTURE.md#genesis-release) · [当前规划](GENESIS_ROADMAP.md#m3) · [ADR-017](DECISIONS.md#adr-017) · [ADR-021](DECISIONS.md#adr-021) · [ADR-022](DECISIONS.md#adr-022) · [验证工具索引](VERIFICATION_TOOLS.md) · [M2.6 独立签署](reviews/M2.6.md) · [换机说明](PROJECT_MEMORY.md#move)
+2026-12-24 · [阶段放行表](ARCHITECTURE.md#genesis-release) · [当前规划](GENESIS_ROADMAP.md#m3) · [ADR-017](DECISIONS.md#adr-017) · [ADR-021](DECISIONS.md#adr-021) · [ADR-022](DECISIONS.md#adr-022) · [验证工具索引](VERIFICATION_TOOLS.md) · [M2.6 独立签署](reviews/M2.6.md) · [换机说明](PROJECT_MEMORY.md#move)
 
 **M2.6 创作与保护均通过，已进入 M3。** 近期目标是由创作者本人关闭 AI，从空台造出一台未经预设、能带载完成任务的机械。M3 的亲手创造、带载运行、因果对照、重开再改四项均待现场核验。
 
-**本次移交完成 M3 冻结前的无行为改动瘦身（[ADR-022](DECISIONS.md#adr-022)）。** 经负责人授权执行三项只重组、不改行为的工程整理（均已本地提交在 `main`，尚未推送 `origin/main`，推前需另获授权）：
-- `d393ca6`：将 `native/world/src/experiment.cpp`（4,872 行）机械拆分为 9 个内聚单元与 `experiment_internal.hpp`，所有 592 次 `world_release.exe` 及 8 个 `world_*_contract.exe` 交互与 `aaad711` 签核二进制逐字节一致（掩码 55 个 `run_id`/`task_id`/`candidate_id`/`wall_ms`/`cancel_response_ms` 字段后 0 差异）。
-- `af4b68a`：将 `apps/world_viewer/hud.cpp`（2,415 行，`Client::Compose()` ~2,350 行）拆为 `hud.cpp`（83 行）与 5 个绘制阶段文件及 `hud_frame.hpp`/`hud_frame_locals.inc`，并增设 `test_gate_genesis_source_files_stay_reviewable`（1,200 行上限与既有 4 文件棘轮）。获本轮桌面授权（不录像）完成 1280×800 像素对照（10 组确定性 HUD 状态与 `aaad711` 签核 `Genesis.exe` 0 像素差异）及 M2.3–M2.6 实窗回归。
-- `cb3c09a`：抽出 `tests/harness/`（9 模块、1,502 行），改写全部现役产品测试及 `scripts/exercise_m22_ai_stage1.py`；退役 33 个已结项的 M2.1c/M2.2 专用脚本（14,588 行）与 8 个纯工具自测文件（3,190 行），保留 `recheck_m22_ai_stage1.py`/`exercise_m22_ai_stage1.py` 与 `recheck_m23..m26.py`。全量无窗 `pytest` 412 passed、116 skipped、0 failed、0 errors（与基线差异逐项对账，526 个共用用例 0 变化）。
-- 现行本机构建产物哈希（`cb3c09a` / 与 `af4b68a` 同源产物）：`build/world/world.dll` 与 `build/world_viewer/world.dll` 均为 `ac45e7481682bac813a69fbebe95ab656523b88c99521ae4d7d51c46a44f364e`；`build/world_viewer/Genesis.exe` 为 `6dacc0dd94d2ee4b5488ba57afbe8ade16036b33e494a1f4783d7c1a1faaeaa7`；`build/world/world_release.exe` 为 `d243dc199f3595b7b362c25c5e47164649171042ccf5307257c473313398c264`。重构等价证据与 `aaad711` 签核二进制对照副本保存在本机 `build/verification/aaad711/refactor-baseline/` 与 `build/verification/aaad711/refactor-split/`。M2.6 原独立签署仍归属 `2cbd2aaa4d52`。
+**已推送基线（`origin/main` = `69e4fc3`）**：2026-12-23 完成的 ADR-022 无行为改动瘦身提交（`d393ca6`、`af4b68a`、`cb3c09a`、`69e4fc3`）均已推送至 `origin/main`（远端 `refs/heads/main` 为 `69e4fc3a023f5670f40d5748473462cc648508d7`）。原 M2.6 独立签署继续严格归属 `2cbd2aaa4d52`。
+
+**本次本地工程加固（位于本地 `main`，尚未推送 `origin/main`，推前需另获授权）**：经负责人批准实施项目审查清单中的 Batch A + Batch B + Batch C-1（保留 Batch C-2 历史 worktree/build 清理待另行授权，本轮未申请桌面实窗授权、未跑 `GENESIS_WINDOW=1`）：
+- **P1 缺陷与契约加固**：修复 `apps/world_viewer/main.cpp` 中 M2.6 动力/负载面板漏接 `VK_PACKET -> TranslateMessage`、退出清理漏调 `close_power_load_panel("close")` 及 `MessageBoxA` 中文乱码（迁至 `runtime.cpp` `show_error_box` `MessageBoxW`）；修复 `apps/world_viewer/trial.hpp` 中 `primary_finished` 在写入/取消检查前提前置位的竞态及 `read_latest()` 第 0 帧跳过与下溢风险（增设无窗口 `world_trial_contract.exe` 与 `tests/test_trial_channel.py`）；在 `document.hpp` / `strict_json.cpp` / `view.cpp` 为 C++ 严格 JSON 补齐重复键拦截（含 `\uXXXX` 转义等价）、128 层嵌套深度上限与 64 MiB 字节上限，与 Python `tests/harness/strict_json.py` 对齐。
+- **HUD、门禁、CI 与构建加固**：补齐 `apps/world_viewer/hud.cpp` `kWarmup` 缺失的 113 个现役汉字并增加中文字体回退链；在 `tests/test_architecture_gates.py` 扩展零 GPLv3 门禁覆盖 Genesis CMake/构建脚本，并增设 HUD 字形预热、M2.6 `VK_PACKET`/退出接线、复验脚本 300 行棘轮、CMake `/W4` 与 `check_env.py` 纯 JSON 门禁；为 `native/world` 与 `apps/world_viewer` 开启 `/W4 /permissive- /external:W0`，为 `asm_kernel` Eigen FetchContent 补齐 SHA-256，支持 `build_viewer.ps1` 自动探测 Windows SDK 及 `.conda` 许可回退；静默 `scripts/check_env.py` Warp 横幅并新增 `genesis_native` 体检；新增轻量 `.github/workflows/ci-gates.yml`；修复 `apps/desktop/src-tauri/src/sidecar.rs` 开发态优先 `packages/engine/src` 避免误载过时 `resources/engine/`。
+- **Batch C-1 轻量结构与并发加固**：`hud_frame.hpp` 匿名命名空间改 `inline`；导出 `world::work_archive_format_version` 消除 `work_io.cpp` 重复推导；`connections.cpp` 递归 Tarjan DFS 改显式栈迭代；`geometry.cpp` 多边形边对求交增设 AABB 预筛；`shm.rs` 通过 `Arc<CachedShmView>` 移出全局锁内 1ms 重试睡眠。
+- **现行本机构建产物哈希（已随本次重编更新）**：`build/world/world.dll` 与 `build/world_viewer/world.dll` 均为 `5b337b63e1e340b832015826516cbfd3e94c3ae18b8780a95b4a3cf736989b12`；`build/world_viewer/Genesis.exe` 为 `db919ee458c64b13db9596f536de7f96641d9a01299c6b8330bc646ef1cd45c6`；`build/world/world_release.exe` 为 `b1d6920dadd11023a83d1dde1cd467a2fa0676069e921ba45330307ba2ee7843`；`build/world/world_trial_contract.exe` 为 `646e3e7eeacf0e3941adbbd836421b880e5332bb266ab130c4a0e06daadc2585`。ADR-022 重构对照证据仍保留在 `build/verification/aaad711/`。M2.6 原独立签署仍归属 `2cbd2aaa4d52`。
 
 ## 下一项本人操作与停点
 

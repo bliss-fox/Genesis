@@ -18,7 +18,7 @@ mod win_impl {
     use std::mem::{size_of, zeroed};
     use std::os::windows::ffi::OsStrExt;
     use std::sync::atomic::{fence, Ordering};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::thread;
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -33,8 +33,10 @@ mod win_impl {
         region_size: usize,
     }
 
-    // Windows HANDLE + read-only mapped view pointers are safe to move under Mutex protection.
+    // Windows HANDLE + read-only mapped view pointers are safe to share across threads;
+    // Drop runs only when the final Arc reference exits scope.
     unsafe impl Send for CachedShmView {}
+    unsafe impl Sync for CachedShmView {}
 
     impl Drop for CachedShmView {
         fn drop(&mut self) {
@@ -90,8 +92,8 @@ mod win_impl {
         }
     }
 
-    fn shm_cache() -> &'static Mutex<HashMap<String, CachedShmView>> {
-        static CACHE: OnceLock<Mutex<HashMap<String, CachedShmView>>> = OnceLock::new();
+    fn shm_cache() -> &'static Mutex<HashMap<String, Arc<CachedShmView>>> {
+        static CACHE: OnceLock<Mutex<HashMap<String, Arc<CachedShmView>>>> = OnceLock::new();
         CACHE.get_or_init(|| Mutex::new(HashMap::new()))
     }
 
@@ -119,20 +121,30 @@ mod win_impl {
         }
     }
 
-    pub fn read_named_shm_packet(tag_name: &str) -> Result<Vec<u8>, String> {
-        let mut cache = shm_cache().lock().unwrap_or_else(|e| e.into_inner());
-
-        if !cache.contains_key(tag_name) {
-            // Evict any older generation view belonging to the same channel base so handles never leak!
-            let base = base_channel_key(tag_name).to_string();
-            cache.retain(|k, _| base_channel_key(k) != base);
-            let opened = CachedShmView::open(tag_name)?;
-            cache.insert(tag_name.to_string(), opened);
+    fn evict_if_same(tag_name: &str, mapped: &Arc<CachedShmView>) {
+        if let Ok(mut cache) = shm_cache().lock() {
+            if cache.get(tag_name).is_some_and(|cur| Arc::ptr_eq(cur, mapped)) {
+                cache.remove(tag_name);
+            }
         }
+    }
 
-        let mapped = cache
-            .get(tag_name)
-            .ok_or_else(|| format!("SHM cache lookup failed for '{}'", tag_name))?;
+    pub fn read_named_shm_packet(tag_name: &str) -> Result<Vec<u8>, String> {
+        // Hold global cache lock only for lookup/open; release before Seqlock spin/sleep
+        // so mesh and pose channels never block each other during writer contention.
+        let mapped = {
+            let mut cache = shm_cache().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = cache.get(tag_name) {
+                Arc::clone(existing)
+            } else {
+                // Evict any older generation view belonging to the same channel base so handles never leak!
+                let base = base_channel_key(tag_name).to_string();
+                cache.retain(|k, _| base_channel_key(k) != base);
+                let opened = Arc::new(CachedShmView::open(tag_name)?);
+                cache.insert(tag_name.to_string(), Arc::clone(&opened));
+                opened
+            }
+        };
 
         unsafe {
             let base_ptr = mapped.view.Value as *const u8;
@@ -169,14 +181,14 @@ mod win_impl {
                 }
                 if !magic_ok {
                     // Evict stale mapping in case sidecar restarted under same tag name
-                    cache.remove(tag_name);
+                    evict_if_same(tag_name, &mapped);
                     return Err("Invalid ASMK magic in shared memory header".to_string());
                 }
                 if !(ASMK_HEADER_SIZE..=MAX_SHM_PACKET_BYTES).contains(&total_bytes)
                     || total_bytes > cap
                 {
                     // Re-open on next call in case section rotated or restarted
-                    cache.remove(tag_name);
+                    evict_if_same(tag_name, &mapped);
                     return Err(format!(
                         "ASMK total_bytes={} outside mapped region [{}..{}]",
                         total_bytes, ASMK_HEADER_SIZE, cap

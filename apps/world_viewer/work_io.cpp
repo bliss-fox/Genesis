@@ -162,10 +162,7 @@ bool Client::save_work_to_path(const fs::path& path) {
     edit_error.clear();
     update_window_title();
     show_notice("已保存作品：" + wide_to_utf8(path.filename().wstring()), 3000);
-    const bool has_power_load = world::view_has_drive(design) || world::view_has_load(design);
-    const bool has_conn_ledger = world::view_connection_count(design) > 0 ||
-                                 !world::view_issued_connection_ids(design).empty();
-    const int saved_fmt_ver = has_power_load ? 4 : (has_conn_ledger ? 3 : (is_asm ? 2 : 1));
+    const int saved_fmt_ver = world::work_archive_format_version(design);
     json ev{
         {"path", wide_to_utf8(path.wstring())},
         {"work_id", work_id},

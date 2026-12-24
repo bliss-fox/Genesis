@@ -4,33 +4,33 @@
 #include <format>
 
 namespace genesis {
-namespace {
+namespace hud_detail {
 using wi::Color;
 using DirectX::XMFLOAT2;
-constexpr Color ink(12,24,35,238), white(239,248,255), muted(162,187,204),
-                mint(95,232,201), amber(255,187,75), danger(255,119,98),
-                blue(133,188,255), key(47,70,86), dim(101,126,141);
+inline constexpr Color ink(12,24,35,238), white(239,248,255), muted(162,187,204),
+                       mint(95,232,201), amber(255,187,75), danger(255,119,98),
+                       blue(133,188,255), key(47,70,86), dim(101,126,141);
 
-std::wstring wide(const std::string& text) {
+inline std::wstring wide(const std::string& text) {
     std::wstring w;
     wi::helper::StringConvert(text, w);
     return w;
 }
 
-std::wstring verdict(const std::string& s) {
+inline std::wstring verdict(const std::string& s) {
     if (s == "passed") return L"通过";
     if (s == "failed") return L"超差";
     if (s == "not_checked") return L"未请求";
     if (s == "incomplete") return L"未完成";
     return L"未运行";
 }
-Color tone(const std::string& s) {
+inline Color tone(const std::string& s) {
     if (s == "passed") return mint;
     if (s == "failed") return danger;
     if (s == "incomplete") return amber;
     return muted;
 }
-std::wstring outcome_verdict(const std::string& s) {
+inline std::wstring outcome_verdict(const std::string& s) {
     if (s == "passed") return L"通过";
     if (s == "insufficient_power") return L"动力不足";
     if (s == "target_not_met") return L"目标未达";
@@ -40,14 +40,15 @@ std::wstring outcome_verdict(const std::string& s) {
     if (s == "cancelled") return L"已取消";
     return verdict(s);
 }
-Color outcome_tone(const std::string& s) {
+inline Color outcome_tone(const std::string& s) {
     if (s == "passed") return mint;
     if (s == "insufficient_power" || s == "target_not_met") return amber;
     if (s == "tolerance_exceeded" || s == "computation_failed") return danger;
     if (s == "not_checked" || s == "cancelled") return muted;
     return tone(s);
 }
-} // namespace
+} // namespace hud_detail
+using namespace hud_detail;
 
 struct HudFrame {
     wi::graphics::CommandList cmd;

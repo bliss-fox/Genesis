@@ -158,6 +158,18 @@ std::set<std::string> finalize_archive_issued_part_ids(
 }
 }  // namespace
 
+int work_archive_format_version(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    if (view->state == DesignState::empty)
+        throw std::invalid_argument("空白试验台没有可保存的作品，请先创建零件");
+    const bool has_conn_ledger = !view->connections.empty() || !view->issued_connection_ids.empty();
+    if (view->state == DesignState::assembly) {
+        if (view->drive.has_value() || view->load.has_value()) return 4;
+        return has_conn_ledger ? 3 : 2;
+    }
+    return has_conn_ledger ? 3 : 1;
+}
+
 json serialize_work_archive(const View& view, const std::string& work_id,
                             const std::string& session_id, const json* provenance) {
     if (!view) throw std::invalid_argument("missing prepared view");
@@ -215,8 +227,9 @@ json serialize_work_archive(const View& view, const std::string& work_id,
         validate_archive_v2_provenance(prov, parsed_parts, /*require_all=*/true);
 
         const json issued_arr = std::vector<std::string>(all_issued.begin(), all_issued.end());
-        const bool write_v4 = view->drive.has_value() || view->load.has_value();
-        const bool write_v3_or_v4 = write_v4 || !view->connections.empty() || !all_issued_conns.empty();
+        const int fmt_ver = work_archive_format_version(view);
+        const bool write_v4 = (fmt_ver == 4);
+        const bool write_v3_or_v4 = (fmt_ver >= 3);
         if (write_v3_or_v4) {
             archive_design["connections"] = connections_to_json_array(view->connections);
         }
@@ -234,7 +247,7 @@ json serialize_work_archive(const View& view, const std::string& work_id,
             : json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"}};
         json doc{
             {"format", "genesis.work"},
-            {"format_version", write_v4 ? 4 : (write_v3_or_v4 ? 3 : 2)},
+            {"format_version", fmt_ver},
             {"work_id", work_id},
             {"saved_from_session_id", session_id},
             {"saved_revision", data.at("revision").get<std::size_t>()},
@@ -277,10 +290,11 @@ json serialize_work_archive(const View& view, const std::string& work_id,
     }
     validate_archive_provenance(prov, cp.part.density_source, /*require_all=*/true);
 
-    const bool write_v3_single = !all_issued_conns.empty();
+    const int single_fmt_ver = work_archive_format_version(view);
+    const bool write_v3_single = (single_fmt_ver == 3);
     json doc{
         {"format", "genesis.work"},
-        {"format_version", write_v3_single ? 3 : 1},
+        {"format_version", single_fmt_ver},
         {"work_id", work_id},
         {"saved_from_session_id", session_id},
         {"saved_revision", data.at("revision").get<std::size_t>()},

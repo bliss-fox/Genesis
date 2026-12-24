@@ -286,11 +286,31 @@ void validate_simple_polygon(const Outline& points, const Vec3& origin_mm, const
                                         std::to_string(e2) + " fold back or overlap");
         }
     }
+    struct EdgeBox {
+        double min_x, max_x, min_y, max_y;
+    };
+    std::vector<EdgeBox> edge_boxes(count);
     for (std::size_t i = 0; i < count; ++i) {
         const auto& a = local[i];
         const auto& b = local[(i + 1) % count];
+        edge_boxes[i] = {
+            std::min(a[0], b[0]) - tol,
+            std::max(a[0], b[0]) + tol,
+            std::min(a[1], b[1]) - tol,
+            std::max(a[1], b[1]) + tol,
+        };
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& a = local[i];
+        const auto& b = local[(i + 1) % count];
+        const auto& bi = edge_boxes[i];
         for (std::size_t j = i + 2; j < count; ++j) {
             if (i == 0 && j == count - 1) continue;
+            const auto& bj = edge_boxes[j];
+            if (bi.max_x < bj.min_x || bj.max_x < bi.min_x ||
+                bi.max_y < bj.min_y || bj.max_y < bi.min_y) {
+                continue;
+            }
             const auto& c = local[j];
             const auto& d = local[(j + 1) % count];
             if (segments_intersect_or_touch(a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1], tol)) {

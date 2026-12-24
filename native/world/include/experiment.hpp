@@ -163,6 +163,7 @@ struct LoadedWorkArchive {
     WorkArchiveMeta meta;
 };
 
+WORLD_API int work_archive_format_version(const View& view);
 WORLD_API nlohmann::json serialize_work_archive(
     const View& view,
     const std::string& work_id,

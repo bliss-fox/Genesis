@@ -214,7 +214,7 @@ void Client::compose_scene(HudFrame& f) {
                     const std::wstring tag = wide(cid) + (is_invalid ? L" [失效]" : (ctype == "fixed" ? L" 固定" : L" 旋转")) + role_tag;
                     const float tag_w = role_tag.empty() ? 76.f : (is_drive && is_load ? 136.f : 112.f);
                     box(sa.x + 12.f, sa.y - 11.f, tag_w, 20.f, ink, 4.f);
-                    text(sa.x + 16.f, sa.y - 1.f, tag, 11.f, (is_drive && !is_invalid) ? amber : (is_load && !is_invalid ? blue : col));
+                    text(sa.x + 16.f, sa.y - 1.f, tag, 11, (is_drive && !is_invalid) ? amber : (is_load && !is_invalid ? blue : col));
                 }
                 if (is_invalid && visible(sa) && visible(sb)) {
                     line(sa, sb, danger, 2.f);
@@ -224,20 +224,20 @@ void Client::compose_scene(HudFrame& f) {
         }
         // Draft connection preview markers
         if (connection_editing_active()) {
-            const auto& ui = *conn_ui;
-            const auto wa = world::local_to_world_mm(world::view_part_pose(design, ui.part_a_id), ui.local_anchor_a_mm);
-            const auto wb = world::local_to_world_mm(world::view_part_pose(design, ui.part_b_id), ui.local_anchor_b_mm);
+            const auto& cui = *conn_ui;
+            const auto wa = world::local_to_world_mm(world::view_part_pose(design, cui.part_a_id), cui.local_anchor_a_mm);
+            const auto wb = world::local_to_world_mm(world::view_part_pose(design, cui.part_b_id), cui.local_anchor_b_mm);
             const auto sa = proj_ui(wa);
             const auto sb = proj_ui(wb);
             if (visible(sa)) {
                 circle(sa.x, sa.y, 8.f, ink);
                 circle(sa.x, sa.y, 5.f, mint);
-                text(sa.x + 10.f, sa.y - 12.f, L"A", 13.f, mint, mono);
+                text(sa.x + 10.f, sa.y - 12.f, L"A", 13, mint, mono);
             }
             if (visible(sb)) {
                 circle(sb.x, sb.y, 8.f, ink);
                 circle(sb.x, sb.y, 5.f, amber);
-                text(sb.x + 10.f, sb.y + 8.f, L"B", 13.f, amber, mono);
+                text(sb.x + 10.f, sb.y + 8.f, L"B", 13, amber, mono);
             }
             if (visible(sa) && visible(sb)) {
                 const double gap = std::hypot(wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]);

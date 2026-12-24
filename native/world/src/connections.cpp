@@ -129,31 +129,47 @@ TopologyReport analyze_assembly_topology(
     rep.constraint_equations = total_rows;
     rep.gruebler_dof = rep.planar_coordinates - rep.constraint_equations;
 
-    // Tarjan bridge-finding + connected components.
+    // Iterative Tarjan bridge-finding + connected components (no recursion stack limit).
     const std::size_t V = parts.size();
     std::vector<int> disc(V, -1), low(V, -1);
     std::vector<bool> is_bridge(connections.size(), false);
     int timer = 0;
     int components = 0;
-    std::function<void(std::size_t, std::size_t)> dfs = [&](std::size_t u, std::size_t parent_edge) {
-        disc[u] = low[u] = timer++;
-        for (const auto& e : adj[u]) {
-            if (e.conn_idx == parent_edge) continue;
-            if (disc[e.to] == -1) {
-                dfs(e.to, e.conn_idx);
-                low[u] = std::min(low[u], low[e.to]);
-                if (low[e.to] > disc[u]) {
-                    is_bridge[e.conn_idx] = true;
+    struct DfsFrame {
+        std::size_t u;
+        std::size_t parent_edge;
+        std::size_t next_idx;
+    };
+    std::vector<DfsFrame> stack;
+    stack.reserve(V);
+    for (std::size_t root = 0; root < V; ++root) {
+        if (disc[root] != -1) continue;
+        ++components;
+        disc[root] = low[root] = timer++;
+        stack.push_back({root, std::numeric_limits<std::size_t>::max(), 0});
+        while (!stack.empty()) {
+            auto& fr = stack.back();
+            const std::size_t u = fr.u;
+            if (fr.next_idx < adj[u].size()) {
+                const auto e = adj[u][fr.next_idx++];
+                if (e.conn_idx == fr.parent_edge) continue;
+                if (disc[e.to] == -1) {
+                    disc[e.to] = low[e.to] = timer++;
+                    stack.push_back({e.to, e.conn_idx, 0});
+                } else {
+                    low[u] = std::min(low[u], disc[e.to]);
                 }
             } else {
-                low[u] = std::min(low[u], disc[e.to]);
+                const std::size_t pe = fr.parent_edge;
+                stack.pop_back();
+                if (!stack.empty()) {
+                    const std::size_t p = stack.back().u;
+                    low[p] = std::min(low[p], low[u]);
+                    if (low[u] > disc[p]) {
+                        is_bridge[pe] = true;
+                    }
+                }
             }
-        }
-    };
-    for (std::size_t i = 0; i < V; ++i) {
-        if (disc[i] == -1) {
-            ++components;
-            dfs(i, std::numeric_limits<std::size_t>::max());
         }
     }
     for (std::size_t k : valid_indices) {
