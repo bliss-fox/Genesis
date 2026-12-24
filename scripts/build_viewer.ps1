@@ -1,10 +1,37 @@
 # Windows x64 Release. Keep the GPU dependency tree outside the headless build.
-param([ValidateRange(1, 256)][int]$Jobs = 12, [switch]$SkipWorld)
+param(
+    [ValidateRange(1, 256)][int]$Jobs = 12,
+    [switch]$SkipWorld,
+    [string]$WindowsSdkVersion = ""
+)
 $ErrorActionPreference = 'Stop'
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Deps = Join-Path $Repo 'build\viewer-deps'
 $Wicked = Join-Path $Deps 'wicked'
 $Source = Join-Path $Repo 'apps\world_viewer'
+
+function Resolve-WindowsSdkVersion([string]$Requested) {
+    $SdkRoot = "${env:ProgramFiles(x86)}\Windows Kits\10\Include"
+    if ($Requested) {
+        if (-not (Test-Path (Join-Path $SdkRoot $Requested))) {
+            throw "Requested Windows SDK $Requested not found under $SdkRoot"
+        }
+        return $Requested
+    }
+    if (Test-Path (Join-Path $SdkRoot '10.0.26100.0')) {
+        return '10.0.26100.0'
+    }
+    $Installed = Get-ChildItem $SdkRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' } |
+        Sort-Object { [version]$_.Name } -Descending |
+        Select-Object -First 1 -ExpandProperty Name
+    if (-not $Installed) {
+        throw "No Windows 10/11 SDK found under $SdkRoot. Install Windows SDK 10.0.26100.0 or newer."
+    }
+    Write-Host "Using detected Windows SDK $Installed (pinned default 10.0.26100.0 not installed)"
+    return $Installed
+}
+$ResolvedSdk = Resolve-WindowsSdkVersion $WindowsSdkVersion
 
 function Invoke-ViewerTool([string]$Program) {
     & $Program @args
@@ -47,7 +74,7 @@ try {
     Invoke-ViewerTool git.exe -C wicked diff --quiet HEAD -- WickedEngine LICENSE.txt third_party_software.txt
     foreach ($Project in 'WickedEngine_Windows','OfflineShaderCompiler') {
         Invoke-ViewerTool $MsBuild "$Wicked\WickedEngine\$Project.vcxproj" /nologo /v:m `
-            /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0.26100.0 `
+            /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 "/p:WindowsTargetPlatformVersion=$ResolvedSdk" `
             "/p:GenesisJobs=$Jobs" /p:WholeProgramOptimization=false `
             "/p:ForceImportBeforeCppTargets=$Source\wicked.props" "/p:SolutionDir=$Wicked\"
     }
@@ -58,7 +85,13 @@ try {
 
     # Reuse the pinned archives acquired for the headless target.
     if (!(Test-Path 'info/licenses/LICENSE_LGPL_21.txt')) {
-        Invoke-ViewerTool tar.exe -xf '../world-deps/pkg-occt-7.9.3-novtk_h1b358ef_103.tar.zst' info/licenses/LICENSE_LGPL_21.txt
+        $OcctInfo = 'info-occt-7.9.3-novtk_h1b358ef_103.tar.zst'
+        if (Test-Path '../world-deps/occt.conda') {
+            Invoke-ViewerTool tar.exe -xf '../world-deps/occt.conda' $OcctInfo
+            Invoke-ViewerTool tar.exe -xf $OcctInfo info/licenses/LICENSE_LGPL_21.txt
+        } else {
+            Invoke-ViewerTool tar.exe -xf '../world-deps/pkg-occt-7.9.3-novtk_h1b358ef_103.tar.zst' info/licenses/LICENSE_LGPL_21.txt
+        }
     }
     if (!(Test-Path 'info/licenses/LICENSE.MIT')) {
         $Info = 'info-nlohmann_json-3.12.0-h5112557_2.tar.zst'

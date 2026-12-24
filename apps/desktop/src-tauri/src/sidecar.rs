@@ -391,9 +391,14 @@ fn resolve_python_executable(roots: &[PathBuf]) -> (PathBuf, &'static str) {
     (PathBuf::from("python"), "system_fallback")
 }
 
-fn resolve_engine_pythonpath(roots: &[PathBuf]) -> Option<PathBuf> {
-    for root in roots {
-        for rel in ["resources/engine", "engine", "packages/engine/src"] {
+fn resolve_engine_pythonpath_with_order(roots: &[PathBuf], prefer_source: bool) -> Option<PathBuf> {
+    let rels: [&str; 3] = if prefer_source {
+        ["packages/engine/src", "resources/engine", "engine"]
+    } else {
+        ["resources/engine", "engine", "packages/engine/src"]
+    };
+    for rel in rels {
+        for root in roots {
             let cand = root.join(rel);
             if cand.join("assembly_engine").exists() {
                 return Some(cand);
@@ -401,6 +406,12 @@ fn resolve_engine_pythonpath(roots: &[PathBuf]) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn resolve_engine_pythonpath(roots: &[PathBuf]) -> Option<PathBuf> {
+    // In debug/dev builds prefer live workspace source over any stale staged
+    // `resources/engine` copy; release bundles keep bundled resources first.
+    resolve_engine_pythonpath_with_order(roots, cfg!(debug_assertions))
 }
 
 fn spawn_python_kernel(
@@ -453,4 +464,35 @@ fn spawn_python_kernel(
 
     let child = cmd.spawn()?;
     Ok((child, rt_mode.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn dev_mode_prefers_workspace_source_over_stale_staged_resources() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("genesis-sidecar-test-{}", stamp));
+        let staged = base.join("resources/engine");
+        let live_src = base.join("packages/engine/src");
+        std::fs::create_dir_all(staged.join("assembly_engine")).unwrap();
+        std::fs::create_dir_all(live_src.join("assembly_engine")).unwrap();
+
+        let roots = vec![base.clone()];
+        assert_eq!(
+            resolve_engine_pythonpath_with_order(&roots, true),
+            Some(live_src)
+        );
+        assert_eq!(
+            resolve_engine_pythonpath_with_order(&roots, false),
+            Some(staged)
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

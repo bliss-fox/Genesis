@@ -6,13 +6,18 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import io
 import json
+from pathlib import Path
 import platform
 import shutil
 import subprocess
 import sys
 from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _probe_cmd(name: str, version_arg: str = "--version") -> dict[str, Any]:
@@ -65,21 +70,22 @@ def main() -> int:
     }
 
     try:
-        import warp as wp
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            import warp as wp
 
-        wp.init()
-        if wp.is_cuda_available():
-            dev = wp.get_device("cuda:0")
-            report["gpu"] = {
-                "cuda_available": True,
-                "device": f"cuda:0 ({dev.name})",
-                "arch": getattr(dev, "arch", None),
-            }
+            wp.config.quiet = True
+            wp.init()
+            if wp.is_cuda_available():
+                dev = wp.get_device("cuda:0")
+                report["gpu"] = {
+                    "cuda_available": True,
+                    "device": f"cuda:0 ({dev.name})",
+                    "arch": getattr(dev, "arch", None),
+                }
     except Exception as exc:
         report["gpu"]["error"] = str(exc)
 
     # Also probe VS 2022 Build Tools (including bundled cmake & ninja auto-used by build_native.ps1!)
-    from pathlib import Path
     vswhere = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe")
     vs_buildtools_found = False
     if vswhere.exists():
@@ -120,11 +126,44 @@ def main() -> int:
         or (Path.home() / ".cargo" / "bin" / "cargo.exe").exists()
     )
 
+    sdk_root = Path(r"C:\Program Files (x86)\Windows Kits\10\Include")
+    installed_sdks = sorted(
+        [p.name for p in sdk_root.iterdir() if p.is_dir() and p.name.startswith("10.0.")],
+        reverse=True,
+    ) if sdk_root.exists() else []
+    genesis_bins = {
+        "world_dll": (REPO_ROOT / "build" / "world" / "world.dll").is_file(),
+        "world_release_exe": (REPO_ROOT / "build" / "world" / "world_release.exe").is_file(),
+        "genesis_exe": (REPO_ROOT / "build" / "world_viewer" / "Genesis.exe").is_file(),
+        "world_deps_occt": (REPO_ROOT / "build" / "world-deps" / "Library" / "include" / "opencascade" / "BRepGProp.hxx").is_file(),
+        "world_deps_chrono": (REPO_ROOT / "build" / "world-deps" / "chrono-src" / ".git").exists(),
+        "viewer_deps_wicked": (REPO_ROOT / "build" / "viewer-deps" / "wicked" / "WickedEngine" / "WickedEngine.h").is_file(),
+    }
+    genesis_native_build_ready = (
+        native_cpp_ready
+        and bool(installed_sdks)
+        and _probe_cmd("git")["installed"]
+        and _probe_cmd("curl")["installed"]
+        and _probe_cmd("tar")["installed"]
+    )
+    genesis_native_ready = (
+        genesis_bins["world_dll"]
+        and genesis_bins["world_release_exe"]
+        and genesis_bins["genesis_exe"]
+    )
+    report["genesis_native"] = {
+        "windows_sdks": installed_sdks,
+        "artifacts": genesis_bins,
+        "build_toolchain_ready": genesis_native_build_ready,
+    }
+
     report["summary"] = {
         "local_dev_workbench_ready": dev_ready,
         "native_cpp_asm_kernel_build_ready": native_cpp_ready,
         "missing_for_native_cpp_build": missing_native_cpp,
         "tauri_v2_installer_build_ready": tauri_release_ready,
+        "genesis_native_build_ready": genesis_native_build_ready,
+        "genesis_native_ready": genesis_native_ready,
     }
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 0 if dev_ready else 1

@@ -11,7 +11,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${out}")
 file(GLOB sources CONFIGURE_DEPENDS "*.cpp")
 add_executable(Genesis WIN32 ${sources})
 target_compile_features(Genesis PRIVATE cxx_std_20)
-target_compile_options(Genesis PRIVATE /utf-8 /bigobj /arch:AVX /permissive-)
+target_compile_options(Genesis PRIVATE /utf-8 /W4 /bigobj /arch:AVX /permissive- /external:anglebrackets /external:W0)
 target_compile_definitions(Genesis PRIVATE UNICODE _UNICODE NOMINMAX WICKED_CMAKE_BUILD)
 target_include_directories(Genesis PRIVATE "${repo}/native/world/include" "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(Genesis SYSTEM PRIVATE

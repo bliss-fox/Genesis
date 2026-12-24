@@ -19,16 +19,21 @@ import threading
 
 import pytest
 
-from assembly_engine.domain.kinematics import InterferenceWhitelistEntry
-from assembly_engine.domain.math3d import Transform3D, transform_point
-from assembly_engine.domain.modifiers import HolePatternOp, StockBridgeOp
-from assembly_engine.domain.scene_graph import AssemblyMate
-from assembly_engine.export.verification_bill import build_verification_bill
-from assembly_engine.ipc.shm_stream import SharedMemoryChannel
-from assembly_engine.kernel.occt_backend import BRepKernel
-from assembly_engine.l0.workspace import AssemblyWorkspace
-from assembly_engine.l4a.motor_envelope import evaluate_motor_envelope, get_motor_preset
-from assembly_engine.l4b.remote_offload import create_offload_worker_server
+try:
+    from assembly_engine.domain.kinematics import InterferenceWhitelistEntry
+    from assembly_engine.domain.math3d import Transform3D, transform_point
+    from assembly_engine.domain.modifiers import HolePatternOp, StockBridgeOp
+    from assembly_engine.domain.scene_graph import AssemblyMate
+    from assembly_engine.export.verification_bill import build_verification_bill
+    from assembly_engine.ipc.shm_stream import SharedMemoryChannel
+    from assembly_engine.kernel.occt_backend import BRepKernel
+    from assembly_engine.l0.workspace import AssemblyWorkspace
+    from assembly_engine.l4a.motor_envelope import evaluate_motor_envelope, get_motor_preset
+    from assembly_engine.l4b.remote_offload import create_offload_worker_server
+except ModuleNotFoundError:
+    # Allow pure-file policy/stage/GPL/source-size/HUD gates to run in lightweight
+    # CI environments where OCCT/MuJoCo/Newton runtime dependencies are absent.
+    pass
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -272,6 +277,11 @@ def test_gate_zero_gplv3_dependencies_in_manifests() -> None:
         REPO_ROOT / "pyproject.toml",
         REPO_ROOT / "apps" / "desktop" / "package.json",
         REPO_ROOT / "apps" / "desktop" / "src-tauri" / "Cargo.toml",
+        REPO_ROOT / "native" / "world" / "CMakeLists.txt",
+        REPO_ROOT / "apps" / "world_viewer" / "CMakeLists.txt",
+        REPO_ROOT / "native" / "asm_kernel" / "CMakeLists.txt",
+        REPO_ROOT / "scripts" / "build_world.ps1",
+        REPO_ROOT / "scripts" / "build_viewer.ps1",
     ]
     for path in manifests:
         assert path.exists(), f"Missing manifest {path}"
@@ -782,4 +792,92 @@ def test_gate_l2_nonconvergence_never_yields_l3_swept_or_l4a_pass() -> None:
         assert bill["summary"]["overall_status"] == "failed"
     finally:
         ws.close()
+
+
+RECHECK_MAX_SCRIPT_LINES = 300
+# ADR-022 ratchet for existing recheck scripts predating the 300-line ceiling.
+RECHECK_OVERSIZE_CEILINGS = {
+    "scripts/recheck_m22_ai_stage1.py": 2098,
+    "scripts/recheck_m26.py": 1379,
+    "scripts/recheck_m25.py": 982,
+    "scripts/recheck_m24.py": 525,
+    "scripts/recheck_m23.py": 509,
+}
+
+
+def test_gate_recheck_scripts_stay_bounded() -> None:
+    """ADR-022: New stage-specific recheck scripts must stay <= 300 lines; legacy ones ratchet down."""
+    over = []
+    seen = set()
+    for path in sorted((REPO_ROOT / "scripts").glob("recheck_*.py")):
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        n = len(path.read_text(encoding="utf-8").splitlines())
+        ceiling = RECHECK_OVERSIZE_CEILINGS.get(rel, RECHECK_MAX_SCRIPT_LINES)
+        seen.add(rel)
+        if n > ceiling:
+            over.append(f"{rel}: {n} > {ceiling}")
+        elif rel in RECHECK_OVERSIZE_CEILINGS and n <= RECHECK_MAX_SCRIPT_LINES:
+            over.append(f"{rel}: now {n} lines, drop it from RECHECK_OVERSIZE_CEILINGS")
+    stale = sorted(set(RECHECK_OVERSIZE_CEILINGS) - seen)
+    assert not over and not stale, {"oversize": over, "stale_ceilings": stale}
+
+
+def test_gate_hud_warmup_covers_all_ui_cjk_glyphs() -> None:
+    """P2-5 Gate: hud.cpp kWarmup MUST pre-warm every CJK glyph rendered in apps/world_viewer."""
+    viewer_dir = REPO_ROOT / "apps" / "world_viewer"
+    hud_src = (viewer_dir / "hud.cpp").read_text(encoding="utf-8")
+    m = re.search(r"kWarmup\s*=\s*(.*?);", hud_src, re.S)
+    assert m, "kWarmup glyph string not found in hud.cpp"
+    warmup = "".join(re.findall(r'L"([^"]*)"', m.group(1)))
+    warmup_set = set(warmup)
+    missing: dict[str, str] = {}
+    for path in sorted(list(viewer_dir.glob("*.cpp")) + list(viewer_dir.glob("*.hpp"))):
+        text = re.sub(r"//.*", "", path.read_text(encoding="utf-8"))
+        cjk = set(re.findall(r"[\u4e00-\u9fff]", "".join(re.findall(r'L"([^"]*)"', text))))
+        diff = sorted(cjk - warmup_set)
+        if diff:
+            missing[path.name] = "".join(diff)
+    assert not missing, f"Missing CJK glyphs in hud.cpp kWarmup: {missing}"
+
+
+def test_gate_viewer_power_load_vk_packet_and_shutdown_wired() -> None:
+    """P1-1 Gate: main.cpp MUST route VK_PACKET to power_load, close power_load on exit, and avoid ANSI MessageBoxA."""
+    main_cpp = (REPO_ROOT / "apps" / "world_viewer" / "main.cpp").read_text(encoding="utf-8")
+    vk_match = re.search(r"wParam\s*==\s*VK_PACKET[\s\S]{0,400}?TranslateMessage", main_cpp)
+    assert vk_match, "VK_PACKET TranslateMessage guard not found in main.cpp"
+    assert "power_load_numeric_active()" in vk_match.group(0), (
+        "power_load_numeric_active() missing from VK_PACKET TranslateMessage guard"
+    )
+    shutdown_idx = main_cpp.find('begin_close("shutdown")')
+    assert shutdown_idx >= 0
+    shutdown_block = main_cpp[shutdown_idx : shutdown_idx + 500]
+    assert 'close_power_load_panel("close")' in shutdown_block, (
+        "close_power_load_panel(\"close\") missing from shutdown cleanup"
+    )
+    assert "MessageBoxA(" not in main_cpp, "main.cpp must not pass UTF-8 exception text to ANSI MessageBoxA"
+
+
+def test_gate_native_cmake_warnings_and_hash() -> None:
+    """P2-7 Gate: Genesis C++ CMake targets enable /W4 and asm_kernel Eigen FetchContent pins SHA256."""
+    world_cmake = (REPO_ROOT / "native" / "world" / "CMakeLists.txt").read_text(encoding="utf-8")
+    viewer_cmake = (REPO_ROOT / "apps" / "world_viewer" / "CMakeLists.txt").read_text(encoding="utf-8")
+    asm_cmake = (REPO_ROOT / "native" / "asm_kernel" / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert "/W4" in world_cmake and "/permissive-" in world_cmake
+    assert "/W4" in viewer_cmake
+    assert "URL_HASH SHA256=" in asm_cmake
+
+
+def test_gate_check_env_pure_json_and_genesis_native() -> None:
+    """P2-7 Gate: scripts/check_env.py MUST emit pure JSON on stdout and include genesis_native readiness."""
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "check_env.py")],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.stdout.lstrip().startswith("{"), f"check_env.py stdout polluted before JSON: {proc.stdout[:200]!r}"
+    report = json.loads(proc.stdout)
+    assert "genesis_native" in report
+    assert "genesis_native_ready" in report["summary"]
 
