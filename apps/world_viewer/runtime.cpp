@@ -47,3 +47,16 @@ void verify_runtime() {
         throw std::runtime_error("Cannot load world.dll, Windows error " + std::to_string(GetLastError()));
     check_dx12();
 }
+
+void show_error_box(const char* utf8_message, const wchar_t* title) {
+    if (!utf8_message) utf8_message = "Unknown error";
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_message, -1, nullptr, 0);
+    if (needed > 0) {
+        std::wstring wide(static_cast<size_t>(needed - 1), L'\0');
+        if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_message, -1, wide.data(), needed) > 0) {
+            MessageBoxW(nullptr, wide.c_str(), title, MB_OK | MB_ICONERROR);
+            return;
+        }
+    }
+    MessageBoxA(nullptr, utf8_message, "Genesis | Startup or runtime error", MB_OK | MB_ICONERROR);
+}

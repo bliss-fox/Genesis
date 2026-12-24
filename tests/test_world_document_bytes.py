@@ -73,6 +73,29 @@ def test_d01_windows_path_is_not_converted_to_ansi(tmp_path):
     assert p.returncode == 0 and len(json.loads(p.stdout)["records"][0]["snapshots"]) == 4001
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # Direct duplicate key in nested part object
+        VALID.replace(b'"id": "sample-sheet"', b'"id": "sample-sheet", "id": "sample-sheet-2"', 1),
+        # Unicode-escaped duplicate key equivalent to "id"
+        VALID.replace(b'"id": "sample-sheet"', b'"id": "sample-sheet", "\\u0069d": "sample-sheet-2"', 1),
+        # Duplicate top-level key
+        b'{"design": {}, "design": {}}',
+    ],
+)
+def test_p1_3_rejects_duplicate_keys_and_escaped_duplicate_keys(tmp_path, raw):
+    assert raw != VALID, "test input mutation did not apply"
+    doc = request(raw, tmp_path, accepted=False)
+    assert "duplicate" in doc["diagnostic"].lower(), doc["diagnostic"]
+
+
+def test_p1_3_rejects_excessive_json_nesting_depth(tmp_path):
+    deep = (b"[" * 200) + b"0" + (b"]" * 200)
+    doc = request(deep, tmp_path, accepted=False)
+    assert "depth" in doc["diagnostic"].lower() or "nesting" in doc["diagnostic"].lower(), doc["diagnostic"]
+
+
 @pytest.mark.skipif(os.getenv("GENESIS_WINDOW") != "1", reason="requires visible DX12 desktop")
 def test_d04_unconfirmed_and_single_field_preservation(m22_blank_exe, tmp_path):
     from harness.window_driver import LiveDriver, VK_RETURN, VK_TAB, WM_IME_STARTCOMPOSITION, WM_IME_ENDCOMPOSITION

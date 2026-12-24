@@ -134,11 +134,19 @@ void validate_json_lexemes(std::string_view raw) {
             continue;
         }
         if (ch == '{') {
+            if (stack.size() >= 128) {
+                throw std::invalid_argument(
+                    std::format("JSON nesting depth exceeds maximum allowed limit (128) at {}", current_path()));
+            }
             stack.push_back(Frame{true, {}, 0, true, false});
             ++i;
             continue;
         }
         if (ch == '[') {
+            if (stack.size() >= 128) {
+                throw std::invalid_argument(
+                    std::format("JSON nesting depth exceeds maximum allowed limit (128) at {}", current_path()));
+            }
             stack.push_back(Frame{false, {}, 0, false, false});
             ++i;
             continue;

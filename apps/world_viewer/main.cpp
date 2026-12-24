@@ -1141,11 +1141,10 @@ int Client::run(HINSTANCE instance) {
                     {"repeat", msg.message == WM_KEYDOWN && bool(msg.lParam & (1LL << 30))},
                     {"ime_vk", msg.wParam == VK_PROCESSKEY ? ImmGetVirtualKey(h) : 0},
                     {"layout", LOWORD(reinterpret_cast<uintptr_t>(GetKeyboardLayout(0)))}});
-            // Unicode packets carry UTF-16 through WM_CHAR. Physical keys
-            // are translated synchronously, in input order, by input_key.
+            // Unicode packets carry UTF-16 through WM_CHAR; physical keys go through input_key.
             if (msg.hwnd == h && msg.message == WM_KEYDOWN && msg.wParam == VK_PACKET &&
                 ((draft && draft->numeric) || creation_numeric_active() || comparison_numeric_active() ||
-                 part_edit_numeric_active() || connection_numeric_active()))
+                 part_edit_numeric_active() || connection_numeric_active() || power_load_numeric_active()))
                 TranslateMessage(&msg);
             const auto previous = preview_serial;
             // MSG.time uses the 32-bit system tick clock (coarse, wrap-safe).
@@ -1188,6 +1187,7 @@ int Client::run(HINSTANCE instance) {
     cancel_creation("close");
     cancel_part_edit("close");
     close_connection_panel("close");
+    close_power_load_panel("close");
     close_comparison("close");
     inference->shutdown();
     update_assist(); // drain replies for the archive only
@@ -1209,7 +1209,7 @@ int Client::run(HINSTANCE instance) {
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
     try { return genesis::app.run(instance); }
     catch (const std::exception& error) {
-        MessageBoxA(nullptr, error.what(), "Genesis | Startup or runtime error", MB_OK | MB_ICONERROR);
+        show_error_box(error.what(), L"Genesis | Startup or runtime error");
         return 2;
     }
 }

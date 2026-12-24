@@ -184,8 +184,95 @@ json default_assembly_limits() {
     };
 }
 
+namespace {
+
+struct DuplicateKeySax final : public json::json_sax_t {
+    struct Scope {
+        bool is_object = false;
+        std::unordered_set<std::string> keys;
+        std::string current_key;
+        std::size_t index = 0;
+    };
+    std::vector<Scope> stack;
+    std::string duplicate_error;
+
+    std::string path_for(const std::string& next_key) const {
+        std::string p = "$";
+        for (const auto& s : stack) {
+            if (s.is_object) {
+                if (!s.current_key.empty()) {
+                    p.push_back('.');
+                    p += s.current_key;
+                }
+            } else {
+                p += "[" + std::to_string(s.index) + "]";
+            }
+        }
+        if (!next_key.empty()) {
+            p.push_back('.');
+            p += next_key;
+        }
+        return p;
+    }
+
+    void advance_parent() {
+        if (!stack.empty() && !stack.back().is_object) ++stack.back().index;
+    }
+
+    bool null() override { advance_parent(); return true; }
+    bool boolean(bool) override { advance_parent(); return true; }
+    bool number_integer(number_integer_t) override { advance_parent(); return true; }
+    bool number_unsigned(number_unsigned_t) override { advance_parent(); return true; }
+    bool number_float(number_float_t, const string_t&) override { advance_parent(); return true; }
+    bool string(string_t&) override { advance_parent(); return true; }
+    bool binary(binary_t&) override { advance_parent(); return true; }
+    bool start_object(std::size_t) override {
+        stack.push_back(Scope{true, {}, {}, 0});
+        return true;
+    }
+    bool key(string_t& val) override {
+        if (!stack.empty() && stack.back().is_object) {
+            auto& top = stack.back();
+            top.current_key.clear();
+            if (!top.keys.insert(val).second) {
+                duplicate_error = std::format("duplicate field '{}' at {}", val, path_for(val));
+                return false;
+            }
+            top.current_key = val;
+        }
+        return true;
+    }
+    bool end_object() override {
+        if (!stack.empty()) stack.pop_back();
+        advance_parent();
+        return true;
+    }
+    bool start_array(std::size_t) override {
+        stack.push_back(Scope{false, {}, {}, 0});
+        return true;
+    }
+    bool end_array() override {
+        if (!stack.empty()) stack.pop_back();
+        advance_parent();
+        return true;
+    }
+    bool parse_error(std::size_t, const std::string&, const json::exception&) override {
+        return false;
+    }
+};
+
+}  // namespace
+
 json parse_strict_json(std::string_view raw) {
+    if (raw.size() > kMaxDocumentBytes) {
+        throw std::invalid_argument("JSON document exceeds maximum allowed size (64 MiB)");
+    }
     validate_json_lexemes(raw);
+    DuplicateKeySax sax;
+    (void)json::sax_parse(raw.begin(), raw.end(), &sax);
+    if (!sax.duplicate_error.empty()) {
+        throw std::invalid_argument(sax.duplicate_error);
+    }
     try {
         return json::parse(raw);
     } catch (const json::parse_error& error) {

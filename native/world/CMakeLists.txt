@@ -9,6 +9,7 @@ target_include_directories(Eigen3::Eigen INTERFACE "${WORLD_DEPS}/eigen-3.4.0")
 target_compile_definitions(Eigen3::Eigen INTERFACE EIGEN_DONT_PARALLELIZE)
 include("${chrono_build}/cmake/ChronoTargets.cmake")
 
+set(world_warn_flags /utf-8 /W4 /permissive- /external:anglebrackets /external:W0)
 set(occt TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKShHealing TKMesh)
 add_library(world SHARED
     src/geometry.cpp src/connections.cpp src/dynamics.cpp src/trajectory.cpp src/comparison.cpp
@@ -19,45 +20,31 @@ target_include_directories(world PUBLIC include)
 target_include_directories(world SYSTEM PUBLIC "${sdk}/include" PRIVATE "${sdk}/include/opencascade")
 target_link_directories(world PRIVATE "${sdk}/lib")
 target_link_libraries(world PRIVATE Chrono::Chrono_core ${occt} bcrypt icu)
-target_compile_options(world PRIVATE /utf-8)
+target_compile_options(world PRIVATE ${world_warn_flags})
 
 add_executable(world_release src/main.cpp)
-target_compile_options(world_release PRIVATE /utf-8)
+target_compile_options(world_release PRIVATE ${world_warn_flags})
 target_link_libraries(world_release PRIVATE world delayimp)
 # Allow the CLI to issue a JSON diagnostic if the native runtime is missing.
 target_link_options(world_release PRIVATE /DELAYLOAD:world.dll)
 
-add_executable(world_view_contract tests/view_contract.cpp)
-target_compile_options(world_view_contract PRIVATE /utf-8)
-target_link_libraries(world_view_contract PRIVATE world)
-
-add_executable(world_history_contract tests/history_contract.cpp)
-target_compile_options(world_history_contract PRIVATE /utf-8)
-target_link_libraries(world_history_contract PRIVATE world)
-
-add_executable(world_creation_contract tests/creation_contract.cpp)
-target_compile_options(world_creation_contract PRIVATE /utf-8)
-target_link_libraries(world_creation_contract PRIVATE world)
-
-add_executable(world_comparison_contract tests/comparison_contract.cpp)
-target_compile_options(world_comparison_contract PRIVATE /utf-8)
-target_link_libraries(world_comparison_contract PRIVATE world)
-
-add_executable(world_m23_contract tests/m23_contract.cpp)
-target_compile_options(world_m23_contract PRIVATE /utf-8)
-target_link_libraries(world_m23_contract PRIVATE world)
-
-add_executable(world_m24_contract tests/m24_contract.cpp)
-target_compile_options(world_m24_contract PRIVATE /utf-8)
-target_link_libraries(world_m24_contract PRIVATE world)
-
-add_executable(world_m25_contract tests/m25_contract.cpp)
-target_compile_options(world_m25_contract PRIVATE /utf-8)
-target_link_libraries(world_m25_contract PRIVATE world)
-
-add_executable(world_m26_contract tests/m26_contract.cpp)
-target_compile_options(world_m26_contract PRIVATE /utf-8)
-target_link_libraries(world_m26_contract PRIVATE world)
+foreach(contract_target IN ITEMS
+    world_view_contract:tests/view_contract.cpp
+    world_history_contract:tests/history_contract.cpp
+    world_creation_contract:tests/creation_contract.cpp
+    world_comparison_contract:tests/comparison_contract.cpp
+    world_m23_contract:tests/m23_contract.cpp
+    world_m24_contract:tests/m24_contract.cpp
+    world_m25_contract:tests/m25_contract.cpp
+    world_m26_contract:tests/m26_contract.cpp
+    world_trial_contract:tests/trial_contract.cpp)
+    string(REPLACE ":" ";" pair "${contract_target}")
+    list(GET pair 0 tgt)
+    list(GET pair 1 src)
+    add_executable(${tgt} ${src})
+    target_compile_options(${tgt} PRIVATE ${world_warn_flags})
+    target_link_libraries(${tgt} PRIVATE world)
+endforeach()
 
 set(runtime "$<TARGET_FILE:Chrono::Chrono_core>")
 set(runtime_files "\"world.dll\", \"$<TARGET_FILE_NAME:Chrono::Chrono_core>\",\n")

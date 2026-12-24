@@ -4,14 +4,19 @@ namespace genesis {
 void Client::font_setup() {
     wchar_t dir[MAX_PATH];
     GetWindowsDirectoryW(dir, MAX_PATH);
-    auto font = [&](const char* name) {
-        auto file = fs::path(dir) / "Fonts" / name;
-        if (!fs::exists(file)) throw std::runtime_error(std::string("Missing Windows font: ") + name);
-        return wi::font::AddFontStyle(file.string());
+    auto font_any = [&](std::initializer_list<const char*> names) {
+        std::string tried;
+        for (const char* name : names) {
+            auto file = fs::path(dir) / "Fonts" / name;
+            if (fs::exists(file)) return wi::font::AddFontStyle(file.string());
+            if (!tried.empty()) tried += ", ";
+            tried += name;
+        }
+        throw std::runtime_error("Missing Windows font (tried: " + tried + ")");
     };
-    chinese = font("Deng.ttf");
-    mono = font("consola.ttf");
-    bold = font("seguisb.ttf");
+    chinese = font_any({"Deng.ttf", "msyh.ttc", "simhei.ttf", "simsun.ttc"});
+    mono = font_any({"consola.ttf", "lucon.ttf"});
+    bold = font_any({"seguisb.ttf", "segoeui.ttf"});
 }
 
 float Client::ui_scale() const {
@@ -61,7 +66,9 @@ void Client::Compose(wi::graphics::CommandList cmd) {
             L"体积质量质心来源用户输入铝钢试件诊断记录悬停选中锁定提交构形积分"
             L"比较候选原版基准反向同向不可判定排队计算超时过期关闭始全重原因力矩惯量角加速度逆顺时针零近未修改历史保留调用模型次隔离只读选点收起展开面板"
             L"保存另存打开作品文件零件顶点边长整体尺寸宽高平移角度归扶住参考点关节非插入删除置放弃退出落出将续有当前形更新效绕内部"
-            L"多装配合计种数加工标准采购总成机架复制添加副本实例计划编号分类清单版本分组单列不计入切换固定支持空删至按可撤销恢复▲▼—…[]";
+            L"多装配合计种数加工标准采购总成机架复制添加副本实例计划编号分类清单版本分组单列不计入切换固定支持空删至按可撤销恢复▲▼—…[]"
+            L"上下两临为串仅他代任估偏余其击刻到务去口势后启在增坏处姿子字学密对尚尼局带并序应异式引必想或手执拆拉指接控料方旁明材条栈根检"
+            L"查照理生画的目看直相竖破程稿第粘绝细结继翻背能草解评论负足路载达连链遥钮阻限需页齐所缺管称状丢值再暂残";
         for (int sz : {11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 25, 30}) {
             text(-1000, -1000, kWarmup, sz, Color(0, 0, 0, 0), chinese);
             text(-1000, -1000, L"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-+/:()μ²³[]", sz, Color(0, 0, 0, 0), mono);
