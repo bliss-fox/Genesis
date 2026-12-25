@@ -1,4 +1,4 @@
-# C++ / CMake / Native Kernel
+# C++ / CMake / Native Artifacts
 build/
 cmake-build-*/
 out/
@@ -21,18 +21,8 @@ __pycache__/
 *.egg-info/
 dist/
 
-# Frontend / Node / Tauri
-node_modules/
-apps/desktop/dist/
-apps/desktop/src-tauri/target/
-apps/desktop/src-tauri/gen/
-apps/desktop/src-tauri/resources/engine/
-apps/desktop/src-tauri/resources/runtime/
-
-# Local Hermetic Runtimes & Temp Caches
-runtime/
+# Local Temp Caches & Logs
 .cache/
-.zig-cache/
 *.log
 *.tmp
 

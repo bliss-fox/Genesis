@@ -1,4 +1,4 @@
-name: Genesis Policy & Desktop CI
+name: Genesis Policy CI
 
 on:
   push:
@@ -10,10 +10,9 @@ permissions:
   contents: read
 
 jobs:
-  # Policy, stage-release ledger, zero-GPLv3, source-size, HUD CJK warmup,
-  # and recheck-script budget gates.
-  # Note: Full OCCT/Chrono/Wicked/DX12 headless & live-window suites remain
-  # workstation-verified on Windows x64 (not claimed by this lightweight CI).
+  # Lightweight repository invariants (zero GPLv3, HUD CJK warmup, Win32 IME/shutdown
+  # wiring, CMake /W4 warnings, and pure-JSON env self-check).
+  # Full OCCT/Chrono/Wicked/DX12 C++ build & headless regression run on Windows x64.
   policy-gates:
     runs-on: ubuntu-latest
     steps:
@@ -23,33 +22,4 @@ jobs:
           python-version: "3.12"
       - run: pip install pytest
       - name: Run lightweight architecture & policy gates
-        run: |
-          python -B -m pytest tests/test_architecture_gates.py \
-            -k "contract_docs or stage_order or rejects_skips or machine_handoff or limited_release or zero_gplv3 or source_files or hud_warmup or power_load_vk_packet or native_cmake_warnings or recheck_scripts" \
-            -p no:cacheprovider -v --tb=short
-
-  desktop-frontend:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: apps/desktop
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
-      - run: npm ci
-      - run: npx tsc --noEmit
-      - run: npm test
-
-  desktop-rust:
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: apps/desktop/src-tauri
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test
+        run: python -B -m pytest tests/test_architecture_gates.py -p no:cacheprovider -v --tb=short
