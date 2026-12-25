@@ -13,12 +13,19 @@ std::string win32_error_message(DWORD err) {
 json normalize_compiled_part_for_archive(const CompiledPart& cp) {
     json part_doc = cp.part_json;
     const auto& pose = cp.part.pose;
-    part_doc["pose"] = {
+    json pose_doc{
         {"position_mm", {exact_json_number(pose.position_mm[0]),
                          exact_json_number(pose.position_mm[1]),
                          exact_json_number(pose.position_mm[2])}},
         {"rotation_deg", exact_json_number(pose.rotation_deg)}
     };
+    if (pose.has_3d_rotation || pose_is_3d_tilted(pose)) {
+        const auto xyz = pose_effective_xyz_deg(pose);
+        pose_doc["rotation_xyz_deg"] = {exact_json_number(xyz[0]),
+                                        exact_json_number(xyz[1]),
+                                        exact_json_number(xyz[2])};
+    }
+    part_doc["pose"] = std::move(pose_doc);
     return part_doc;
 }
 
@@ -48,7 +55,7 @@ void validate_archive_provenance(const json& prov, const std::string& expected_d
     fields(prov, {"origin", "thickness_source", "density_source"});
     if (require_all || prov.contains("origin")) {
         const std::string origin = text(prov, "origin");
-        if (origin != "user_created" && origin != "sample_derived")
+        if (origin != "user_created" && origin != "sample_derived" && origin != "step_imported")
             throw std::invalid_argument("不支持的 provenance.origin：" + origin);
     }
     if (require_all || prov.contains("thickness_source")) {
@@ -68,7 +75,7 @@ void validate_archive_v2_provenance(const json& prov, const std::vector<Part>& p
     fields(prov, {"origin", "parts"});
     if (require_all || prov.contains("origin")) {
         const std::string origin = text(prov, "origin");
-        if (origin != "user_created" && origin != "sample_derived")
+        if (origin != "user_created" && origin != "sample_derived" && origin != "step_imported")
             throw std::invalid_argument("不支持的 provenance.origin：" + origin);
     }
     std::unordered_map<std::string, const Part*> by_id;
@@ -162,6 +169,9 @@ int work_archive_format_version(const View& view) {
     if (!view) throw std::invalid_argument("missing prepared view");
     if (view->state == DesignState::empty)
         throw std::invalid_argument("空白试验台没有可保存的作品，请先创建零件");
+    for (const auto& cp : view->parts) {
+        if (cp && part_uses_stage1_v5(cp->part)) return 5;
+    }
     const bool has_conn_ledger = !view->connections.empty() || !view->issued_connection_ids.empty();
     if (view->state == DesignState::assembly) {
         if (view->drive.has_value() || view->load.has_value()) return 4;
@@ -228,12 +238,13 @@ json serialize_work_archive(const View& view, const std::string& work_id,
 
         const json issued_arr = std::vector<std::string>(all_issued.begin(), all_issued.end());
         const int fmt_ver = work_archive_format_version(view);
-        const bool write_v4 = (fmt_ver == 4);
-        const bool write_v3_or_v4 = (fmt_ver >= 3);
-        if (write_v3_or_v4) {
+        const bool write_v4_or_v5 = (fmt_ver >= 4);
+        const bool write_conns = (fmt_ver == 3 || fmt_ver == 4 ||
+                                  (fmt_ver == 5 && (!view->connections.empty() || !all_issued_conns.empty())));
+        if (write_conns) {
             archive_design["connections"] = connections_to_json_array(view->connections);
         }
-        if (write_v4) {
+        if (write_v4_or_v5 && (view->drive.has_value() || view->load.has_value())) {
             attach_power_load_to_design(archive_design, view->drive, view->load);
         }
         json integrity_obj{
@@ -241,7 +252,7 @@ json serialize_work_archive(const View& view, const std::string& work_id,
             {"simulation_fingerprint", fingerprint(sim)},
             {"issued_part_ids_fingerprint", fingerprint(issued_arr)}
         };
-        json units_obj = write_v4
+        json units_obj = write_v4_or_v5
             ? json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"},
                    {"torque", "N*m"}, {"damping", "N*m*s/rad"}, {"time", "s"}}
             : json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"}};
@@ -261,7 +272,7 @@ json serialize_work_archive(const View& view, const std::string& work_id,
             {"provenance", prov},
             {"integrity", std::move(integrity_obj)}
         };
-        if (write_v3_or_v4) {
+        if (write_conns) {
             const json issued_conn_arr = std::vector<std::string>(all_issued_conns.begin(), all_issued_conns.end());
             doc["issued_connection_ids"] = issued_conn_arr;
             doc["integrity"]["issued_connection_ids_fingerprint"] = fingerprint(issued_conn_arr);
@@ -291,7 +302,12 @@ json serialize_work_archive(const View& view, const std::string& work_id,
     validate_archive_provenance(prov, cp.part.density_source, /*require_all=*/true);
 
     const int single_fmt_ver = work_archive_format_version(view);
-    const bool write_v3_single = (single_fmt_ver == 3);
+    const bool write_v3_single = (single_fmt_ver == 3 ||
+                                  (single_fmt_ver == 5 && !all_issued_conns.empty()));
+    json single_units = (single_fmt_ver == 5)
+        ? json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"},
+               {"torque", "N*m"}, {"damping", "N*m*s/rad"}, {"time", "s"}}
+        : json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"}};
     json doc{
         {"format", "genesis.work"},
         {"format_version", single_fmt_ver},
@@ -299,7 +315,7 @@ json serialize_work_archive(const View& view, const std::string& work_id,
         {"saved_from_session_id", session_id},
         {"saved_revision", data.at("revision").get<std::size_t>()},
         {"saved_geometry_revision", data.at("geometry").at("revision").get<std::size_t>()},
-        {"units", {{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"}}},
+        {"units", std::move(single_units)},
         {"design_state", view->state == DesignState::hinged ? "hinged" : "part_only"},
         {"design", archive_design},
         {"simulation", sim},
@@ -424,8 +440,8 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (!doc.contains("format_version"))
         throw std::invalid_argument("缺少或非法的存档格式版本 format_version");
     const auto fmt_ver = strict_int64(doc.at("format_version"), "format_version");
-    if (fmt_ver != 1 && fmt_ver != 2 && fmt_ver != 3 && fmt_ver != 4)
-        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（当前仅支持 v1 / v2 / v3 / v4）", fmt_ver));
+    if (fmt_ver < 1 || fmt_ver > 5)
+        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（当前仅支持 v1 / v2 / v3 / v4 / v5）", fmt_ver));
 
     const std::string work_id = text(doc, "work_id");
     std::string saved_session;
@@ -450,12 +466,12 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (!doc.contains("units") || !doc.at("units").is_object())
         throw std::invalid_argument("缺少单位声明 units");
     const auto& units = doc.at("units");
-    if (fmt_ver == 4) {
+    if (fmt_ver == 4 || fmt_ver == 5) {
         fields(units, {"length", "angle", "density", "torque", "damping", "time"});
         if (text(units, "length") != "mm" || text(units, "angle") != "deg" ||
             text(units, "density") != "kg/m^3" || text(units, "torque") != "N*m" ||
             text(units, "damping") != "N*m*s/rad" || text(units, "time") != "s")
-            throw std::invalid_argument("v4 存档单位声明不合法（需要 mm / deg / kg/m^3 / N*m / N*m*s/rad / s）");
+            throw std::invalid_argument(std::format("v{} 存档单位声明不合法（需要 mm / deg / kg/m^3 / N*m / N*m*s/rad / s）", fmt_ver));
     } else {
         fields(units, {"length", "angle", "density"});
         if (text(units, "length") != "mm" || text(units, "angle") != "deg" || text(units, "density") != "kg/m^3")
@@ -485,7 +501,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (doc.contains("trajectory_limits"))
         sim_wrapper["trajectory_limits"] = doc.at("trajectory_limits");
     if (doc.contains("assembly_limits")) {
-        if (fmt_ver != 3 && fmt_ver != 4)
+        if (fmt_ver != 3 && fmt_ver != 4 && fmt_ver != 5)
             throw std::invalid_argument(std::format("v{} 存档不支持 assembly_limits 字段", fmt_ver));
         sim_wrapper["assembly_limits"] = doc.at("assembly_limits");
     }
@@ -519,7 +535,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         return out_ids;
     };
 
-    if (fmt_ver == 2 || fmt_ver == 4 || (fmt_ver == 3 && dstate_str == "assembly")) {
+    if (fmt_ver == 2 || fmt_ver == 4 || ((fmt_ver == 3 || fmt_ver == 5) && dstate_str == "assembly")) {
         if (dstate_str != "assembly")
             throw std::invalid_argument(std::format("v{} 存档仅支持 assembly 设计状态，收到：{}", fmt_ver, dstate_str));
         if (fmt_ver == 2) {
@@ -530,7 +546,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
             fields(design_doc, {"parts", "frame_part_id", "bom", "connections"});
             if (!design_doc.contains("connections") || !design_doc.at("connections").is_array())
                 throw std::invalid_argument("v3 存档缺少必需的 design.connections 数组");
-        } else {
+        } else if (fmt_ver == 4) {
             fields(design_doc, {"parts", "frame_part_id", "bom", "connections", "drive", "load"});
             if (!design_doc.contains("connections") || !design_doc.at("connections").is_array())
                 throw std::invalid_argument("v4 存档缺少必需的 design.connections 数组");
@@ -538,6 +554,8 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
             const bool has_l = design_doc.contains("load") && !design_doc.at("load").is_null();
             if (!has_d && !has_l)
                 throw std::invalid_argument("v4 存档必须包含非空 design.drive 或 design.load（否则请使用 v3 格式）");
+        } else {
+            fields(design_doc, {"parts", "frame_part_id", "bom", "connections", "drive", "load"});
         }
         if (!design_doc.contains("parts") || !design_doc.at("parts").is_array() || design_doc.at("parts").empty())
             throw std::invalid_argument(std::format("v{} 存档缺少非空 design.parts 数组", fmt_ver));
@@ -555,7 +573,9 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
             doc, integrity, /*require_ledger=*/true);
 
         std::set<std::string> parsed_issued_conns;
-        if (fmt_ver == 3 || fmt_ver == 4) {
+        const bool has_v5_conns = (fmt_ver == 5) &&
+            (design_doc.contains("connections") || doc.contains("issued_connection_ids"));
+        if (fmt_ver == 3 || fmt_ver == 4 || has_v5_conns) {
             parsed_issued_conns = parse_v3_issued_connection_ids();
         }
 
@@ -596,6 +616,13 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
             throw std::invalid_argument("saved_part_geometry_revisions 包含多余的零件 ID");
         validate_parts_bom_refs(parsed_parts, bom);
         const auto parsed_issued = finalize_archive_issued_part_ids(prechecked_issued, seen_ids);
+        if (fmt_ver == 5) {
+            const bool any_stage1 = std::any_of(parsed_parts.begin(), parsed_parts.end(), part_uses_stage1_v5);
+            if (!any_stage1) {
+                throw std::invalid_argument(
+                    "v5 存档须包含至少一个 Stage 1 3D/CAD 零件或 6-DOF 位姿（否则请使用 v1–v4 格式）");
+            }
+        }
 
         std::string frame_id;
         if (!design_doc.contains("frame_part_id"))
@@ -607,7 +634,9 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         }
 
         std::vector<Connection> parsed_conns;
-        if (fmt_ver == 3 || fmt_ver == 4) {
+        if (fmt_ver == 3 || fmt_ver == 4 || has_v5_conns) {
+            if (!design_doc.contains("connections") || !design_doc.at("connections").is_array())
+                throw std::invalid_argument(std::format("v{} 存档缺少 design.connections 数组", fmt_ver));
             parsed_conns = parse_connections_array(
                 design_doc.at("connections"), parsed_parts, /*allow_auto_rel_rot=*/false, /*strict_archive=*/true);
             for (const auto& c : parsed_conns) {
@@ -615,7 +644,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
                     throw std::invalid_argument(std::format("v{} 存档 issued_connection_ids 缺少现存连接 ID：{}", fmt_ver, c.id));
                 }
             }
-            if (parsed_conns.empty() && parsed_issued_conns.empty()) {
+            if ((fmt_ver == 3 || fmt_ver == 4) && parsed_conns.empty() && parsed_issued_conns.empty()) {
                 throw std::invalid_argument(std::format("v{} 存档不含连接且发号表为空，请使用 v2 格式", fmt_ver));
             }
         }
@@ -623,7 +652,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
 
         std::optional<DriveSpec> parsed_drive;
         std::optional<LoadSpec> parsed_load;
-        if (fmt_ver == 4) {
+        if (fmt_ver == 4 || fmt_ver == 5) {
             if (design_doc.contains("drive") && !design_doc.at("drive").is_null()) {
                 parsed_drive = parse_drive_json(design_doc.at("drive"), parsed_conns, /*require_valid_conn=*/false, /*strict_archive=*/true);
             }
@@ -686,11 +715,14 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (fmt_ver == 1) {
         if (doc.contains("issued_connection_ids") || integrity.contains("issued_connection_ids_fingerprint"))
             throw std::invalid_argument("v1 单件存档不支持 issued_connection_ids 字段");
-    } else {
+    } else if (fmt_ver == 3) {
         parsed_issued_conns_single = parse_v3_issued_connection_ids();
         if (parsed_issued_conns_single.empty()) {
             throw std::invalid_argument("v3 单件存档的 issued_connection_ids 不能为空，请使用 v1 格式");
         }
+    } else if (fmt_ver == 5 && (doc.contains("issued_connection_ids") ||
+                                integrity.contains("issued_connection_ids_fingerprint"))) {
+        parsed_issued_conns_single = parse_v3_issued_connection_ids();
     }
 
     if (!design_doc.contains("part") || !design_doc.at("part").is_object())
@@ -703,6 +735,10 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
 
     if (timings) *timings = CompileTimings{};
     const auto cp = compile_part_artifact(part_doc, saved_geom_rev, timings);
+    if (fmt_ver == 5 && !part_uses_stage1_v5(cp->part)) {
+        throw std::invalid_argument(
+            "v5 单件存档须包含 Stage 1 3D/CAD 特征或 6-DOF 位姿（否则请使用 v1/v3 格式）");
+    }
     if (cp->part.bom_id.has_value())
         throw std::invalid_argument(std::format("v{} 单件存档不支持悬空 bom_id", fmt_ver));
     validate_archive_provenance(prov_doc, cp->part.density_source, /*require_all=*/true);

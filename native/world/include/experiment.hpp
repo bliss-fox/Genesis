@@ -90,10 +90,12 @@ WORLD_API bool point_in_part_local_interior(const View& view, const std::string&
                                             double local_x_mm, double local_y_mm);
 WORLD_API void validate_pivot(const View& base, std::array<double, 3> pivot_mm);
 
-// M2.3/M2.4: Part pose in world XY midplane (mm) and rotation about +Z (degrees).
+// M2.3/M2.4 + Stage 1: Part pose in world space (mm) and 6-DOF rotation (degrees).
+// rotation_deg aliases rotation_xyz_deg[2] (Z rotation) for 2D planar compatibility.
 struct PartPose {
     std::array<double, 3> position_mm{0.0, 0.0, 0.0};
     double rotation_deg = 0.0;
+    std::array<double, 3> rotation_xyz_deg{0.0, 0.0, 0.0};
 };
 WORLD_API std::array<double, 3> local_to_world_mm(const PartPose& pose, std::array<double, 3> local_mm);
 WORLD_API std::array<double, 3> world_to_local_mm(const PartPose& pose, std::array<double, 3> world_mm);
@@ -201,6 +203,9 @@ public:
     WORLD_API std::string next_connection_id() const;
     WORLD_API PreparedPartCommit prepare_part_commit(const View& base, const View& candidate) const;
     WORLD_API PreparedPartCommit prepare_add_part(const View& base, const View& candidate) const;
+    WORLD_API PreparedPartCommit prepare_add_parts(
+        const View& base, const std::vector<nlohmann::json>& part_designs,
+        CompileTimings* timings = nullptr) const;
     WORLD_API PreparedPartCommit prepare_duplicate_part(
         const View& base, const std::string& source_part_id,
         const DuplicatePartOptions& options = {}, CompileTimings* timings = nullptr) const;
@@ -237,6 +242,9 @@ public:
                                CompileTimings* timings = nullptr);
     WORLD_API void add_part(const View& base, const nlohmann::json& part_design,
                             CompileTimings* timings = nullptr);
+    WORLD_API std::vector<std::string> add_parts(
+        const View& base, const std::vector<nlohmann::json>& part_designs,
+        CompileTimings* timings = nullptr);
     WORLD_API std::string duplicate_part(
         const View& base, const std::string& source_part_id,
         const DuplicatePartOptions& options = {}, CompileTimings* timings = nullptr);

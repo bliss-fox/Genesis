@@ -624,24 +624,28 @@ bool point_in_part_local_interior(const View& view, const std::string& part_id,
 }
 
 std::array<double, 3> local_to_world_mm(const PartPose& pose, std::array<double, 3> local_mm) {
-    return pose_local_to_world_mm(Pose{pose.position_mm, pose.rotation_deg, true}, local_mm);
+    const bool has_3d = pose.rotation_xyz_deg[0] != 0.0 || pose.rotation_xyz_deg[1] != 0.0;
+    const Vec3 xyz = has_3d ? pose.rotation_xyz_deg : Vec3{0.0, 0.0, pose.rotation_deg};
+    return pose_local_to_world_mm(Pose{pose.position_mm, pose.rotation_deg, xyz, has_3d, true}, local_mm);
 }
 
 std::array<double, 3> world_to_local_mm(const PartPose& pose, std::array<double, 3> world_mm) {
-    return pose_world_to_local_mm(Pose{pose.position_mm, pose.rotation_deg, true}, world_mm);
+    const bool has_3d = pose.rotation_xyz_deg[0] != 0.0 || pose.rotation_xyz_deg[1] != 0.0;
+    const Vec3 xyz = has_3d ? pose.rotation_xyz_deg : Vec3{0.0, 0.0, pose.rotation_deg};
+    return pose_world_to_local_mm(Pose{pose.position_mm, pose.rotation_deg, xyz, has_3d, true}, world_mm);
 }
 
 PartPose view_part_pose(const View& view) {
     if (!view || !view_has_part(view)) return PartPose{};
     const auto& cp = view->single_part();
-    return PartPose{cp.part.pose.position_mm, cp.part.pose.rotation_deg};
+    return PartPose{cp.part.pose.position_mm, cp.part.pose.rotation_deg, pose_effective_xyz_deg(cp.part.pose)};
 }
 
 PartPose view_part_pose(const View& view, const std::string& part_id) {
     if (!view) throw std::invalid_argument("missing prepared view");
     const auto* cp = view->find_part(part_id);
     if (!cp) throw std::invalid_argument("unknown part_id: " + part_id);
-    return PartPose{cp->part.pose.position_mm, cp->part.pose.rotation_deg};
+    return PartPose{cp->part.pose.position_mm, cp->part.pose.rotation_deg, pose_effective_xyz_deg(cp->part.pose)};
 }
 
 const json& view_data(const View& view) {

@@ -13,24 +13,246 @@ Outline outline(const json& points, const char* key) {
 }
 
 Pose parse_pose(const json& pose_obj) {
-    fields(pose_obj, {"position_mm", "rotation_deg"});
+    fields(pose_obj, {"position_mm", "rotation_deg", "rotation_xyz_deg"});
     const auto pos = coordinates<3>(pose_obj.at("position_mm"), "pose.position_mm");
-    const double rot = number(pose_obj.at("rotation_deg"), "pose.rotation_deg");
-    if (std::abs(rot) > max_rotation_deg)
-        throw std::invalid_argument("pose.rotation_deg exceeds supported range");
-    return Pose{pos, rot, true};
+    const bool has_deg = pose_obj.contains("rotation_deg");
+    const bool has_xyz = pose_obj.contains("rotation_xyz_deg");
+    if (!has_deg && !has_xyz)
+        throw std::invalid_argument("pose requires rotation_deg or rotation_xyz_deg");
+    Pose out{};
+    out.position_mm = pos;
+    out.explicit_in_json = true;
+    if (has_xyz) {
+        const auto xyz = coordinates<3>(pose_obj.at("rotation_xyz_deg"), "pose.rotation_xyz_deg");
+        for (double a : xyz) {
+            if (std::abs(a) > max_rotation_deg)
+                throw std::invalid_argument("pose.rotation_xyz_deg exceeds supported range");
+        }
+        out.rotation_xyz_deg = xyz;
+        out.rotation_deg = xyz[2];
+        out.has_3d_rotation = true;
+        if (has_deg) {
+            const double rot = number(pose_obj.at("rotation_deg"), "pose.rotation_deg");
+            if (std::abs(rot) > max_rotation_deg)
+                throw std::invalid_argument("pose.rotation_deg exceeds supported range");
+            if (std::abs(rot - xyz[2]) > 1e-9)
+                throw std::invalid_argument("pose.rotation_deg conflicts with pose.rotation_xyz_deg[2]");
+        }
+    } else {
+        const double rot = number(pose_obj.at("rotation_deg"), "pose.rotation_deg");
+        if (std::abs(rot) > max_rotation_deg)
+            throw std::invalid_argument("pose.rotation_deg exceeds supported range");
+        out.rotation_deg = rot;
+        out.rotation_xyz_deg = {0.0, 0.0, rot};
+        out.has_3d_rotation = false;
+    }
+    return out;
+}
+
+WorkplaneSpec parse_workplane(const json& wp_obj) {
+    fields(wp_obj, {"preset", "origin_mm", "normal", "x_axis"});
+    WorkplaneSpec wp{};
+    wp.active = true;
+    if (wp_obj.contains("origin_mm")) {
+        wp.origin_mm = coordinates<3>(wp_obj.at("origin_mm"), "workplane.origin_mm");
+    }
+    if (wp_obj.contains("preset")) {
+        wp.preset = text(wp_obj, "preset");
+        if (wp.preset == "xy") {
+            wp.normal = {0.0, 0.0, 1.0};
+            wp.x_axis = {1.0, 0.0, 0.0};
+        } else if (wp.preset == "xz") {
+            wp.normal = {0.0, -1.0, 0.0};
+            wp.x_axis = {1.0, 0.0, 0.0};
+        } else if (wp.preset == "yz") {
+            wp.normal = {1.0, 0.0, 0.0};
+            wp.x_axis = {0.0, 1.0, 0.0};
+        } else {
+            throw std::invalid_argument("unsupported workplane.preset: " + wp.preset);
+        }
+        if (wp_obj.contains("normal") || wp_obj.contains("x_axis"))
+            throw std::invalid_argument("workplane cannot combine preset with custom normal/x_axis");
+        return wp;
+    }
+    if (!wp_obj.contains("normal") || !wp_obj.contains("x_axis"))
+        throw std::invalid_argument("custom workplane requires both normal and x_axis");
+    auto n = coordinates<3>(wp_obj.at("normal"), "workplane.normal");
+    auto x = coordinates<3>(wp_obj.at("x_axis"), "workplane.x_axis");
+    const double n_len = std::hypot(n[0], n[1], n[2]);
+    const double x_len = std::hypot(x[0], x[1], x[2]);
+    if (!std::isfinite(n_len) || n_len <= 1e-12)
+        throw std::invalid_argument("workplane.normal must be non-zero");
+    if (!std::isfinite(x_len) || x_len <= 1e-12)
+        throw std::invalid_argument("workplane.x_axis must be non-zero");
+    for (int i = 0; i < 3; ++i) { n[i] /= n_len; x[i] /= x_len; }
+    const double dot = n[0] * x[0] + n[1] * x[1] + n[2] * x[2];
+    if (std::abs(dot) > 1.0 - 1e-6)
+        throw std::invalid_argument("workplane.x_axis must not be parallel to workplane.normal");
+    // Gram-Schmidt orthogonalize x_axis against normal.
+    Vec3 xo{x[0] - dot * n[0], x[1] - dot * n[1], x[2] - dot * n[2]};
+    const double xo_len = std::hypot(xo[0], xo[1], xo[2]);
+    for (int i = 0; i < 3; ++i) xo[i] /= xo_len;
+    wp.normal = n;
+    wp.x_axis = xo;
+    return wp;
+}
+
+ProfileSpec parse_profile(const json& prof_obj) {
+    if (!prof_obj.is_object()) throw std::invalid_argument("profile must be an object");
+    ProfileSpec prof{};
+    prof.type = text(prof_obj, "type");
+    if (prof.type == "polygon") {
+        fields(prof_obj, {"type", "points_mm"});
+        prof.points_mm = outline(prof_obj.at("points_mm"), "profile.points_mm");
+    } else if (prof.type == "circle") {
+        fields(prof_obj, {"type", "center_mm", "radius_mm"});
+        prof.center_mm = coordinates<2>(prof_obj.at("center_mm"), "profile.center_mm");
+        prof.radius_mm = number(prof_obj.at("radius_mm"), "profile.radius_mm");
+        if (prof.radius_mm <= 0.0) throw std::invalid_argument("profile.radius_mm must be positive");
+    } else if (prof.type == "slot") {
+        fields(prof_obj, {"type", "start_mm", "end_mm", "width_mm"});
+        prof.start_mm = coordinates<2>(prof_obj.at("start_mm"), "profile.start_mm");
+        prof.end_mm = coordinates<2>(prof_obj.at("end_mm"), "profile.end_mm");
+        prof.width_mm = number(prof_obj.at("width_mm"), "profile.width_mm");
+        if (prof.width_mm <= 0.0) throw std::invalid_argument("profile.width_mm must be positive");
+    } else if (prof.type == "sketch") {
+        fields(prof_obj, {"type", "segments"});
+        const auto& segs = prof_obj.at("segments");
+        if (!segs.is_array() || segs.size() < 2)
+            throw std::invalid_argument("profile.segments requires at least 2 segments");
+        for (const auto& s : segs) {
+            if (!s.is_object()) throw std::invalid_argument("profile.segments element must be an object");
+            SketchSegment seg{};
+            seg.type = text(s, "type");
+            if (seg.type == "line") {
+                fields(s, {"type", "start_mm", "end_mm"});
+                seg.start_mm = coordinates<2>(s.at("start_mm"), "segment.start_mm");
+                seg.end_mm = coordinates<2>(s.at("end_mm"), "segment.end_mm");
+            } else if (seg.type == "arc") {
+                fields(s, {"type", "start_mm", "mid_mm", "end_mm"});
+                seg.start_mm = coordinates<2>(s.at("start_mm"), "segment.start_mm");
+                seg.mid_mm = coordinates<2>(s.at("mid_mm"), "segment.mid_mm");
+                seg.end_mm = coordinates<2>(s.at("end_mm"), "segment.end_mm");
+            } else {
+                throw std::invalid_argument("unsupported profile segment type: " + seg.type);
+            }
+            prof.segments.push_back(std::move(seg));
+        }
+    } else {
+        throw std::invalid_argument("unsupported profile.type: " + prof.type);
+    }
+    return prof;
+}
+
+FeatureSpec parse_feature(const json& feat_obj) {
+    if (!feat_obj.is_object()) throw std::invalid_argument("feature must be an object");
+    FeatureSpec feat{};
+    feat.type = text(feat_obj, "type");
+    if (feat.type == "hole") {
+        fields(feat_obj, {"type", "center_mm", "radius_mm", "depth_mm", "face"});
+        feat.center_mm = coordinates<2>(feat_obj.at("center_mm"), "feature.center_mm");
+        feat.radius_mm = number(feat_obj.at("radius_mm"), "feature.radius_mm");
+        if (feat.radius_mm <= 0.0) throw std::invalid_argument("feature.radius_mm must be positive");
+        if (feat_obj.contains("depth_mm") && !feat_obj.at("depth_mm").is_null()) {
+            feat.depth_mm = number(feat_obj.at("depth_mm"), "feature.depth_mm");
+            if (*feat.depth_mm <= 0.0) throw std::invalid_argument("feature.depth_mm must be positive");
+        }
+        if (feat_obj.contains("face")) feat.face = text(feat_obj, "face");
+    } else if (feat.type == "slot_cut") {
+        fields(feat_obj, {"type", "start_mm", "end_mm", "width_mm", "depth_mm", "face"});
+        feat.start_mm = coordinates<2>(feat_obj.at("start_mm"), "feature.start_mm");
+        feat.end_mm = coordinates<2>(feat_obj.at("end_mm"), "feature.end_mm");
+        feat.width_mm = number(feat_obj.at("width_mm"), "feature.width_mm");
+        if (feat.width_mm <= 0.0) throw std::invalid_argument("feature.width_mm must be positive");
+        if (feat_obj.contains("depth_mm") && !feat_obj.at("depth_mm").is_null()) {
+            feat.depth_mm = number(feat_obj.at("depth_mm"), "feature.depth_mm");
+            if (*feat.depth_mm <= 0.0) throw std::invalid_argument("feature.depth_mm must be positive");
+        }
+        if (feat_obj.contains("face")) feat.face = text(feat_obj, "face");
+    } else if (feat.type == "pocket") {
+        fields(feat_obj, {"type", "outline_mm", "depth_mm", "face"});
+        feat.outline_mm = outline(feat_obj.at("outline_mm"), "feature.outline_mm");
+        if (feat_obj.contains("depth_mm") && !feat_obj.at("depth_mm").is_null()) {
+            feat.depth_mm = number(feat_obj.at("depth_mm"), "feature.depth_mm");
+            if (*feat.depth_mm <= 0.0) throw std::invalid_argument("feature.depth_mm must be positive");
+        }
+        if (feat_obj.contains("face")) feat.face = text(feat_obj, "face");
+    } else if (feat.type == "fillet") {
+        fields(feat_obj, {"type", "radius_mm", "edges"});
+        feat.radius_mm = number(feat_obj.at("radius_mm"), "feature.radius_mm");
+        if (feat.radius_mm <= 0.0) throw std::invalid_argument("feature.radius_mm must be positive");
+        if (feat_obj.contains("edges")) feat.edges = text(feat_obj, "edges");
+    } else if (feat.type == "chamfer") {
+        fields(feat_obj, {"type", "distance_mm", "edges"});
+        feat.distance_mm = number(feat_obj.at("distance_mm"), "feature.distance_mm");
+        if (feat.distance_mm <= 0.0) throw std::invalid_argument("feature.distance_mm must be positive");
+        if (feat_obj.contains("edges")) feat.edges = text(feat_obj, "edges");
+    } else {
+        throw std::invalid_argument("unsupported feature.type: " + feat.type);
+    }
+    if (feat.face != "top" && feat.face != "bottom")
+        throw std::invalid_argument("feature.face must be top or bottom");
+    if (feat.edges != "all" && feat.edges != "vertical" && feat.edges != "top" && feat.edges != "bottom")
+        throw std::invalid_argument("feature.edges must be all, vertical, top, or bottom");
+    return feat;
 }
 
 Part parse_part(const json& p) {
     fields(p, {"id", "outline_mm", "cuts_mm", "thickness_mm", "density_kg_m3", "density_source", "pose",
-               "name", "part_number", "category", "bom_id", "definition_id", "is_example", "copied_from_id"});
-    Part part{text(p, "id"), outline(p.at("outline_mm"), "outline_mm"), {},
-              number(p.at("thickness_mm"), "thickness_mm"),
-              number(p.at("density_kg_m3"), "density_kg_m3"), text(p, "density_source"), Pose{}};
-    if (part.thickness_mm <= 0) throw std::invalid_argument("thickness_mm must be positive");
+               "name", "part_number", "category", "bom_id", "definition_id", "is_example", "copied_from_id",
+               "profile", "workplane", "features", "brep_data", "source_format", "source_file"});
+    Part part{};
+    part.id = text(p, "id");
+    part.density_kg_m3 = number(p.at("density_kg_m3"), "density_kg_m3");
+    part.density_source = text(p, "density_source");
     if (part.density_kg_m3 <= 0) throw std::invalid_argument("density_kg_m3 must be positive");
-    if (!p.at("cuts_mm").is_array()) throw std::invalid_argument("cuts_mm must be an array");
-    for (const auto& cut : p.at("cuts_mm")) part.cuts_mm.push_back(outline(cut, "cuts_mm"));
+
+    const bool has_brep = p.contains("brep_data") && !p.at("brep_data").is_null();
+    const bool has_profile = p.contains("profile") && !p.at("profile").is_null();
+    if (has_brep && has_profile)
+        throw std::invalid_argument("part cannot specify both brep_data and profile");
+
+    if (has_brep) {
+        part.brep_data = text(p, "brep_data");
+        if (p.contains("outline_mm") && !p.at("outline_mm").is_null())
+            part.outline_mm = outline(p.at("outline_mm"), "outline_mm");
+        if (p.contains("thickness_mm") && !p.at("thickness_mm").is_null()) {
+            part.thickness_mm = number(p.at("thickness_mm"), "thickness_mm");
+            if (part.thickness_mm <= 0) throw std::invalid_argument("thickness_mm must be positive");
+        }
+        if (p.contains("cuts_mm") && !p.at("cuts_mm").is_null()) {
+            if (!p.at("cuts_mm").is_array()) throw std::invalid_argument("cuts_mm must be an array");
+            for (const auto& cut : p.at("cuts_mm")) part.cuts_mm.push_back(outline(cut, "cuts_mm"));
+        }
+    } else if (has_profile) {
+        part.profile = parse_profile(p.at("profile"));
+        part.thickness_mm = number(p.at("thickness_mm"), "thickness_mm");
+        if (part.thickness_mm <= 0) throw std::invalid_argument("thickness_mm must be positive");
+        if (p.contains("outline_mm") && !p.at("outline_mm").is_null())
+            part.outline_mm = outline(p.at("outline_mm"), "outline_mm");
+        if (p.contains("cuts_mm") && !p.at("cuts_mm").is_null()) {
+            if (!p.at("cuts_mm").is_array()) throw std::invalid_argument("cuts_mm must be an array");
+            for (const auto& cut : p.at("cuts_mm")) part.cuts_mm.push_back(outline(cut, "cuts_mm"));
+        }
+    } else {
+        part.outline_mm = outline(p.at("outline_mm"), "outline_mm");
+        part.thickness_mm = number(p.at("thickness_mm"), "thickness_mm");
+        if (part.thickness_mm <= 0) throw std::invalid_argument("thickness_mm must be positive");
+        if (!p.at("cuts_mm").is_array()) throw std::invalid_argument("cuts_mm must be an array");
+        for (const auto& cut : p.at("cuts_mm")) part.cuts_mm.push_back(outline(cut, "cuts_mm"));
+    }
+
+    if (p.contains("workplane") && !p.at("workplane").is_null()) {
+        part.workplane = parse_workplane(p.at("workplane"));
+    }
+    if (p.contains("features") && !p.at("features").is_null()) {
+        if (!p.at("features").is_array()) throw std::invalid_argument("features must be an array");
+        for (const auto& f : p.at("features")) part.features.push_back(parse_feature(f));
+    }
+    if (p.contains("source_format") && !p.at("source_format").is_null())
+        part.source_format = text(p, "source_format");
+    if (p.contains("source_file") && !p.at("source_file").is_null())
+        part.source_file = text(p, "source_file");
     if (p.contains("pose")) part.pose = parse_pose(p.at("pose"));
     if (p.contains("name")) part.name = text(p, "name");
     if (p.contains("part_number")) part.part_number = text(p, "part_number");

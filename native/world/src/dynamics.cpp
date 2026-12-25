@@ -290,6 +290,13 @@ void release_assembly(
     std::stop_token stop,
     const std::function<void(const AssemblySnapshot&)>& on_step) {
     if (bodies.empty()) throw std::invalid_argument("assembly simulation requires at least one body");
+    for (const auto& b : bodies) {
+        if (part_is_nonplanar_3d(b.part)) {
+            throw std::invalid_argument(
+                "planar Chrono dynamics does not support 3D out-of-plane part pose or tilted workplane (" +
+                b.part.id + "); 3D unconstrained dynamics is scheduled for Stage 2");
+        }
+    }
     if (simulation.gravity_m_s2[2] != 0.0) {
         throw std::invalid_argument("planar multi-body dynamics rejects non-zero gravity Z component");
     }

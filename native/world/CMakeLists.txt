@@ -10,9 +10,18 @@ target_compile_definitions(Eigen3::Eigen INTERFACE EIGEN_DONT_PARALLELIZE)
 include("${chrono_build}/cmake/ChronoTargets.cmake")
 
 set(world_warn_flags /utf-8 /W4 /permissive- /external:anglebrackets /external:W0)
-set(occt TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKShHealing TKMesh)
+set(occt
+    TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo
+    TKPrim TKBO TKBool TKFillet TKShHealing TKMesh
+    TKCDF TKLCAF TKCAF TKService TKV3d TKVCAF TKHLR
+    TKXCAF TKDE TKXSBase TKDESTEP TKDESTL TKRWMesh TKDEGLTF)
+set(occt_extra_runtime_dlls
+    deflate.dll FreeImage.dll freetype.dll Iex.dll IlmThread.dll Imath.dll
+    jpeg8.dll lcms2.dll Lerc.dll liblzma.dll libpng16.dll libsharpyuv.dll
+    libwebp.dll libwebpmux.dll OpenEXR.dll OpenEXRCore.dll openjp2.dll
+    openjph.dll raw.dll tiff.dll zlib.dll zstd.dll)
 add_library(world SHARED
-    src/geometry.cpp src/connections.cpp src/dynamics.cpp src/trajectory.cpp src/comparison.cpp
+    src/geometry.cpp src/cad_io.cpp src/connections.cpp src/dynamics.cpp src/trajectory.cpp src/comparison.cpp
     src/strict_json.cpp src/design_parse.cpp src/bom.cpp src/drive_load.cpp src/view.cpp
     src/experiment.cpp src/history.cpp src/history_connections.cpp src/work_archive.cpp)
 target_compile_features(world PUBLIC cxx_std_20)
@@ -53,6 +62,13 @@ foreach(module IN LISTS occt)
     endif()
     list(APPEND runtime "${sdk}/bin/${module}.dll")
     string(APPEND runtime_files "\"${module}.dll\",\n")
+endforeach()
+foreach(extra_dll IN LISTS occt_extra_runtime_dlls)
+    if(NOT EXISTS "${sdk}/bin/${extra_dll}")
+        message(FATAL_ERROR "Missing OCCT runtime dependency ${extra_dll} in ${sdk}/bin (run scripts/build_world.ps1)")
+    endif()
+    list(APPEND runtime "${sdk}/bin/${extra_dll}")
+    string(APPEND runtime_files "\"${extra_dll}\",\n")
 endforeach()
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/runtime_files.inc" CONTENT "${runtime_files}")
 target_include_directories(world_release PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

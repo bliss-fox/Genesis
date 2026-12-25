@@ -21,6 +21,8 @@ using Outline = std::vector<std::array<double, 2>>;
 struct Pose {
     Vec3 position_mm{0.0, 0.0, 0.0};
     double rotation_deg = 0.0;
+    Vec3 rotation_xyz_deg{0.0, 0.0, 0.0};
+    bool has_3d_rotation = false;
     bool explicit_in_json = false;
 };
 
@@ -36,25 +38,68 @@ inline std::pair<double, double> pose_cos_sin(double rotation_deg) {
     return {std::cos(rad), std::sin(rad)};
 }
 
-inline Vec3 pose_local_to_world_mm(const Pose& pose, const Vec3& local_mm) {
-    if (pose.rotation_deg == 0.0) {
-        return {pose.position_mm[0] + local_mm[0],
-                pose.position_mm[1] + local_mm[1],
-                pose.position_mm[2] + local_mm[2]};
+inline Vec3 pose_effective_xyz_deg(const Pose& pose) {
+    if (pose.has_3d_rotation || pose.rotation_xyz_deg[0] != 0.0 || pose.rotation_xyz_deg[1] != 0.0) {
+        return pose.rotation_xyz_deg;
     }
-    const auto [c, s] = pose_cos_sin(pose.rotation_deg);
-    return {pose.position_mm[0] + c * local_mm[0] - s * local_mm[1],
-            pose.position_mm[1] + s * local_mm[0] + c * local_mm[1],
-            pose.position_mm[2] + local_mm[2]};
+    return {0.0, 0.0, pose.rotation_deg};
+}
+
+inline bool pose_is_3d_tilted(const Pose& pose) {
+    const auto xyz = pose_effective_xyz_deg(pose);
+    return std::remainder(xyz[0], 360.0) != 0.0 || std::remainder(xyz[1], 360.0) != 0.0;
+}
+
+inline Vec3 pose_rotate_vec(const Pose& pose, const Vec3& v) {
+    const auto xyz = pose_effective_xyz_deg(pose);
+    const double rx = std::remainder(xyz[0], 360.0);
+    const double ry = std::remainder(xyz[1], 360.0);
+    const double rz = std::remainder(xyz[2], 360.0);
+    if (rx == 0.0 && ry == 0.0) {
+        if (rz == 0.0) return v;
+        const auto [cz, sz] = pose_cos_sin(rz);
+        return {cz * v[0] - sz * v[1], sz * v[0] + cz * v[1], v[2]};
+    }
+    const auto [cx, sx] = pose_cos_sin(rx);
+    const auto [cy, sy] = pose_cos_sin(ry);
+    const auto [cz, sz] = pose_cos_sin(rz);
+    // R = Rz * Ry * Rx
+    const Vec3 v1{v[0], cx * v[1] - sx * v[2], sx * v[1] + cx * v[2]};
+    const Vec3 v2{cy * v1[0] + sy * v1[2], v1[1], -sy * v1[0] + cy * v1[2]};
+    return {cz * v2[0] - sz * v2[1], sz * v2[0] + cz * v2[1], v2[2]};
+}
+
+inline Vec3 pose_unrotate_vec(const Pose& pose, const Vec3& v) {
+    const auto xyz = pose_effective_xyz_deg(pose);
+    const double rx = std::remainder(xyz[0], 360.0);
+    const double ry = std::remainder(xyz[1], 360.0);
+    const double rz = std::remainder(xyz[2], 360.0);
+    if (rx == 0.0 && ry == 0.0) {
+        if (rz == 0.0) return v;
+        const auto [cz, sz] = pose_cos_sin(rz);
+        return {cz * v[0] + sz * v[1], -sz * v[0] + cz * v[1], v[2]};
+    }
+    const auto [cx, sx] = pose_cos_sin(rx);
+    const auto [cy, sy] = pose_cos_sin(ry);
+    const auto [cz, sz] = pose_cos_sin(rz);
+    // R^T = Rx^T * Ry^T * Rz^T
+    const Vec3 v1{cz * v[0] + sz * v[1], -sz * v[0] + cz * v[1], v[2]};
+    const Vec3 v2{cy * v1[0] - sy * v1[2], v1[1], sy * v1[0] + cy * v1[2]};
+    return {v2[0], cx * v2[1] + sx * v2[2], -sx * v2[1] + cx * v2[2]};
+}
+
+inline Vec3 pose_local_to_world_mm(const Pose& pose, const Vec3& local_mm) {
+    const Vec3 r = pose_rotate_vec(pose, local_mm);
+    return {pose.position_mm[0] + r[0],
+            pose.position_mm[1] + r[1],
+            pose.position_mm[2] + r[2]};
 }
 
 inline Vec3 pose_world_to_local_mm(const Pose& pose, const Vec3& world_mm) {
-    const double dx = world_mm[0] - pose.position_mm[0];
-    const double dy = world_mm[1] - pose.position_mm[1];
-    const double dz = world_mm[2] - pose.position_mm[2];
-    if (pose.rotation_deg == 0.0) return {dx, dy, dz};
-    const auto [c, s] = pose_cos_sin(pose.rotation_deg);
-    return {c * dx + s * dy, -s * dx + c * dy, dz};
+    const Vec3 d{world_mm[0] - pose.position_mm[0],
+                 world_mm[1] - pose.position_mm[1],
+                 world_mm[2] - pose.position_mm[2]};
+    return pose_unrotate_vec(pose, d);
 }
 
 // Half a spacing for the input and half for the subtraction. The same
@@ -67,14 +112,54 @@ inline double localization_error_mm(double world_mm, double local_mm) {
     return (spacing(world_mm) + spacing(local_mm)) / 2;
 }
 
-// Sketch coordinates are part-local mm. Pose maps part-local to world XY/Z.
+struct WorkplaneSpec {
+    bool active = false;
+    std::string preset; // optional: "xy", "xz", "yz"
+    Vec3 origin_mm{0.0, 0.0, 0.0};
+    Vec3 normal{0.0, 0.0, 1.0};
+    Vec3 x_axis{1.0, 0.0, 0.0};
+};
+
+struct SketchSegment {
+    std::string type; // "line" or "arc"
+    std::array<double, 2> start_mm{0.0, 0.0};
+    std::array<double, 2> end_mm{0.0, 0.0};
+    std::optional<std::array<double, 2>> mid_mm;
+};
+
+struct ProfileSpec {
+    std::string type; // "", "polygon", "circle", "slot", "sketch"
+    Outline points_mm;
+    std::array<double, 2> center_mm{0.0, 0.0};
+    double radius_mm = 0.0;
+    std::array<double, 2> start_mm{0.0, 0.0};
+    std::array<double, 2> end_mm{0.0, 0.0};
+    double width_mm = 0.0;
+    std::vector<SketchSegment> segments;
+};
+
+struct FeatureSpec {
+    std::string type; // "hole", "slot_cut", "pocket", "fillet", "chamfer"
+    std::array<double, 2> center_mm{0.0, 0.0};
+    double radius_mm = 0.0;
+    std::array<double, 2> start_mm{0.0, 0.0};
+    std::array<double, 2> end_mm{0.0, 0.0};
+    double width_mm = 0.0;
+    Outline outline_mm;
+    std::optional<double> depth_mm;
+    std::string face = "top"; // "top" (+Z) or "bottom" (-Z)
+    double distance_mm = 0.0;
+    std::string edges = "all"; // "all", "vertical", "top", "bottom"
+};
+
+// Sketch coordinates are part-local mm. Pose maps part-local to world 6-DOF space.
 // Geometry, hinge and dynamics share a translated world-aligned frame at origin_mm.
 struct Part {
     std::string id;
     Outline outline_mm;
     std::vector<Outline> cuts_mm;
-    double thickness_mm;
-    double density_kg_m3;
+    double thickness_mm = 0.0;
+    double density_kg_m3 = 0.0;
     std::string density_source;
     Pose pose{};
     std::optional<std::string> name;
@@ -84,7 +169,30 @@ struct Part {
     std::optional<std::string> definition_id;
     std::optional<bool> is_example;
     std::optional<std::string> copied_from_id;
+    // Stage 1: CAD B-Rep import, analytic profiles, 3D features & custom workplane.
+    ProfileSpec profile{};
+    WorkplaneSpec workplane{};
+    std::vector<FeatureSpec> features;
+    std::optional<std::string> brep_data;     // Base64-encoded lossless OCCT ASCII B-Rep
+    std::optional<std::string> source_format; // e.g. "step"
+    std::optional<std::string> source_file;
 };
+
+inline bool part_uses_stage1_v5(const Part& p) {
+    return p.brep_data.has_value() || !p.profile.type.empty() || !p.features.empty() ||
+           p.workplane.active || p.pose.has_3d_rotation || pose_is_3d_tilted(p.pose);
+}
+
+inline bool part_is_nonplanar_3d(const Part& p) {
+    if (pose_is_3d_tilted(p.pose)) return true;
+    if (p.workplane.active) {
+        const auto& n = p.workplane.normal;
+        if (std::abs(n[0]) > 1e-9 || std::abs(n[1]) > 1e-9 || std::abs(std::abs(n[2]) - 1.0) > 1e-9) {
+            return true;
+        }
+    }
+    return false;
+}
 
 constexpr std::size_t max_outline_vertices = 4096;
 constexpr double min_edge_length_mm = 1e-6;
@@ -254,6 +362,9 @@ struct GeometryTimings {
     double occt_build_ms{};
     double occt_mesh_ms{};
 };
+
+std::string base64_encode(std::string_view raw);
+std::string base64_decode(std::string_view encoded);
 
 void validate_simple_polygon(const Outline& points, const Vec3& origin_mm, const std::string& field);
 bool point_in_polygon_strict(const Outline& poly, double x_mm, double y_mm, double margin_mm = 1e-6);

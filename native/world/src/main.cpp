@@ -4,57 +4,235 @@
 #include <fcntl.h>
 #include <io.h>
 
+#include "cad_io.hpp"
 #include "document.hpp"
 #include "experiment.hpp"
 #include <nlohmann/json.hpp>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <string_view>
+
+namespace {
+
+using nlohmann::json;
+
+std::string read_input_arg(const wchar_t* input_arg) {
+    if (std::wstring_view(input_arg) == L"-") {
+        // Text mode treats SUB (0x1A) as EOF and folds CRLF before validation.
+        const int fd = _fileno(stdin);
+        if (fd < 0 || _setmode(fd, _O_BINARY) == -1)
+            throw std::runtime_error("cannot read stdin in binary mode");
+        return world::read_document(stdin);
+    }
+    return world::read_document(input_arg);
+}
+
+world::View load_view_from_json_arg(const wchar_t* input_arg) {
+    const std::string raw = read_input_arg(input_arg);
+    const json parsed = world::parse_strict_json(raw);
+    if (world::is_work_archive_json(parsed)) {
+        return world::load_work_archive_json(parsed).view;
+    }
+    if (parsed.is_object() && parsed.contains("parts") && parsed.at("parts").is_array()) {
+        return world::prepare_assembly_view(parsed);
+    }
+    if (parsed.is_object() && parsed.contains("design")) {
+        const auto& d = parsed.at("design");
+        if (d.is_object() && d.contains("parts")) {
+            return parsed.contains("simulation")
+                ? world::prepare_assembly_view(d, parsed)
+                : world::prepare_assembly_view(d);
+        }
+        if (d.is_object() && d.contains("part") && !d.contains("hinge")) {
+            return parsed.contains("simulation")
+                ? world::prepare_part_view(d.at("part"), parsed)
+                : world::prepare_part_view(d.at("part"));
+        }
+        return world::prepare_view(parsed);
+    }
+    if (parsed.is_object() && parsed.contains("id") && parsed.contains("density_kg_m3")) {
+        return world::prepare_part_view(parsed);
+    }
+    throw std::invalid_argument("unrecognized input JSON for CAD/work operation");
+}
+
+std::string wide_to_utf8(std::wstring_view w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) throw std::runtime_error("UTF-16 to UTF-8 conversion failed");
+    std::string out(static_cast<std::size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+void ensure_runtime_loaded() {
+    // Only load the build's adjacent native libraries and system dependencies.
+    if (!LoadLibraryExW(L"world.dll", nullptr,
+                        LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+        const auto error = GetLastError();
+        const char* dependencies[] = {
+#include "runtime_files.inc"
+        };
+        wchar_t path[32768];
+        if (GetModuleFileNameW(nullptr, path, std::size(path))) {
+            const auto folder = std::filesystem::path(path).parent_path();
+            for (auto name : dependencies)
+                if (!std::filesystem::is_regular_file(folder / name))
+                    throw std::runtime_error(std::string("missing world runtime file: ") + name);
+        }
+        throw std::runtime_error("world runtime unavailable (OCCT / Chrono solver), Win32 error "
+                                 + std::to_string(error));
+    }
+}
+
+}  // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    using nlohmann::json;
     json result;
     try {
-        bool assembly_mode = false;
-        const wchar_t* input_arg = nullptr;
-        if (argc == 2) {
-            input_arg = argv[1];
-        } else if (argc == 3 && std::wstring_view(argv[1]) == L"--assembly") {
-            assembly_mode = true;
-            input_arg = argv[2];
-        } else {
-            throw std::runtime_error("usage: world_release [--assembly] <experiment.json | ->");
+        if (argc < 2) {
+            throw std::runtime_error(
+                "usage: world_release [--assembly] <experiment.json | -> | "
+                "--import-step <file.step> [--density <kg/m3>] [--density-source <str>] [--out-design <out.json>] | "
+                "--export-step <in.json> <out.step> | --export-gltf <in.json> <out.glb|out.gltf> | "
+                "--export-stl <in.json> <out.stl> [--ascii] | --compile-part <part.json> | "
+                "--save-work <in.json> <out.json> | --load-work <work.json>");
         }
-        // Only load the build's adjacent native libraries and system dependencies.
-        if (!LoadLibraryExW(L"world.dll", nullptr,
-                            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)) {
-            const auto error = GetLastError();
-            const char* dependencies[] = {
-#include "runtime_files.inc"
-            };
-            wchar_t path[32768];
-            if (GetModuleFileNameW(nullptr, path, std::size(path))) {
-                const auto folder = std::filesystem::path(path).parent_path();
-                for (auto name : dependencies)
-                    if (!std::filesystem::is_regular_file(folder / name))
-                        throw std::runtime_error(std::string("missing world runtime file: ") + name);
+        ensure_runtime_loaded();
+
+        const std::wstring_view cmd = argv[1];
+        if (cmd == L"--import-step") {
+            if (argc < 3) throw std::invalid_argument("--import-step requires <file.step>");
+            const std::filesystem::path step_path(argv[2]);
+            world::CadImportOptions opts{};
+            std::filesystem::path out_design_path;
+            for (int i = 3; i < argc; ++i) {
+                const std::wstring_view flag = argv[i];
+                if (flag == L"--density" && i + 1 < argc) {
+                    opts.default_density_kg_m3 = std::stod(wide_to_utf8(argv[++i]));
+                } else if (flag == L"--density-source" && i + 1 < argc) {
+                    opts.density_source = wide_to_utf8(argv[++i]);
+                } else if (flag == L"--category" && i + 1 < argc) {
+                    opts.default_category = wide_to_utf8(argv[++i]);
+                } else if (flag == L"--out-design" && i + 1 < argc) {
+                    out_design_path = argv[++i];
+                } else {
+                    throw std::invalid_argument("unknown --import-step option");
+                }
             }
-            throw std::runtime_error("world runtime unavailable (OCCT / Chrono solver), Win32 error "
-                                     + std::to_string(error));
-        }
-        std::string raw;
-        if (std::wstring_view(input_arg) == L"-") {
-            // Text mode treats SUB (0x1A) as EOF and folds CRLF before validation.
-            const int fd = _fileno(stdin);
-            if (fd < 0 || _setmode(fd, _O_BINARY) == -1)
-                throw std::runtime_error("cannot read stdin in binary mode");
-            raw = world::read_document(stdin);
+            const auto imp = world::import_step_file(step_path, opts);
+            // Verify the imported assembly compiles cleanly through the standard view pipeline.
+            const auto view = world::prepare_assembly_view(imp.assembly_design);
+            if (!out_design_path.empty()) {
+                if (out_design_path.has_parent_path())
+                    std::filesystem::create_directories(out_design_path.parent_path());
+                std::ofstream ofs(out_design_path, std::ios::binary | std::ios::trunc);
+                if (!ofs) throw std::runtime_error("failed to open --out-design file for writing");
+                const std::string dumped = imp.assembly_design.dump(2);
+                ofs.write(dumped.data(), static_cast<std::streamsize>(dumped.size()));
+            }
+            json parts_summary = json::array();
+            for (const auto& p : imp.parts) {
+                parts_summary.push_back({
+                    {"id", p.id},
+                    {"name", p.name},
+                    {"volume_mm3", p.volume_mm3},
+                    {"mass_kg", p.mass_kg},
+                    {"com_mm", p.com_mm},
+                    {"bbox_min_mm", p.bbox_min_mm},
+                    {"bbox_max_mm", p.bbox_max_mm},
+                    {"brep_valid", p.brep_valid}
+                });
+            }
+            result = {
+                {"ok", true},
+                {"source_file", imp.source_file},
+                {"source_format", imp.source_format},
+                {"part_count", imp.part_count},
+                {"solid_count", imp.solid_count},
+                {"total_volume_mm3", imp.total_volume_mm3},
+                {"parts", std::move(parts_summary)},
+                {"assembly_bom", world::view_assembly_bom(view)},
+                {"archive_format_version", world::work_archive_format_version(view)}
+            };
+        } else if (cmd == L"--export-step" || cmd == L"--export-gltf" || cmd == L"--export-stl") {
+            if (argc < 4) throw std::invalid_argument("export requires <in.json> <out_path>");
+            const auto view = load_view_from_json_arg(argv[2]);
+            const std::filesystem::path out_path(argv[3]);
+            world::CadExportResult exp;
+            if (cmd == L"--export-step") {
+                exp = world::export_step_file(view, out_path);
+            } else if (cmd == L"--export-gltf") {
+                exp = world::export_gltf_file(view, out_path);
+            } else {
+                const bool binary = !(argc >= 5 && std::wstring_view(argv[4]) == L"--ascii");
+                exp = world::export_stl_file(view, out_path, binary);
+            }
+            result = {
+                {"ok", true},
+                {"format", exp.format},
+                {"output_path", exp.output_path},
+                {"part_count", exp.part_count},
+                {"byte_size", exp.byte_size},
+                {"triangle_count", exp.triangle_count}
+            };
+        } else if (cmd == L"--compile-part") {
+            if (argc != 3) throw std::invalid_argument("--compile-part requires <part.json | ->");
+            const auto view = load_view_from_json_arg(argv[2]);
+            const auto& vd = world::view_data(view);
+            result = {
+                {"ok", true},
+                {"state", vd.at("state")},
+                {"archive_format_version", world::work_archive_format_version(view)},
+                {"geometry", vd.contains("geometry") ? vd.at("geometry") : vd.at("parts_geometry")},
+                {"mesh_vertex_count", vd.contains("mesh")
+                    ? vd.at("mesh").at("vertices_mm").size()
+                    : vd.at("parts_mesh").at(0).at("vertices_mm").size()},
+                {"mesh_triangle_count", (vd.contains("mesh")
+                    ? vd.at("mesh").at("indices").size()
+                    : vd.at("parts_mesh").at(0).at("indices").size()) / 3}
+            };
+        } else if (cmd == L"--save-work") {
+            if (argc != 4) throw std::invalid_argument("--save-work requires <in.json> <out.json>");
+            const auto view = load_view_from_json_arg(argv[2]);
+            const std::filesystem::path out_path(argv[3]);
+            const int fmt_ver = world::work_archive_format_version(view);
+            world::save_work_archive(out_path, view, "work-cli", "session-cli");
+            result = {
+                {"ok", true},
+                {"format_version", fmt_ver},
+                {"part_count", world::view_part_count(view)},
+                {"byte_size", static_cast<std::size_t>(std::filesystem::file_size(out_path))}
+            };
+        } else if (cmd == L"--load-work") {
+            if (argc != 3) throw std::invalid_argument("--load-work requires <work.json>");
+            const auto loaded = world::load_work_archive(std::filesystem::path(argv[2]));
+            const auto& vd = world::view_data(loaded.view);
+            result = {
+                {"ok", true},
+                {"format_version", loaded.meta.format_version},
+                {"work_id", loaded.meta.work_id},
+                {"part_count", world::view_part_count(loaded.view)},
+                {"parts_geometry", vd.contains("parts_geometry") ? vd.at("parts_geometry") : json::array({vd.at("geometry")})}
+            };
         } else {
-            raw = world::read_document(input_arg);
+            bool assembly_mode = false;
+            const wchar_t* input_arg = nullptr;
+            if (argc == 2) {
+                input_arg = argv[1];
+            } else if (argc == 3 && cmd == L"--assembly") {
+                assembly_mode = true;
+                input_arg = argv[2];
+            } else {
+                throw std::runtime_error("usage: world_release [--assembly] <experiment.json | ->");
+            }
+            const std::string raw = read_input_arg(input_arg);
+            const auto parsed = world::parse_strict_json(raw);
+            result = assembly_mode ? world::run_assembly_experiment(parsed) : world::run_experiment(parsed);
         }
-        const auto parsed = world::parse_strict_json(raw);
-        result = assembly_mode ? world::run_assembly_experiment(parsed) : world::run_experiment(parsed);
     } catch (const std::exception& error) {
         result = {{"records", json::array()}, {"evaluation", {{"status", "incomplete"}}},
                   {"trajectory", {{"status", "incomplete"}}},

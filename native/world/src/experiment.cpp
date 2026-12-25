@@ -258,6 +258,13 @@ json run_assembly_impl(
             }
         }
 
+        for (const auto& part : parsed_parts) {
+            if (part_is_nonplanar_3d(part)) {
+                throw std::invalid_argument(
+                    "planar Chrono dynamics does not support 3D out-of-plane part pose or tilted workplane (" +
+                    part.id + "); 3D unconstrained dynamics is scheduled for Stage 2");
+            }
+        }
         if (frame_id.empty()) {
             throw std::invalid_argument(
                 "多体连接试动必须先指定一个固定机架零件（frame_part_id 不能为空或 null；请先指定机架后再试动）");

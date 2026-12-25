@@ -1,20 +1,40 @@
+#include "occt_shape.hpp"
 #include "world.hpp"
 
+#include <Bnd_Box.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepFilletAPI_MakeChamfer.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepTools.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <GC_MakeArcOfCircle.hxx>
 #include <GProp_GProps.hxx>
+#include <Geom_TrimmedCurve.hxx>
 #include <Standard_Failure.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <gp_Ax1.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
@@ -116,9 +136,9 @@ double com_input_error_m(const Part& part, const Vec3& origin_mm, const GProp_GP
     return 1e-3 * radius * (swept / (area - swept));
 }
 
-TopoDS_Shape extrude(const Outline& points, const Vec3& origin_mm,
-                     double thickness, const std::string& field) {
-    if (!std::isfinite(thickness) || thickness < min_thickness_mm)
+TopoDS_Shape extrude_at_z(const Outline& points, const Vec3& origin_mm,
+                          double z_start, double height, const std::string& field) {
+    if (!std::isfinite(height) || height < min_thickness_mm)
         throw std::invalid_argument(field + " thickness_mm is below numerical resolution");
     validate_simple_polygon(points, origin_mm, field);
     const auto count = open_vertex_count(points);
@@ -126,7 +146,7 @@ TopoDS_Shape extrude(const Outline& points, const Vec3& origin_mm,
     BRepBuilderAPI_MakePolygon polygon;
     for (std::size_t i = 0; i < count; ++i) {
         const auto& [x, y] = points[i];
-        polygon.Add(gp_Pnt(x - origin_mm[0], y - origin_mm[1], -thickness / 2));
+        polygon.Add(gp_Pnt(x - origin_mm[0], y - origin_mm[1], z_start));
         if (i && !polygon.Added()) throw std::runtime_error(field + " has a degenerate edge");
     }
     polygon.Close();
@@ -135,10 +155,286 @@ TopoDS_Shape extrude(const Outline& points, const Vec3& origin_mm,
     if (!face.IsDone() || !BRepCheck_Analyzer(face.Face()).IsValid())
         throw std::runtime_error(field + " is degenerate or self-intersecting");
 
-    BRepPrimAPI_MakePrism prism(face.Face(), gp_Vec(0, 0, thickness));
+    BRepPrimAPI_MakePrism prism(face.Face(), gp_Vec(0, 0, height));
     if (!prism.IsDone() || !BRepCheck_Analyzer(prism.Shape()).IsValid())
         throw std::runtime_error(field + " extrusion failed");
     return prism.Shape();
+}
+
+TopoDS_Shape extrude(const Outline& points, const Vec3& origin_mm,
+                     double thickness, const std::string& field) {
+    return extrude_at_z(points, origin_mm, -thickness / 2.0, thickness, field);
+}
+
+TopoDS_Shape extrude_circle(const std::array<double, 2>& center_mm, double radius_mm,
+                            const Vec3& origin_mm, double z_start, double height,
+                            const std::string& field) {
+    if (!std::isfinite(radius_mm) || radius_mm < min_edge_length_mm)
+        throw std::invalid_argument(field + " radius_mm must be positive");
+    if (!std::isfinite(height) || height < min_thickness_mm)
+        throw std::invalid_argument(field + " height is below numerical resolution");
+    const gp_Ax2 ax(gp_Pnt(center_mm[0] - origin_mm[0], center_mm[1] - origin_mm[1], z_start),
+                    gp_Dir(0.0, 0.0, 1.0));
+    BRepPrimAPI_MakeCylinder cyl(ax, radius_mm, height);
+    cyl.Build();
+    if (!cyl.IsDone() || !BRepCheck_Analyzer(cyl.Shape()).IsValid())
+        throw std::runtime_error(field + " cylinder build failed");
+    return cyl.Shape();
+}
+
+TopoDS_Shape extrude_slot(const std::array<double, 2>& start_mm, const std::array<double, 2>& end_mm,
+                          double width_mm, const Vec3& origin_mm, double z_start, double height,
+                          const std::string& field) {
+    if (!std::isfinite(width_mm) || width_mm < 2.0 * min_edge_length_mm)
+        throw std::invalid_argument(field + " width_mm must be positive");
+    if (!std::isfinite(height) || height < min_thickness_mm)
+        throw std::invalid_argument(field + " height is below numerical resolution");
+    const double dx = end_mm[0] - start_mm[0];
+    const double dy = end_mm[1] - start_mm[1];
+    const double len = std::hypot(dx, dy);
+    if (!std::isfinite(len) || len < min_edge_length_mm)
+        throw std::invalid_argument(field + " start_mm and end_mm must be distinct");
+    const double r = width_mm * 0.5;
+    const double ux = dx / len, uy = dy / len;
+    const double nx = -uy, ny = ux;
+    const double sx = start_mm[0] - origin_mm[0], sy = start_mm[1] - origin_mm[1];
+    const double ex = end_mm[0] - origin_mm[0], ey = end_mm[1] - origin_mm[1];
+
+    const gp_Pnt p0(sx - r * nx, sy - r * ny, z_start);
+    const gp_Pnt p1(ex - r * nx, ey - r * ny, z_start);
+    const gp_Pnt p1m(ex + r * ux, ey + r * uy, z_start);
+    const gp_Pnt p2(ex + r * nx, ey + r * ny, z_start);
+    const gp_Pnt p3(sx + r * nx, sy + r * ny, z_start);
+    const gp_Pnt p3m(sx - r * ux, sy - r * uy, z_start);
+
+    GC_MakeArcOfCircle arc1(p1, p1m, p2);
+    GC_MakeArcOfCircle arc2(p3, p3m, p0);
+    if (!arc1.IsDone() || !arc2.IsDone())
+        throw std::runtime_error(field + " obround arc construction failed");
+
+    BRepBuilderAPI_MakeWire wire;
+    wire.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
+    wire.Add(BRepBuilderAPI_MakeEdge(arc1.Value()).Edge());
+    wire.Add(BRepBuilderAPI_MakeEdge(p2, p3).Edge());
+    wire.Add(BRepBuilderAPI_MakeEdge(arc2.Value()).Edge());
+    if (!wire.IsDone()) throw std::runtime_error(field + " slot wire failed");
+
+    BRepBuilderAPI_MakeFace face(wire.Wire(), true);
+    if (!face.IsDone() || !BRepCheck_Analyzer(face.Face()).IsValid())
+        throw std::runtime_error(field + " slot face is invalid");
+    BRepPrimAPI_MakePrism prism(face.Face(), gp_Vec(0, 0, height));
+    if (!prism.IsDone() || !BRepCheck_Analyzer(prism.Shape()).IsValid())
+        throw std::runtime_error(field + " slot extrusion failed");
+    return prism.Shape();
+}
+
+TopoDS_Shape extrude_sketch(const std::vector<SketchSegment>& segs, const Vec3& origin_mm,
+                            double z_start, double height, const std::string& field) {
+    if (segs.size() < 2)
+        throw std::invalid_argument(field + " sketch requires at least 2 closed segments");
+    if (!std::isfinite(height) || height < min_thickness_mm)
+        throw std::invalid_argument(field + " thickness_mm is below numerical resolution");
+    BRepBuilderAPI_MakeWire wire;
+    for (std::size_t i = 0; i < segs.size(); ++i) {
+        const auto& s = segs[i];
+        const auto& next = segs[(i + 1) % segs.size()];
+        const double gap = std::hypot(s.end_mm[0] - next.start_mm[0], s.end_mm[1] - next.start_mm[1]);
+        if (!std::isfinite(gap) || gap > 1e-5)
+            throw std::invalid_argument(field + " sketch segments are not continuously closed");
+        const gp_Pnt p0(s.start_mm[0] - origin_mm[0], s.start_mm[1] - origin_mm[1], z_start);
+        const gp_Pnt p1(s.end_mm[0] - origin_mm[0], s.end_mm[1] - origin_mm[1], z_start);
+        if (p0.Distance(p1) < min_edge_length_mm)
+            throw std::invalid_argument(field + " sketch segment is degenerate");
+        if (s.type == "line") {
+            wire.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
+        } else if (s.type == "arc") {
+            if (!s.mid_mm.has_value())
+                throw std::invalid_argument(field + " arc segment requires mid_mm");
+            const gp_Pnt pm((*s.mid_mm)[0] - origin_mm[0], (*s.mid_mm)[1] - origin_mm[1], z_start);
+            GC_MakeArcOfCircle arc(p0, pm, p1);
+            if (!arc.IsDone())
+                throw std::invalid_argument(field + " arc points are collinear or degenerate");
+            wire.Add(BRepBuilderAPI_MakeEdge(arc.Value()).Edge());
+        } else {
+            throw std::invalid_argument(field + " unsupported sketch segment type: " + s.type);
+        }
+    }
+    if (!wire.IsDone() || !wire.Wire().Closed())
+        throw std::runtime_error(field + " sketch wire failed to close");
+    BRepBuilderAPI_MakeFace face(wire.Wire(), true);
+    if (!face.IsDone() || !BRepCheck_Analyzer(face.Face()).IsValid())
+        throw std::runtime_error(field + " sketch face is degenerate or self-intersecting");
+    BRepPrimAPI_MakePrism prism(face.Face(), gp_Vec(0, 0, height));
+    if (!prism.IsDone() || !BRepCheck_Analyzer(prism.Shape()).IsValid())
+        throw std::runtime_error(field + " sketch extrusion failed");
+    return prism.Shape();
+}
+
+Vec3 profile_origin_mm(const Part& part) {
+    if (part.brep_data.has_value()) return {0.0, 0.0, 0.0};
+    if (part.profile.type.empty() || part.profile.type == "polygon") {
+        const auto& pts = part.profile.type == "polygon" ? part.profile.points_mm : part.outline_mm;
+        return sketch_origin_mm(pts);
+    }
+    if (part.profile.type == "circle") {
+        return {part.profile.center_mm[0], part.profile.center_mm[1], 0.0};
+    }
+    if (part.profile.type == "slot") {
+        return {0.5 * (part.profile.start_mm[0] + part.profile.end_mm[0]),
+                0.5 * (part.profile.start_mm[1] + part.profile.end_mm[1]),
+                0.0};
+    }
+    if (part.profile.type == "sketch") {
+        double min_x = std::numeric_limits<double>::infinity(), max_x = -min_x;
+        double min_y = min_x, max_y = max_x;
+        for (const auto& s : part.profile.segments) {
+            for (const auto& p : {s.start_mm, s.end_mm}) {
+                min_x = std::min(min_x, p[0]); max_x = std::max(max_x, p[0]);
+                min_y = std::min(min_y, p[1]); max_y = std::max(max_y, p[1]);
+            }
+            if (s.mid_mm.has_value()) {
+                min_x = std::min(min_x, (*s.mid_mm)[0]); max_x = std::max(max_x, (*s.mid_mm)[0]);
+                min_y = std::min(min_y, (*s.mid_mm)[1]); max_y = std::max(max_y, (*s.mid_mm)[1]);
+            }
+        }
+        return {0.5 * (min_x + max_x), 0.5 * (min_y + max_y), 0.0};
+    }
+    throw std::invalid_argument("unsupported profile.type: " + part.profile.type);
+}
+
+void compute_shape_z_bounds(const TopoDS_Shape& shape, double& zmin, double& zmax) {
+    Bnd_Box box;
+    BRepBndLib::AddOptimal(shape, box, false, false);
+    if (box.IsVoid()) throw std::runtime_error("shape bounding box is void");
+    double xmin, ymin, xmax, ymax;
+    box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+}
+
+bool edge_matches_selector(const TopoDS_Edge& edge, const std::string& selector,
+                           double zmin, double zmax) {
+    if (selector.empty() || selector == "all") return true;
+    Bnd_Box box;
+    BRepBndLib::AddOptimal(edge, box, false, false);
+    if (box.IsVoid()) return false;
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    const double span_z = z1 - z0;
+    const double span_xy = std::hypot(x1 - x0, y1 - y0);
+    const double tol = std::max(1e-4, 1e-4 * (zmax - zmin));
+    if (selector == "top") {
+        return std::abs(z0 - zmax) <= tol && std::abs(z1 - zmax) <= tol;
+    }
+    if (selector == "bottom") {
+        return std::abs(z0 - zmin) <= tol && std::abs(z1 - zmin) <= tol;
+    }
+    if (selector == "vertical") {
+        return span_z > tol && span_xy <= tol;
+    }
+    throw std::invalid_argument("unsupported edge selector: " + selector);
+}
+
+GProp_GProps measure(const TopoDS_Shape& shape, const std::string& field);
+
+TopoDS_Shape apply_feature(const TopoDS_Shape& base_shape, GProp_GProps& props,
+                           const FeatureSpec& feat, const Vec3& local_origin_mm,
+                           const std::string& field) {
+    double zmin = 0.0, zmax = 0.0;
+    compute_shape_z_bounds(base_shape, zmin, zmax);
+    const double span_z = zmax - zmin;
+    if (span_z < min_thickness_mm)
+        throw std::runtime_error(field + " target solid has degenerate Z span");
+
+    auto compute_cut_z = [&](double& z_start, double& cut_h) {
+        const double margin = std::max(0.5, span_z * 0.1);
+        if (!feat.depth_mm.has_value()) {
+            z_start = zmin - margin;
+            cut_h = span_z + 2.0 * margin;
+            return;
+        }
+        const double d = *feat.depth_mm;
+        if (!std::isfinite(d) || d < min_thickness_mm)
+            throw std::invalid_argument(field + " depth_mm must be positive");
+        if (d >= span_z - 1e-9) {
+            z_start = zmin - margin;
+            cut_h = span_z + 2.0 * margin;
+            return;
+        }
+        if (feat.face == "top" || feat.face.empty()) {
+            z_start = zmax - d;
+            cut_h = d + margin;
+        } else if (feat.face == "bottom") {
+            z_start = zmin - margin;
+            cut_h = d + margin;
+        } else {
+            throw std::invalid_argument(field + " face must be top or bottom");
+        }
+    };
+
+    const double prev_vol = props.Mass();
+    TopoDS_Shape result;
+    if (feat.type == "hole" || feat.type == "slot_cut" || feat.type == "pocket") {
+        double z_start = 0.0, cut_h = 0.0;
+        compute_cut_z(z_start, cut_h);
+        TopoDS_Shape tool;
+        if (feat.type == "hole") {
+            tool = extrude_circle(feat.center_mm, feat.radius_mm, local_origin_mm, z_start, cut_h, field);
+        } else if (feat.type == "slot_cut") {
+            tool = extrude_slot(feat.start_mm, feat.end_mm, feat.width_mm, local_origin_mm, z_start, cut_h, field);
+        } else {
+            tool = extrude_at_z(feat.outline_mm, local_origin_mm, z_start, cut_h, field);
+        }
+        BRepAlgoAPI_Cut cut(base_shape, tool);
+        if (!cut.IsDone() || cut.Shape().IsNull() || !BRepCheck_Analyzer(cut.Shape()).IsValid())
+            throw std::runtime_error(field + " boolean cut failed");
+        result = cut.Shape();
+    } else if (feat.type == "fillet") {
+        if (!std::isfinite(feat.radius_mm) || feat.radius_mm < min_edge_length_mm)
+            throw std::invalid_argument(field + " fillet radius_mm must be positive");
+        BRepFilletAPI_MakeFillet mk(base_shape);
+        TopTools_IndexedMapOfShape edges;
+        TopExp::MapShapes(base_shape, TopAbs_EDGE, edges);
+        int selected = 0;
+        for (int i = 1; i <= edges.Extent(); ++i) {
+            const auto& e = TopoDS::Edge(edges(i));
+            if (edge_matches_selector(e, feat.edges, zmin, zmax)) {
+                mk.Add(feat.radius_mm, e);
+                ++selected;
+            }
+        }
+        if (selected == 0)
+            throw std::invalid_argument(field + " fillet matched zero edges for selector " + feat.edges);
+        mk.Build();
+        if (!mk.IsDone() || mk.Shape().IsNull() || !BRepCheck_Analyzer(mk.Shape()).IsValid())
+            throw std::runtime_error(field + " fillet failed (radius may exceed adjacent face limits)");
+        result = mk.Shape();
+    } else if (feat.type == "chamfer") {
+        if (!std::isfinite(feat.distance_mm) || feat.distance_mm < min_edge_length_mm)
+            throw std::invalid_argument(field + " chamfer distance_mm must be positive");
+        BRepFilletAPI_MakeChamfer mk(base_shape);
+        TopTools_IndexedMapOfShape edges;
+        TopExp::MapShapes(base_shape, TopAbs_EDGE, edges);
+        int selected = 0;
+        for (int i = 1; i <= edges.Extent(); ++i) {
+            const auto& e = TopoDS::Edge(edges(i));
+            if (edge_matches_selector(e, feat.edges, zmin, zmax)) {
+                mk.Add(feat.distance_mm, e);
+                ++selected;
+            }
+        }
+        if (selected == 0)
+            throw std::invalid_argument(field + " chamfer matched zero edges for selector " + feat.edges);
+        mk.Build();
+        if (!mk.IsDone() || mk.Shape().IsNull() || !BRepCheck_Analyzer(mk.Shape()).IsValid())
+            throw std::runtime_error(field + " chamfer failed (distance may exceed adjacent face limits)");
+        result = mk.Shape();
+    } else {
+        throw std::invalid_argument(field + " unsupported feature type: " + feat.type);
+    }
+
+    props = measure(result, field);
+    if (prev_vol - props.Mass() <= 64 * std::numeric_limits<double>::epsilon() * prev_vol)
+        throw std::runtime_error(field + " removes no measurable volume");
+    return result;
 }
 
 GProp_GProps measure(const TopoDS_Shape& shape, const std::string& field) {
@@ -228,6 +524,137 @@ MassProperties to_si(const GProp_GProps& props, double density) {
 }
 
 }  // namespace
+
+std::string base64_encode(std::string_view raw) {
+    static constexpr char kAlphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((raw.size() + 2) / 3) * 4);
+    std::size_t i = 0;
+    while (i + 3 <= raw.size()) {
+        const std::uint32_t v =
+            (static_cast<std::uint32_t>(static_cast<unsigned char>(raw[i])) << 16) |
+            (static_cast<std::uint32_t>(static_cast<unsigned char>(raw[i + 1])) << 8) |
+            static_cast<std::uint32_t>(static_cast<unsigned char>(raw[i + 2]));
+        out.push_back(kAlphabet[(v >> 18) & 0x3F]);
+        out.push_back(kAlphabet[(v >> 12) & 0x3F]);
+        out.push_back(kAlphabet[(v >> 6) & 0x3F]);
+        out.push_back(kAlphabet[v & 0x3F]);
+        i += 3;
+    }
+    const std::size_t rem = raw.size() - i;
+    if (rem == 1) {
+        const std::uint32_t v = static_cast<std::uint32_t>(static_cast<unsigned char>(raw[i])) << 16;
+        out.push_back(kAlphabet[(v >> 18) & 0x3F]);
+        out.push_back(kAlphabet[(v >> 12) & 0x3F]);
+        out.push_back('=');
+        out.push_back('=');
+    } else if (rem == 2) {
+        const std::uint32_t v =
+            (static_cast<std::uint32_t>(static_cast<unsigned char>(raw[i])) << 16) |
+            (static_cast<std::uint32_t>(static_cast<unsigned char>(raw[i + 1])) << 8);
+        out.push_back(kAlphabet[(v >> 18) & 0x3F]);
+        out.push_back(kAlphabet[(v >> 12) & 0x3F]);
+        out.push_back(kAlphabet[(v >> 6) & 0x3F]);
+        out.push_back('=');
+    }
+    return out;
+}
+
+std::string base64_decode(std::string_view encoded) {
+    if (encoded.empty() || (encoded.size() % 4) != 0)
+        throw std::invalid_argument("invalid base64 length");
+    auto val = [](unsigned char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    std::string out;
+    out.reserve((encoded.size() / 4) * 3);
+    for (std::size_t i = 0; i < encoded.size(); i += 4) {
+        const unsigned char c0 = static_cast<unsigned char>(encoded[i]);
+        const unsigned char c1 = static_cast<unsigned char>(encoded[i + 1]);
+        const unsigned char c2 = static_cast<unsigned char>(encoded[i + 2]);
+        const unsigned char c3 = static_cast<unsigned char>(encoded[i + 3]);
+        const int v0 = val(c0), v1 = val(c1);
+        if (v0 < 0 || v1 < 0) throw std::invalid_argument("invalid base64 character");
+        if (c2 == '=' && c3 == '=') {
+            if (i + 4 != encoded.size()) throw std::invalid_argument("unexpected base64 padding");
+            out.push_back(static_cast<char>((v0 << 2) | (v1 >> 4)));
+        } else if (c3 == '=') {
+            if (i + 4 != encoded.size()) throw std::invalid_argument("unexpected base64 padding");
+            const int v2 = val(c2);
+            if (v2 < 0) throw std::invalid_argument("invalid base64 character");
+            out.push_back(static_cast<char>((v0 << 2) | (v1 >> 4)));
+            out.push_back(static_cast<char>(((v1 & 0x0F) << 4) | (v2 >> 2)));
+        } else {
+            const int v2 = val(c2), v3 = val(c3);
+            if (v2 < 0 || v3 < 0) throw std::invalid_argument("invalid base64 character");
+            out.push_back(static_cast<char>((v0 << 2) | (v1 >> 4)));
+            out.push_back(static_cast<char>(((v1 & 0x0F) << 4) | (v2 >> 2)));
+            out.push_back(static_cast<char>(((v2 & 0x03) << 6) | v3));
+        }
+    }
+    return out;
+}
+
+gp_Trsf pose_rotation_trsf(const Pose& pose) {
+    const auto xyz = pose_effective_xyz_deg(pose);
+    const double rx = std::remainder(xyz[0], 360.0);
+    const double ry = std::remainder(xyz[1], 360.0);
+    const double rz = std::remainder(xyz[2], 360.0);
+    gp_Trsf trsf;
+    if (rx == 0.0 && ry == 0.0) {
+        if (rz != 0.0) {
+            trsf.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)),
+                             rz * (std::numbers::pi / 180.0));
+        }
+        return trsf;
+    }
+    gp_Trsf tx, ty, tz;
+    if (rx != 0.0)
+        tx.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(1.0, 0.0, 0.0)), rx * (std::numbers::pi / 180.0));
+    if (ry != 0.0)
+        ty.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 1.0, 0.0)), ry * (std::numbers::pi / 180.0));
+    if (rz != 0.0)
+        tz.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), rz * (std::numbers::pi / 180.0));
+    // Matches pose_rotate_vec: R = Rz * Ry * Rx
+    trsf = tz;
+    trsf.Multiply(ty);
+    trsf.Multiply(tx);
+    return trsf;
+}
+
+gp_Trsf pose_full_trsf_mm(const Pose& pose) {
+    gp_Trsf trans;
+    trans.SetTranslation(gp_Vec(pose.position_mm[0], pose.position_mm[1], pose.position_mm[2]));
+    trans.Multiply(pose_rotation_trsf(pose));
+    return trans;
+}
+
+std::string serialize_shape_brep_base64(const TopoDS_Shape& shape) {
+    if (shape.IsNull()) throw std::invalid_argument("cannot serialize null OCCT shape");
+    std::ostringstream oss(std::ios::binary);
+    BRepTools::Write(shape, oss, /*withTriangles=*/false, /*withNormals=*/false,
+                     TopTools_FormatVersion_VERSION_3);
+    const std::string raw = oss.str();
+    if (raw.empty()) throw std::runtime_error("OCCT BRepTools::Write produced empty output");
+    return base64_encode(raw);
+}
+
+TopoDS_Shape deserialize_shape_brep_base64(std::string_view encoded, const std::string& field) {
+    const std::string raw = base64_decode(encoded);
+    std::istringstream iss(raw, std::ios::binary);
+    TopoDS_Shape shape;
+    BRep_Builder builder;
+    BRepTools::Read(shape, iss, builder);
+    if (shape.IsNull() || !BRepCheck_Analyzer(shape).IsValid())
+        throw std::invalid_argument(field + " contains invalid or corrupt OCCT B-Rep data");
+    return shape;
+}
 
 void validate_simple_polygon(const Outline& points, const Vec3& origin_mm, const std::string& field) {
     const auto count = open_vertex_count(points);
@@ -354,6 +781,17 @@ bool point_in_polygon_strict(const Outline& poly, double x_mm, double y_mm, doub
 }
 
 bool point_in_part_strict(const Part& part, double x_mm, double y_mm, double margin_mm) {
+    if (part.brep_data.has_value() || !part.profile.type.empty() || !part.features.empty() || part.workplane.active) {
+        try {
+            Vec3 origin_mm{};
+            TopoDS_Shape shape = build_part_shape_occt(part, origin_mm, /*world_placed=*/true);
+            const Vec3 w = pose_local_to_world_mm(part.pose, {x_mm, y_mm, 0.0});
+            BRepClass3d_SolidClassifier clf(shape, gp_Pnt(w[0], w[1], w[2]), std::max(1e-7, margin_mm));
+            return clf.State() == TopAbs_IN;
+        } catch (...) {
+            return false;
+        }
+    }
     if (!point_in_polygon_strict(part.outline_mm, x_mm, y_mm, margin_mm)) return false;
     for (const auto& cut : part.cuts_mm) {
         const auto count = open_vertex_count(cut);
@@ -374,45 +812,125 @@ bool point_in_part_strict(const Part& part, double x_mm, double y_mm, double mar
     return true;
 }
 
+TopoDS_Shape build_part_shape_occt(const Part& part, Vec3& origin_mm_out, bool world_placed) {
+    std::string field = part.brep_data.has_value() ? "brep_data" : "outline_mm";
+    const auto local_origin_mm = profile_origin_mm(part);
+    TopoDS_Shape shape;
+    if (part.brep_data.has_value()) {
+        shape = deserialize_shape_brep_base64(*part.brep_data, field);
+    } else if (part.profile.type.empty() || part.profile.type == "polygon") {
+        const auto& pts = part.profile.type == "polygon" ? part.profile.points_mm : part.outline_mm;
+        shape = extrude(pts, local_origin_mm, part.thickness_mm, field);
+    } else if (part.profile.type == "circle") {
+        field = "profile";
+        shape = extrude_circle(part.profile.center_mm, part.profile.radius_mm, local_origin_mm,
+                               -part.thickness_mm / 2.0, part.thickness_mm, field);
+    } else if (part.profile.type == "slot") {
+        field = "profile";
+        shape = extrude_slot(part.profile.start_mm, part.profile.end_mm, part.profile.width_mm,
+                             local_origin_mm, -part.thickness_mm / 2.0, part.thickness_mm, field);
+    } else if (part.profile.type == "sketch") {
+        field = "profile";
+        shape = extrude_sketch(part.profile.segments, local_origin_mm,
+                               -part.thickness_mm / 2.0, part.thickness_mm, field);
+    } else {
+        throw std::invalid_argument("unsupported profile.type: " + part.profile.type);
+    }
+
+    auto props = measure(shape, field);
+    for (std::size_t i = 0; i < part.cuts_mm.size(); ++i) {
+        field = "cuts_mm[" + std::to_string(i) + "]";
+        auto tool = extrude(part.cuts_mm[i], local_origin_mm, part.thickness_mm, field);
+        BRepAlgoAPI_Cut cut(shape, tool);
+        if (!cut.IsDone() || cut.Shape().IsNull() || !BRepCheck_Analyzer(cut.Shape()).IsValid())
+            throw std::runtime_error(field + " boolean subtraction failed");
+        shape = cut.Shape();
+        const double previous = props.Mass();
+        props = measure(shape, field);
+        if (previous - props.Mass() <= 64 * std::numeric_limits<double>::epsilon() * previous)
+            throw std::runtime_error(field + " removes no measurable volume");
+    }
+    for (std::size_t i = 0; i < part.features.size(); ++i) {
+        field = "features[" + std::to_string(i) + "]";
+        shape = apply_feature(shape, props, part.features[i], local_origin_mm, field);
+    }
+
+    Vec3 effective_local_origin_mm = local_origin_mm;
+    if (part.workplane.active) {
+        field = "workplane";
+        const double pre_wp_vol = props.Mass();
+        const gp_Ax3 standard_ax;
+        const gp_Ax3 target_ax(
+            gp_Pnt(part.workplane.origin_mm[0], part.workplane.origin_mm[1], part.workplane.origin_mm[2]),
+            gp_Dir(part.workplane.normal[0], part.workplane.normal[1], part.workplane.normal[2]),
+            gp_Dir(part.workplane.x_axis[0], part.workplane.x_axis[1], part.workplane.x_axis[2]));
+        gp_Trsf wp_trsf;
+        wp_trsf.SetDisplacement(standard_ax, target_ax);
+        // Move sketch local origin along the workplane so origin tracks the plane placement.
+        gp_Pnt mapped_origin(local_origin_mm[0], local_origin_mm[1], local_origin_mm[2]);
+        mapped_origin.Transform(wp_trsf);
+        effective_local_origin_mm = {mapped_origin.X(), mapped_origin.Y(), mapped_origin.Z()};
+        // Keep shape centered at effective_local_origin_mm before world pose transform.
+        gp_Trsf wp_rot;
+        wp_rot.SetDisplacement(
+            gp_Ax3(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0), gp_Dir(1.0, 0.0, 0.0)),
+            gp_Ax3(gp_Pnt(0.0, 0.0, 0.0),
+                   gp_Dir(part.workplane.normal[0], part.workplane.normal[1], part.workplane.normal[2]),
+                   gp_Dir(part.workplane.x_axis[0], part.workplane.x_axis[1], part.workplane.x_axis[2])));
+        BRepBuilderAPI_Transform wp_xform(shape, wp_rot, true);
+        if (!wp_xform.IsDone() || wp_xform.Shape().IsNull() || !BRepCheck_Analyzer(wp_xform.Shape()).IsValid())
+            throw std::runtime_error("workplane transform produced invalid B-Rep");
+        shape = wp_xform.Shape();
+        props = measure(shape, field);
+        if (std::abs(props.Mass() - pre_wp_vol) > 1e-7 * std::max(1.0, pre_wp_vol))
+            throw std::runtime_error("workplane transform altered solid volume beyond tolerance");
+    }
+
+    const double local_vol_mm3 = props.Mass();
+    const auto world_origin_mm = pose_local_to_world_mm(part.pose, effective_local_origin_mm);
+    for (double c : world_origin_mm) {
+        if (!std::isfinite(c)) throw std::invalid_argument("pose overflows world coordinates");
+    }
+    const auto xyz = pose_effective_xyz_deg(part.pose);
+    const bool has_rot = std::remainder(xyz[0], 360.0) != 0.0 ||
+                         std::remainder(xyz[1], 360.0) != 0.0 ||
+                         std::remainder(xyz[2], 360.0) != 0.0;
+    if (has_rot) {
+        field = "pose";
+        const gp_Trsf rot = pose_rotation_trsf(part.pose);
+        BRepBuilderAPI_Transform xform(shape, rot, true);
+        if (!xform.IsDone() || xform.Shape().IsNull() || !BRepCheck_Analyzer(xform.Shape()).IsValid())
+            throw std::runtime_error("pose rotation produced invalid B-Rep");
+        shape = xform.Shape();
+        props = measure(shape, field);
+        if (std::abs(props.Mass() - local_vol_mm3) > 1e-7 * std::max(1.0, local_vol_mm3))
+            throw std::runtime_error("pose rotation altered solid volume beyond tolerance");
+    }
+
+    origin_mm_out = world_origin_mm;
+    if (world_placed && (world_origin_mm[0] != 0.0 || world_origin_mm[1] != 0.0 || world_origin_mm[2] != 0.0)) {
+        gp_Trsf trans;
+        trans.SetTranslation(gp_Vec(world_origin_mm[0], world_origin_mm[1], world_origin_mm[2]));
+        BRepBuilderAPI_Transform placed(shape, trans, true);
+        if (!placed.IsDone() || placed.Shape().IsNull())
+            throw std::runtime_error("world placement transform failed");
+        shape = placed.Shape();
+    }
+    return shape;
+}
+
 MassProperties compile_geometry(const Part& part, Mesh* mesh, GeometryTimings* timings) {
-    std::string field = "outline_mm";
+    std::string field = part.brep_data.has_value() ? "brep_data" : "outline_mm";
     try {
         const auto t0 = Clock::now();
-        const auto local_origin_mm = sketch_origin_mm(part.outline_mm);
-        auto shape = extrude(part.outline_mm, local_origin_mm, part.thickness_mm, field);
+        Vec3 world_origin_mm{};
+        TopoDS_Shape shape = build_part_shape_occt(part, world_origin_mm, /*world_placed=*/false);
         auto props = measure(shape, field);
-        for (std::size_t i = 0; i < part.cuts_mm.size(); ++i) {
-            field = "cuts_mm[" + std::to_string(i) + "]";
-            auto tool = extrude(part.cuts_mm[i], local_origin_mm, part.thickness_mm, field);
-            BRepAlgoAPI_Cut cut(shape, tool);
-            if (!cut.IsDone() || cut.Shape().IsNull() || !BRepCheck_Analyzer(cut.Shape()).IsValid())
-                throw std::runtime_error(field + " boolean subtraction failed");
-            shape = cut.Shape();
-            const double previous = props.Mass();
-            props = measure(shape, field);
-            // Touching a boundary can change topology without removing any material.
-            if (previous - props.Mass() <= 64 * std::numeric_limits<double>::epsilon() * previous)
-                throw std::runtime_error(field + " removes no measurable volume");
-        }
-        const double local_vol_mm3 = props.Mass();
-        double com_err_m = com_input_error_m(part, local_origin_mm, props);
-        const auto world_origin_mm = pose_local_to_world_mm(part.pose, local_origin_mm);
-        for (double c : world_origin_mm) {
-            if (!std::isfinite(c)) throw std::invalid_argument("pose overflows world coordinates");
-        }
-        const double rem_deg = std::remainder(part.pose.rotation_deg, 360.0);
-        if (rem_deg != 0.0) {
-            field = "pose";
-            gp_Trsf rot;
-            rot.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)),
-                            rem_deg * (std::numbers::pi / 180.0));
-            BRepBuilderAPI_Transform xform(shape, rot, true);
-            if (!xform.IsDone() || xform.Shape().IsNull() || !BRepCheck_Analyzer(xform.Shape()).IsValid())
-                throw std::runtime_error("pose rotation produced invalid B-Rep");
-            shape = xform.Shape();
-            props = measure(shape, field);
-            if (std::abs(props.Mass() - local_vol_mm3) > 1e-7 * std::max(1.0, local_vol_mm3))
-                throw std::runtime_error("pose rotation altered solid volume beyond tolerance");
+
+        double com_err_m = 0.0;
+        const auto local_origin_mm = profile_origin_mm(part);
+        if (!part.brep_data.has_value() && part.profile.type.empty() && !part.workplane.active && !pose_is_3d_tilted(part.pose)) {
+            com_err_m = com_input_error_m(part, local_origin_mm, props);
         }
         if (part.pose.explicit_in_json) {
             double pose_err_mm = 0.0;
@@ -426,7 +944,13 @@ MassProperties compile_geometry(const Part& part, Mesh* mesh, GeometryTimings* t
         const auto t1 = Clock::now();
         if (timings) timings->occt_build_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         if (mesh) {
-            *mesh = triangulate(shape, part.thickness_mm);
+            double mesh_scale_ref = part.thickness_mm;
+            if (mesh_scale_ref < min_thickness_mm) {
+                double z0 = 0.0, z1 = 0.0;
+                compute_shape_z_bounds(shape, z0, z1);
+                mesh_scale_ref = std::max(min_thickness_mm, z1 - z0);
+            }
+            *mesh = triangulate(shape, mesh_scale_ref);
             const auto t2 = Clock::now();
             if (timings) timings->occt_mesh_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
         }

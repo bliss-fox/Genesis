@@ -379,11 +379,101 @@ PreparedPartCommit History::prepare_set_bom(const View& base, const json& bom_do
     return PreparedPartCommit{std::move(impl)};
 }
 
+PreparedPartCommit History::prepare_add_parts(const View& base,
+                                              const std::vector<json>& part_designs,
+                                              CompileTimings* timings) const {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    if (part_designs.empty())
+        throw std::invalid_argument("prepare_add_parts requires at least one part");
+
+    if (timings) *timings = CompileTimings{};
+    auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->owner = state;
+    impl->base = base;
+    impl->successor = std::make_shared<State>(*state);
+    auto& after = *impl->successor;
+
+    State::Entry next;
+    next.state = DesignState::assembly;
+    next.input = state->current_entry.input;
+    next.parts = state->current_entry.parts;
+    next.frame_part_id = state->current_entry.frame_part_id;
+    next.connections = state->current_entry.connections;
+    next.drive = state->current_entry.drive;
+    next.load = state->current_entry.load;
+
+    std::size_t geom_rev = state->geom_serial;
+    std::size_t next_serial = state->part_serial;
+    for (const auto& raw_part : part_designs) {
+        json pdoc = raw_part;
+        if (!pdoc.is_object())
+            throw std::invalid_argument("part_designs element must be a JSON object");
+        std::string pid;
+        if (pdoc.contains("id") && pdoc.at("id").is_string() && !pdoc.at("id").get<std::string>().empty()) {
+            pid = pdoc.at("id").get<std::string>();
+            if (after.issued_part_ids.contains(pid)) {
+                do {
+                    ++next_serial;
+                    pid = "part-" + std::to_string(next_serial);
+                } while (after.issued_part_ids.contains(pid));
+                pdoc["id"] = pid;
+            }
+        } else {
+            do {
+                ++next_serial;
+                pid = "part-" + std::to_string(next_serial);
+            } while (after.issued_part_ids.contains(pid));
+            pdoc["id"] = pid;
+        }
+        ++geom_rev;
+        auto compiled = compile_part_artifact(pdoc, geom_rev, timings);
+        after.issued_part_ids.insert(compiled->part.id);
+        next_serial = std::max(next_serial, State::parse_serial(compiled->part.id, "part-"));
+        next.parts.push_back(std::move(compiled));
+    }
+    next.geometry_revision = geom_rev;
+
+    json parts_arr = json::array();
+    for (const auto& cp : next.parts) parts_arr.push_back(cp->part_json);
+    json next_design{
+        {"parts", std::move(parts_arr)},
+        {"frame_part_id", next.frame_part_id.empty() ? json(nullptr) : json(next.frame_part_id)}
+    };
+    if (state->current_entry.state == DesignState::assembly &&
+        state->current_entry.input.at("design").contains("bom")) {
+        next_design["bom"] = state->current_entry.input.at("design").at("bom");
+    }
+    if (!next.connections.empty()) {
+        next_design["connections"] = connections_to_json_array(next.connections);
+    }
+    attach_power_load_to_design(next_design, next.drive, next.load);
+    next.input["design"] = std::move(next_design);
+
+    after.future.clear();
+    after.commit_entry(std::move(next), after.past);
+    after.geom_serial = geom_rev;
+    after.part_serial = next_serial;
+    impl->view = after.current;
+    return PreparedPartCommit{std::move(impl)};
+}
+
 void History::add_part(const View& base, const json& part_design, CompileTimings* timings) {
     if (!state || !base || base != current())
         throw std::invalid_argument("stale design base");
     auto candidate = prepare_part_view(part_design, state->current_entry.input, timings);
     publish_part_commit(prepare_add_part(base, candidate));
+}
+
+std::vector<std::string> History::add_parts(const View& base,
+                                            const std::vector<json>& part_designs,
+                                            CompileTimings* timings) {
+    const std::size_t before = base ? view_part_count(base) : 0;
+    auto prepared = prepare_add_parts(base, part_designs, timings);
+    publish_part_commit(prepared);
+    const auto all_ids = view_part_ids(current());
+    if (all_ids.size() <= before) return {};
+    return std::vector<std::string>(all_ids.begin() + static_cast<std::ptrdiff_t>(before), all_ids.end());
 }
 
 std::string History::duplicate_part(const View& base, const std::string& source_part_id,
