@@ -11,14 +11,9 @@ import hashlib
 import json
 import math
 from pathlib import Path
-import sys
-
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-
-from recheck_m26 import (  # noqa: E402
+from physics_reference import (
     analytical_m1_rotor,
     analytical_prism_posed,
     compare_series,

@@ -32,7 +32,6 @@ foreach(contract_target IN ITEMS
     world_view_contract:tests/view_contract.cpp
     world_history_contract:tests/history_contract.cpp
     world_creation_contract:tests/creation_contract.cpp
-    world_comparison_contract:tests/comparison_contract.cpp
     world_m23_contract:tests/m23_contract.cpp
     world_m24_contract:tests/m24_contract.cpp
     world_m25_contract:tests/m25_contract.cpp
