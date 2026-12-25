@@ -235,6 +235,7 @@ void Client::begin_new_connection() {
     ui.base = design;
     ui.generation = generation;
     ui.type = "revolute";
+    ui.axis = {0.0, 0.0, 1.0};
     ui.part_a_id = a_id;
     ui.part_b_id = b_id;
     ui.local_anchor_a_mm = default_local_anchor_for_part(design, a_id);
@@ -275,6 +276,11 @@ void Client::begin_edit_connection(const std::string& conn_id) {
     ui.base = design;
     ui.generation = generation;
     ui.type = target->at("type").get<std::string>();
+    if (target->contains("axis") && target->at("axis").is_array() && target->at("axis").size() == 3) {
+        ui.axis = target->at("axis").get<XYZ>();
+    } else {
+        ui.axis = (ui.type == "prismatic") ? XYZ{1.0, 0.0, 0.0} : XYZ{0.0, 0.0, 1.0};
+    }
     ui.part_a_id = target->at("part_a_id").get<std::string>();
     ui.part_b_id = target->at("part_b_id").get<std::string>();
     ui.local_anchor_a_mm = target->at("local_anchor_a_mm").get<XYZ>();
@@ -317,11 +323,13 @@ void Client::confirm_connection_edit() {
         {"type", ui.type},
         {"part_a_id", ui.part_a_id},
         {"part_b_id", ui.part_b_id},
-        {"local_anchor_a_mm", {ui.local_anchor_a_mm[0], ui.local_anchor_a_mm[1], 0.0}},
-        {"local_anchor_b_mm", {ui.local_anchor_b_mm[0], ui.local_anchor_b_mm[1], 0.0}}
+        {"local_anchor_a_mm", {ui.local_anchor_a_mm[0], ui.local_anchor_a_mm[1], ui.local_anchor_a_mm[2]}},
+        {"local_anchor_b_mm", {ui.local_anchor_b_mm[0], ui.local_anchor_b_mm[1], ui.local_anchor_b_mm[2]}}
     };
     if (ui.type == "revolute") {
         conn_doc["axis"] = {0.0, 0.0, 1.0};
+    } else if (ui.type == "prismatic" || ui.type == "cylindrical") {
+        conn_doc["axis"] = {ui.axis[0], ui.axis[1], ui.axis[2]};
     }
 
     world::AddConnectionOptions opts{};
@@ -547,10 +555,27 @@ bool Client::connection_pointer_down(HWND, POINT pos, Overlay hit, Clock::time_p
         return true;
     }
     case Overlay::conn_type_revolute:
-        if (ui.editing) { ui.type = "revolute"; ui.error.clear(); }
+        if (ui.editing) { ui.type = "revolute"; ui.axis = {0.0, 0.0, 1.0}; ui.error.clear(); }
         return true;
     case Overlay::conn_type_fixed:
         if (ui.editing) { ui.type = "fixed"; ui.error.clear(); }
+        return true;
+    case Overlay::conn_type_prismatic:
+        if (ui.editing) { ui.type = "prismatic"; ui.axis = {1.0, 0.0, 0.0}; ui.error.clear(); }
+        return true;
+    case Overlay::conn_type_cylindrical:
+        if (ui.editing) { ui.type = "cylindrical"; ui.axis = {0.0, 0.0, 1.0}; ui.error.clear(); }
+        return true;
+    case Overlay::conn_type_spherical:
+        if (ui.editing) { ui.type = "spherical"; ui.error.clear(); }
+        return true;
+    case Overlay::conn_cycle_axis:
+        if (ui.editing && (ui.type == "prismatic" || ui.type == "cylindrical")) {
+            if (std::abs(ui.axis[0]) > 0.5) ui.axis = {0.0, 1.0, 0.0};
+            else if (std::abs(ui.axis[1]) > 0.5) ui.axis = {0.0, 0.0, 1.0};
+            else ui.axis = {1.0, 0.0, 0.0};
+            ui.error.clear();
+        }
         return true;
     case Overlay::conn_cycle_part_a:
     case Overlay::conn_cycle_part_b: {

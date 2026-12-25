@@ -46,24 +46,21 @@ flowchart LR
 
 ---
 
-### Stage 2：真实多体物理——接触、摩擦与完整机械运动副（下一阶段）
+### Stage 2：真实多体物理——接触、摩擦与完整机械运动副（已完成 · [ADR-025](DECISIONS.md#adr-025)）
 
 **目标**：从“无碰撞平面理想连杆”跃迁为能处理真实撞击、限位、推料、摩擦夹持与常见传动的通用多体物理引擎。
 
-- **Chrono 接触与干摩擦求解路径**
-  - 针对当前 `SparseQR + HHT` 无法解单边接触互补问题的局限，引入接触求解路径（优先对比 `ChSystemNSC` + `ChSolverPSOR` / `ChSolverBarzilaiBorwein` + `EULER_IMPLICIT_LINEARIZED` + `ChCollisionSystem::Type::BULLET` 与 `ChSystemSMC`，按需启用 `CH_USE_BULLET_DOUBLE=ON` 保障毫米级接触精度）；
-  - 从 OCCT B-Rep 自动派生凸分解/三角网格碰撞体，为零件增加库仑静/动摩擦系数与恢复系数材料属性；
-  - 建立无窗物理基准回归：硬挡块撞击、斜面滑动摩擦阈值、滑块推料与夹爪摩擦夹持。
-- **核心运动副与传动元件**
-  - 接入移动副（`ChLinkLockPrismatic`）、圆柱副、球副、线性/扭转弹簧阻尼（`ChLinkTSDA`/`ChLinkRSDA`）与行程硬限位；
-  - 接入齿轮、丝杠、同步带传动耦合以及速度-转矩包络曲线电机；
-  - 在 3D 装配模式下解除当前对每件活动体施加的 `ChLinkMateGeneric` XY 平面锁死。
-
-**验收判据**：无窗测试对照解析解与独立积分器验证移动副、弹簧阻尼、斜面临界摩擦角、挡块碰撞恢复及齿轮传动比，并保持能量/约束诊断诚实可靠。
+- **Chrono 双精度接触与干摩擦求解路径**（已完成）
+  - 已在 `scripts/build_world.ps1` 中以 `-DCH_USE_BULLET_DOUBLE=ON` 构建 `Chrono_core.dll`，在 `native/world/src/dynamics_3d.cpp` 中落地 `ChSystemNSC`（`chrono_sparse_qr`/`chrono_bb`/`chrono_psor` + `EULER_IMPLICIT_LINEARIZED`）与 `ChSystemSMC`（`chrono_smc`）双接触求解路径；
+  - 已实现从 OCCT 几何确定性派生精确 Box/Cylinder/ConvexHull/TriangleMesh 碰撞体、强制 `contact_material.source` 溯源与共副窄相自碰过滤；
+  - 无窗解析基准套件 `tests/test_stage2_physics.py` 全绿验证：斜面静摩擦自锁与动摩擦加速解析解、硬挡块碰撞（NSC 与 SMC 均零穿透）、推杆摩擦推料断能减速，以及高/低摩擦双爪夹持工件抗重力举升与滑落对照。
+- **核心运动副、弹簧、传动耦合、电机曲线与 3D 自由动力学**（已完成）
+  - 已接入移动副（`ChLinkLockPrismatic`）、圆柱副（`ChLinkLockCylindrical`）、球副（`ChLinkLockSpherical`）、`limits_mm`/`limits_deg` 行程硬限位、线性/扭转弹簧阻尼（`ChLinkTSDA` + 无跳变 `TorsionalSpringLoad3D`）、齿轮/同步带/丝杠耦合（`ChShaft` + `ChShaftsGear`）、线性推力/阻尼与直流/分段速度-转矩包络曲线；
+  - 已在 3D 模式下解除 XY 平面锁，升级 `genesis.work` v6 存档，并在 `Genesis.exe` 连接面板接入移动/圆柱/球副与 X/Y/Z 轴向切换（全量 186 条回归零失败）。
 
 ---
 
-### Stage 3：现代 CAD/CAE 工作区 UI（彻底淘汰手写 HUD 与旧单件代码）
+### Stage 3：现代 CAD/CAE 工作区 UI（下一阶段 · 彻底淘汰手写 HUD 与旧单件代码）
 
 **目标**：以直观、可发现的现代工程界面取代手写文本 HUD 与 15+ 快捷键盲记，同时彻底清理遗留单件子系统。
 

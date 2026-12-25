@@ -19,7 +19,8 @@ struct ConnectionUi {
     world::View base;
     int generation = 0;
 
-    std::string type = "revolute"; // "revolute" | "fixed"
+    std::string type = "revolute"; // "revolute" | "fixed" | "prismatic" | "cylindrical" | "spherical"
+    XYZ axis{0.0, 0.0, 1.0};
     std::string part_a_id;
     std::string part_b_id;
     XYZ local_anchor_a_mm{0.0, 0.0, 0.0};

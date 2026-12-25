@@ -343,8 +343,13 @@ void Client::compose_top_left(HudFrame& f) {
                     const bool sel = (ui.selected_conn_id == cid);
                     panel(Overlay::conn_row_select, px0 + 12.f, cy, pw - 24.f, 34.f,
                           sel ? Color(40, 74, 92) : (inv ? Color(68, 32, 36) : Color(25, 38, 50)), 4, cid);
+                    const std::wstring type_tag =
+                        (ctype == "fixed") ? L"  [固定]" :
+                        (ctype == "prismatic") ? L"  [移动]" :
+                        (ctype == "cylindrical") ? L"  [圆柱]" :
+                        (ctype == "spherical") ? L"  [球铰]" : L"  [旋转]";
                     text(px0 + 20.f, cy + 11.f,
-                         wide(cid) + (ctype == "fixed" ? L"  [固定]" : L"  [旋转]") + (inv ? L"  已失效!" : L""),
+                         wide(cid) + type_tag + (inv ? L"  已失效!" : L""),
                          12, inv ? danger : (sel ? amber : white));
                     text(px0 + 20.f, cy + 25.f, wide(pa + " <-> " + pb), 11, muted, mono);
                     cy += 38.f;
@@ -361,17 +366,39 @@ void Client::compose_top_left(HudFrame& f) {
                         : (ui.is_new ? L"✓ 两点就绪 · 按 Enter 确认（可重选）" : (L"修改/重选 " + wide(ui.editing_conn_id)))));
             text(px0 + 14.f, cy + 8.f, step_hint, 12, (ui.picked_overlap || ui.pick_target == 0) ? mint : amber);
             cy += 24.f;
-            // Type buttons
+            // Type buttons (row 1: revolute / fixed; row 2: prismatic / cylindrical / spherical)
             const float halfw = (pw - 30.f) * 0.5f;
-            panel(Overlay::conn_type_revolute, px0 + 12.f, cy, halfw, 26.f,
+            panel(Overlay::conn_type_revolute, px0 + 12.f, cy, halfw, 24.f,
                   ui.type == "revolute" ? mint : Color(31, 49, 64), 4);
-            text(px0 + 12.f + halfw * 0.5f, cy + 13.f, L"旋转副 (R)", 12,
+            text(px0 + 12.f + halfw * 0.5f, cy + 12.f, L"旋转副 (R)", 12,
                  ui.type == "revolute" ? ink : white, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::conn_type_fixed, px0 + 18.f + halfw, cy, halfw, 26.f,
+            panel(Overlay::conn_type_fixed, px0 + 18.f + halfw, cy, halfw, 24.f,
                   ui.type == "fixed" ? blue : Color(31, 49, 64), 4);
-            text(px0 + 18.f + halfw * 1.5f, cy + 13.f, L"固定连接 (X)", 12,
+            text(px0 + 18.f + halfw * 1.5f, cy + 12.f, L"固定连接 (X)", 12,
                  ui.type == "fixed" ? ink : white, chinese, wi::font::WIFALIGN_CENTER);
-            cy += 34.f;
+            cy += 28.f;
+            const float thirdw = (pw - 36.f) / 3.f;
+            panel(Overlay::conn_type_prismatic, px0 + 12.f, cy, thirdw, 24.f,
+                  ui.type == "prismatic" ? mint : Color(31, 49, 64), 4);
+            text(px0 + 12.f + thirdw * 0.5f, cy + 12.f, L"移动副", 11,
+                 ui.type == "prismatic" ? ink : white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::conn_type_cylindrical, px0 + 18.f + thirdw, cy, thirdw, 24.f,
+                  ui.type == "cylindrical" ? mint : Color(31, 49, 64), 4);
+            text(px0 + 18.f + thirdw * 1.5f, cy + 12.f, L"圆柱副", 11,
+                 ui.type == "cylindrical" ? ink : white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::conn_type_spherical, px0 + 24.f + thirdw * 2.f, cy, thirdw, 24.f,
+                  ui.type == "spherical" ? mint : Color(31, 49, 64), 4);
+            text(px0 + 24.f + thirdw * 2.5f, cy + 12.f, L"球铰", 11,
+                 ui.type == "spherical" ? ink : white, chinese, wi::font::WIFALIGN_CENTER);
+            cy += 28.f;
+            if (ui.type == "prismatic" || ui.type == "cylindrical") {
+                const wchar_t* ax_lbl = (std::abs(ui.axis[0]) > 0.5) ? L"轴向：X [1,0,0]（点击切换）"
+                                      : (std::abs(ui.axis[1]) > 0.5) ? L"轴向：Y [0,1,0]（点击切换）"
+                                      : L"轴向：Z [0,0,1]（点击切换）";
+                panel(Overlay::conn_cycle_axis, px0 + 12.f, cy, pw - 24.f, 24.f, Color(34, 62, 82), 4);
+                text(px0 + 20.f, cy + 12.f, ax_lbl, 11, mint);
+                cy += 28.f;
+            }
 
             // Part A + Anchor A
             panel(Overlay::conn_cycle_part_a, px0 + 12.f, cy, pw - 24.f, 26.f, Color(31, 49, 64), 4);

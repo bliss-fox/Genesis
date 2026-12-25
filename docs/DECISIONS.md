@@ -142,3 +142,26 @@
      - 严格守住红线 2：在 Stage 2 解除平面 Chrono 约束前，对任意存在非平面 3D 倾角或倾斜工作平面的零件，平面动力学求解入口显式报错拒绝，严禁静默压扁为 2D 平面误算。
   4. **`genesis.work` v5 向后兼容升级**：仅当作品包含 Stage 1 字段（`brep_data`/`profile`/`features`/`workplane`/3D `rotation_xyz_deg`）时写为 v5，旧设计继续写出 v1–v4；读取器完整兼容 v1–v5 并保留全量 SHA-256 指纹与从零 OCCT 重建。
   5. **客户端直达交互**：在 `Genesis.exe` 中新增 `Ctrl+I` 导入 STEP（单次原子撤销事务 `History::add_parts`）、`Ctrl+E` 导出 STEP/glTF/STL、曲面平滑法向着色，以及零件编辑模式（`G`）内的 Z 高度 / RX-RY 倾角与 `+打孔` / `+圆角` / `+倒角` / `撤特征` 编辑入口。
+
+### ADR-025
+- **标题**：Part II Stage 2 —— 真实三维多体物理：Bullet 双精度接触/库仑摩擦、五类运动副、弹簧/传动耦合、速度-转矩包络与 `genesis.work` v6
+- **状态**：已实施（2026-12-25）
+- **背景**：Stage 1 完成 CAD 互通与 3D 建形后，动力学层仍受限于 `SparseQR + HHT` 平面 XY 刚体（每件锁出面 3 DOF），无法模拟撞击碰撞、干摩擦夹持/推料、直线滑台、行程硬限位、弹性储能、齿轮/同步带/丝杠传动或真实 3D 自由运动。
+- **决策**：
+  1. **保留既有平面路径，独立引入三维多体引擎（`native/world/src/dynamics_3d.cpp`）**：
+     - 既有纯平面 `fixed`/`revolute` 装配仍走 `release_assembly`（`SparseQR + HHT` + 平面锁），零回归风险；
+     - 凡启用 `design.mode == "3d"`、碰撞接触（`contacts`）、新运动副（`prismatic`/`cylindrical`/`spherical`）、行程限位（`limits_mm`/`limits_deg`）、弹簧（`springs`）、传动耦合（`couplings`）、多路驱动/负载、线性推力/阻尼、电机速度-转矩曲线或非默认求解器的装配，自动派发至完整 6-DOF 无平面锁的 `release_assembly_3d`。
+  2. **双精度 Bullet 碰撞与双接触框架（NSC + SMC）**：
+     - 在 `scripts/build_world.ps1` 中以 `-DCH_USE_BULLET_DOUBLE=ON`（`BT_USE_DOUBLE_PRECISION`）编译 `Chrono_core.dll`，保障毫米级接触精度；
+     - 按需切换 `ChSystemNSC`（光滑无接触/限位用 `CheckedQR3D + HHT`；接触或硬限位自动切 `ChSolverBB` 或显式选 `ChSolverPSOR` + `EULER_IMPLICIT_LINEARIZED`）与 `ChSystemSMC`（`chrono_smc` Hooke 罚函数接触，`YoungModulus = 2e9 Pa`），并在报告中诚实记录实际 `solver_used`；
+     - 遵守 Chrono Schur 补 VI 求解器约束：仅在 `HHT + SparseQR` 路径下向载荷单元注入刚性雅可比（`IsStiff() == true`），在 `ChSolverBB`/`ChSolverPSOR`/`SMC` 路径下保持显式载荷（`IsStiff() == false`），使双边运动副、单边接触、干摩擦与阻尼无缝共存；
+     - 从 OCCT 确定性几何派生碰撞体（纯矩形自动用精确 OBB `ChCollisionShapeBox`，纯圆自动用精确 `ChCollisionShapeCylinder`，凸轮廓用 `ChCollisionShapeConvexHull`，凹/带孔/导入件用 `ChCollisionShapeTriangleMesh`，并支持显式指定 `box`/`cylinder`/`convex_hull`/`mesh`/`none`），强制要求 `contact_material.source` 来源溯源，并经 `ChCollisionSystem::NarrowphaseCallback` 自动屏蔽直接共副零件对间的虚假自锁。
+  3. **五类空间运动副、行程限位、弹性元件、机械传动与正向电机包络**：
+     - 统一支持 `fixed`、`revolute`、`prismatic`、`cylindrical`、`spherical` 五类运动副（3D 单位轴向 + `LimitZ`/`LimitRz` 行程硬限位）及对应 6-DOF 空间拓扑雅可比秩诊断；
+     - 支持线性弹簧阻尼（`ChLinkTSDA`）与无 $\pm\pi$ 跳变展开角扭转弹簧阻尼（自定义牛顿第三定律 `TorsionalSpringLoad3D`），实时计入弹性势能与能量收支审计；
+     - 通过 `ChShaft`（微惯量 `1e-12`）+ `ChShaftBodyRotation`/`ChShaftBodyTranslation`（浮动副经 `ChShaftsPlanetary` 差分）+ `ChShaftsGear` 实现 `gear`、`belt`（开口/交叉）与 `screw`（丝杠导程 `lead_mm_per_rev`）精确功率守恒传动耦合；
+     - 扩展正向动力学驱动与负载支持线性推力 `force_n`、线性粘性阻尼 `damping_n_s_per_m`、直流线性包络（`stall_torque_nm` + `no_load_rpm`）与分段 `torque_curve`，严守红线 2 拒绝一切强制转速/角度/位置运动副字段。
+  4. **诚实轨迹审计与 `genesis.work` v6 存档**：
+     - 新增 `check_assembly_trajectory_stage2`：光滑 3D 运行执行完整 3D 半步收敛校核（3D 质心差与四元数测地角差）及能量守恒校验；含单边接触/硬限位的非光滑 VI/SMC 运行显式标明 `energy_mode = "dissipative_contact_or_limit"`，独立核验固定机架漂移、五类空间运动副残差、行程限位越界与最大接触穿透深度，绝不伪造保守能量或未检通过；
+     - 仅当作品使用 Stage 2 物理特性时写出 `genesis.work` v6（单位表补充 `force: "N"` 与 `linear_damping: "N*s/m"`），读档严格校验 v6 版本纪律并拒绝未知 v7；
+     - `Genesis.exe` 连接面板接入 `移动副`、`圆柱副`、`球铰` 创建/编辑与 X/Y/Z 轴向切换，并更新 `hud.cpp` 字形预热覆盖全部新增中文字符。

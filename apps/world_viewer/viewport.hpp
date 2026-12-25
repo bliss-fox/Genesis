@@ -49,7 +49,9 @@ enum class Overlay {
     // Stage 1 CAD I/O & 3D feature / 6-DOF pose controls
     import_step, export_cad,
     edit_add_hole, edit_add_fillet, edit_add_chamfer, edit_pop_feature,
-    edit_pose_z, edit_pose_tilt
+    edit_pose_z, edit_pose_tilt,
+    // Stage 2 3D joints (prismatic / cylindrical / spherical) & axis selector
+    conn_type_prismatic, conn_type_cylindrical, conn_type_spherical, conn_cycle_axis
 };
 
 struct FaceHit {
