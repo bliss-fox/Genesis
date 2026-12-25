@@ -69,6 +69,8 @@ void Client::pointer_down(HWND h, POINT pos) {
         if (hit == Overlay::save_work) { save_work(h, false); return; }
         if (hit == Overlay::save_work_as) { save_work(h, true); return; }
         if (hit == Overlay::open_work) { request_open_work(h); return; }
+        if (hit == Overlay::import_step) { import_step_dialog(h); return; }
+        if (hit == Overlay::export_cad) { export_cad_dialog(h); return; }
     }
     if (!any_trial_active() && creation_pointer_down(h, pos, hit, click)) return;
     edit_error.clear();
@@ -796,6 +798,8 @@ void Client::key_down(HWND h, WPARAM key) {
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     if (ctrl && key == 'S') { save_work(h, shift); return; }
     if (ctrl && key == 'O') { request_open_work(h); return; }
+    if (ctrl && key == 'I') { import_step_dialog(h); return; }
+    if (ctrl && key == 'E') { export_cad_dialog(h); return; }
     if (ctrl && key == 'D') { duplicate_selected_part(); return; }
     switch (key) {
     case VK_ESCAPE: request_close_window(h, "escape"); break;

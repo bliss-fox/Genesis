@@ -278,46 +278,54 @@ void Client::compose_right_panels(HudFrame& f) {
         }
     }
 
-    // 6a. M2.3/M2.4 Right-Side Part Edit Inspector Panel
+    // 6a. M2.3/M2.4 + Stage 1 Right-Side Part Edit Inspector Panel
     if (part_edit_active()) {
         const auto& ed = *part_edit;
         const float pw = 332.f;
-        const float ph = ed.base_has_hinge ? 574.f : 536.f;
+        const float ph = ed.base_has_hinge ? 634.f : 596.f;
         const float px0 = W - pw - 20.f;
-        const float py0 = std::max(72.f, std::min(76.f, H - ph - 58.f));
+        const float py0 = std::max(64.f, std::min(72.f, H - ph - 52.f));
         panel(Overlay::block, px0, py0, pw, ph, ink, 8);
         text(px0 + 14, py0 + 20, L"编辑零件 · 实时预览", 17, mint);
         text(px0 + pw - 14, py0 + 20, wide(ed.part_id), 14, muted, mono, wi::font::WIFALIGN_RIGHT);
 
-        // Section 1: Vertices & Dimensions
+        // Section 1: Vertices & Dimensions (or imported STEP/3D B-Rep summary)
         float y = py0 + 44.f;
-        const size_t n = ed.outline_mm.size();
-        const int sv = ed.selected_vertex;
-        const auto& vcur = ed.outline_mm[sv];
-        const auto& vnxt = ed.outline_mm[(sv + 1) % n];
-        const double elen = std::hypot(vnxt[0] - vcur[0], vnxt[1] - vcur[1]);
-        double minx = vcur[0], maxx = vcur[0], miny = vcur[1], maxy = vcur[1];
-        for (const auto& p : ed.outline_mm) {
-            minx = std::min(minx, p[0]); maxx = std::max(maxx, p[0]);
-            miny = std::min(miny, p[1]); maxy = std::max(maxy, p[1]);
-        }
-        text(px0 + 14, y, std::format(L"顶点 V{}/{}  ({:.2f}, {:.2f}) mm", sv + 1, n, vcur[0], vcur[1]), 14, amber, mono);
-        y += 20.f;
-        text(px0 + 14, y, std::format(L"宽 {:.2f} × 高 {:.2f}  ·  边长 {:.2f} mm", maxx - minx, maxy - miny, elen), 13, muted, mono);
-        y += 14.f;
         auto btn = [&](Overlay ov, float bx, float by, float bw, float bh, const wchar_t* lbl, Color bg, Color fg, int sz = 13) {
             panel(ov, bx, by, bw, bh, hot(bx, by, bw, bh) ? key : bg, 4);
             text(bx + bw * 0.5f, by + bh * 0.5f, lbl, sz, fg, chinese, wi::font::WIFALIGN_CENTER);
         };
         const Color btn_bg(31, 49, 64);
-        btn(Overlay::edit_prev_vertex, px0 + 14, y, 70, 27, L"< 上一点", btn_bg, white);
-        btn(Overlay::edit_next_vertex, px0 + 90, y, 70, 27, L"下一点 >", btn_bg, white);
-        btn(Overlay::edit_vertex_xy, px0 + 166, y, 152, 27, L"顶点坐标  E", Color(34, 66, 76), mint);
-        y += 33.f;
-        btn(Overlay::edit_wh_dims, px0 + 14, y, 108, 27, L"整体尺寸 W×H", btn_bg, white);
-        btn(Overlay::edit_edge_len, px0 + 128, y, 72, 27, L"改边长", btn_bg, white);
-        btn(Overlay::edit_insert_vertex, px0 + 206, y, 53, 27, L"+插入", btn_bg, mint);
-        btn(Overlay::edit_delete_vertex, px0 + 265, y, 53, 27, L"-删除", btn_bg, n > 3 ? white : dim);
+        if (ed.is_non_polygon_part) {
+            text(px0 + 14, y, ed.original_brep_data.has_value() ? L"STEP / OCCT 3D 实体" : L"参数化曲面轮廓零件", 14, amber);
+            y += 20.f;
+            const std::string src_label = ed.original_source_file.value_or("OCCT B-Rep");
+            text(px0 + 14, y, L"源：" + wide(src_label).substr(0, 26), 12, muted);
+            y += 47.f;
+        } else {
+            const size_t n = ed.outline_mm.size();
+            const int sv = ed.selected_vertex;
+            const auto& vcur = ed.outline_mm[sv];
+            const auto& vnxt = ed.outline_mm[(sv + 1) % n];
+            const double elen = std::hypot(vnxt[0] - vcur[0], vnxt[1] - vcur[1]);
+            double minx = vcur[0], maxx = vcur[0], miny = vcur[1], maxy = vcur[1];
+            for (const auto& p : ed.outline_mm) {
+                minx = std::min(minx, p[0]); maxx = std::max(maxx, p[0]);
+                miny = std::min(miny, p[1]); maxy = std::max(maxy, p[1]);
+            }
+            text(px0 + 14, y, std::format(L"顶点 V{}/{}  ({:.2f}, {:.2f}) mm", sv + 1, n, vcur[0], vcur[1]), 14, amber, mono);
+            y += 20.f;
+            text(px0 + 14, y, std::format(L"宽 {:.2f} × 高 {:.2f}  ·  边长 {:.2f} mm", maxx - minx, maxy - miny, elen), 13, muted, mono);
+            y += 14.f;
+            btn(Overlay::edit_prev_vertex, px0 + 14, y, 70, 27, L"< 上一点", btn_bg, white);
+            btn(Overlay::edit_next_vertex, px0 + 90, y, 70, 27, L"下一点 >", btn_bg, white);
+            btn(Overlay::edit_vertex_xy, px0 + 166, y, 152, 27, L"顶点坐标  E", Color(34, 66, 76), mint);
+            y += 33.f;
+            btn(Overlay::edit_wh_dims, px0 + 14, y, 108, 27, L"整体尺寸 W×H", btn_bg, white);
+            btn(Overlay::edit_edge_len, px0 + 128, y, 72, 27, L"改边长", btn_bg, white);
+            btn(Overlay::edit_insert_vertex, px0 + 206, y, 53, 27, L"+插入", btn_bg, mint);
+            btn(Overlay::edit_delete_vertex, px0 + 265, y, 53, 27, L"-删除", btn_bg, n > 3 ? white : dim);
+        }
 
         // Section 2: Thickness & Density
         y += 38.f;
@@ -349,19 +357,31 @@ void Client::compose_right_panels(HudFrame& f) {
         cat_btn(Overlay::edit_cat_pending, px0 + 260, 58, L"待确认", "待确认");
         y += 16.f;
 
-        // Section 3: Pose (Translate & Rotate)
+        // Section 3: Pose (Translate, Z/Tilt 6-DOF & Rotate)
         y += 24.f;
         box(px0 + 14, y - 6, pw - 28, 1, Color(48, 70, 88));
-        text(px0 + 14, y + 10, std::format(L"单件位姿  ({:.1f}, {:.1f}) mm · {:.1f}°",
-                                           ed.pose.position_mm[0], ed.pose.position_mm[1], ed.pose.rotation_deg),
-             13, white, mono);
+        text(px0 + 14, y + 10, std::format(L"位姿 ({:.1f},{:.1f},{:.1f}) · ({:.0f},{:.0f},{:.0f})°",
+                                           ed.pose.position_mm[0], ed.pose.position_mm[1], ed.pose.position_mm[2],
+                                           ed.pose.rotation_xyz_deg[0], ed.pose.rotation_xyz_deg[1], ed.pose.rotation_deg),
+             12, white, mono);
         y += 24.f;
-        btn(Overlay::edit_pose_xy, px0 + 14, y, 82, 27, L"平移 X/Y", btn_bg, white);
-        btn(Overlay::edit_pose_angle, px0 + 102, y, 74, 27, L"转角 θ°", btn_bg, white);
-        btn(Overlay::edit_rot_ccw, px0 + 182, y, 44, 27, L"+15°", btn_bg, mint, 12);
-        btn(Overlay::edit_rot_cw, px0 + 230, y, 44, 27, L"-15°", btn_bg, mint, 12);
-        btn(Overlay::edit_rot_zero, px0 + 278, y, 40, 27, L"0°", btn_bg, white, 12);
-        y += 32.f;
+        btn(Overlay::edit_pose_xy, px0 + 14, y, 66, 26, L"X/Y", btn_bg, white, 12);
+        btn(Overlay::edit_pose_z, px0 + 84, y, 48, 26, L"Z高", btn_bg, mint, 12);
+        btn(Overlay::edit_pose_tilt, px0 + 136, y, 64, 26, L"RX/RY", btn_bg, mint, 12);
+        btn(Overlay::edit_pose_angle, px0 + 204, y, 46, 26, L"RZ°", btn_bg, white, 12);
+        btn(Overlay::edit_rot_ccw, px0 + 254, y, 30, 26, L"+15", btn_bg, mint, 11);
+        btn(Overlay::edit_rot_cw, px0 + 288, y, 30, 26, L"-15", btn_bg, mint, 11);
+
+        // Section 3b: Stage 1 3D Features (Hole / Fillet / Chamfer)
+        y += 34.f;
+        box(px0 + 14, y - 4, pw - 28, 1, Color(48, 70, 88));
+        text(px0 + 14, y + 10, std::format(L"3D特征 ({} 项 · 确认后由 OCCT 构建)", ed.features.size()), 12, mint);
+        y += 24.f;
+        btn(Overlay::edit_add_hole, px0 + 14, y, 72, 26, L"+打孔", Color(34, 66, 76), mint, 12);
+        btn(Overlay::edit_add_fillet, px0 + 92, y, 72, 26, L"+圆角", Color(34, 66, 76), mint, 12);
+        btn(Overlay::edit_add_chamfer, px0 + 170, y, 72, 26, L"+倒角", Color(34, 66, 76), mint, 12);
+        btn(Overlay::edit_pop_feature, px0 + 248, y, 70, 26, L"撤特征", btn_bg, ed.features.empty() ? dim : amber, 12);
+        y += 30.f;
         text(px0 + 14, y + 6, L"拖零件内部平移 · 按住 R 拖动旋转", 12, muted);
 
         // Section 4: Temporary Pinned Reference Point (NO physical joint)

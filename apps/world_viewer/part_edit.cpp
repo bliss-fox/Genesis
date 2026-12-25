@@ -156,14 +156,31 @@ void Client::begin_part_edit() {
     ed.part_id = pjson.at("id").get<std::string>();
     active_part_id = ed.part_id;
     viewport.selected = ed.part_id;
-    for (const auto& pt : pjson.at("outline_mm")) {
-        ed.original_outline_mm.push_back({pt.at(0).get<double>(), pt.at(1).get<double>()});
+    if (pjson.contains("outline_mm") && pjson.at("outline_mm").is_array()) {
+        for (const auto& pt : pjson.at("outline_mm")) {
+            ed.original_outline_mm.push_back({pt.at(0).get<double>(), pt.at(1).get<double>()});
+        }
     }
     if (ed.original_outline_mm.size() >= 2 && ed.original_outline_mm.front() == ed.original_outline_mm.back())
         ed.original_outline_mm.pop_back();
     ed.outline_mm = ed.original_outline_mm;
-    ed.original_cuts_mm = pjson.at("cuts_mm");
-    ed.original_thickness_mm = ed.thickness_mm = pjson.at("thickness_mm").get<double>();
+    ed.original_cuts_mm = pjson.contains("cuts_mm") && pjson.at("cuts_mm").is_array()
+        ? pjson.at("cuts_mm") : json::array();
+    ed.original_features = pjson.contains("features") && pjson.at("features").is_array()
+        ? pjson.at("features") : json::array();
+    ed.features = ed.original_features;
+    if (pjson.contains("profile") && pjson.at("profile").is_object())
+        ed.original_profile = pjson.at("profile");
+    if (pjson.contains("workplane") && pjson.at("workplane").is_object())
+        ed.original_workplane = pjson.at("workplane");
+    if (pjson.contains("brep_data") && pjson.at("brep_data").is_string())
+        ed.original_brep_data = pjson.at("brep_data").get<std::string>();
+    if (pjson.contains("source_format") && pjson.at("source_format").is_string())
+        ed.original_source_format = pjson.at("source_format").get<std::string>();
+    if (pjson.contains("source_file") && pjson.at("source_file").is_string())
+        ed.original_source_file = pjson.at("source_file").get<std::string>();
+    ed.is_non_polygon_part = ed.original_brep_data.has_value() || ed.original_profile.has_value() || ed.outline_mm.size() < 3;
+    ed.original_thickness_mm = ed.thickness_mm = pjson.value("thickness_mm", 10.0);
     ed.original_density_kg_m3 = ed.density_kg_m3 = pjson.at("density_kg_m3").get<double>();
     ed.original_density_source = ed.density_source = pjson.at("density_source").get<std::string>();
     ed.thickness_raw = std::format("{:.6g}", ed.thickness_mm);
@@ -217,7 +234,9 @@ void Client::begin_part_edit() {
 
     part_edit = std::move(ed);
     edit_error.clear();
-    viewport.set_part_hidden(part_edit->part_id, true);
+    if (!part_edit->is_non_polygon_part) {
+        viewport.set_part_hidden(part_edit->part_id, true);
+    }
     part_edit_recompute_preview();
     record("part_edit_begin", {
         {"draft_id", part_edit->id},
@@ -244,6 +263,7 @@ void Client::part_edit_reset_preview() {
     if (!part_edit || part_edit->building) return;
     part_edit_revert_drag(nullptr, "reset");
     part_edit->outline_mm = part_edit->original_outline_mm;
+    part_edit->features = part_edit->original_features;
     part_edit->thickness_mm = part_edit->original_thickness_mm;
     part_edit->density_kg_m3 = part_edit->original_density_kg_m3;
     part_edit->density_source = part_edit->original_density_source;
@@ -280,11 +300,13 @@ void Client::part_edit_recompute_preview() {
 
     ed.has_changes =
         ed.outline_mm != ed.original_outline_mm ||
+        ed.features != ed.original_features ||
         ed.thickness_mm != ed.original_thickness_mm ||
         ed.density_kg_m3 != ed.original_density_kg_m3 ||
         ed.density_source != ed.original_density_source ||
         ed.pose.position_mm != ed.original_pose.position_mm ||
         ed.pose.rotation_deg != ed.original_pose.rotation_deg ||
+        ed.pose.rotation_xyz_deg != ed.original_pose.rotation_xyz_deg ||
         ed.name != ed.original_name ||
         ed.part_number != ed.original_part_number ||
         ed.category != ed.original_category;
@@ -292,24 +314,31 @@ void Client::part_edit_recompute_preview() {
     ed.geometry_valid = true;
     ed.validation_error.clear();
     try {
-        if (!std::isfinite(ed.thickness_mm) || ed.thickness_mm < world::geometry_limits().min_thickness_mm ||
-            ed.thickness_mm > kMaxThicknessMm)
-            throw std::invalid_argument("厚度必须为有限正数 (mm)");
+        if (!ed.original_brep_data.has_value()) {
+            if (!std::isfinite(ed.thickness_mm) || ed.thickness_mm < world::geometry_limits().min_thickness_mm ||
+                ed.thickness_mm > kMaxThicknessMm)
+                throw std::invalid_argument("厚度必须为有限正数 (mm)");
+        }
         if (!std::isfinite(ed.density_kg_m3) || ed.density_kg_m3 <= 0.0 || ed.density_kg_m3 > kMaxDensityKgM3)
             throw std::invalid_argument("密度必须为有限正数 (kg/m³)");
         if (ed.density_source.empty())
             throw std::invalid_argument("缺少材料密度来源");
         for (double c : ed.pose.position_mm)
             if (!std::isfinite(c)) throw std::invalid_argument("平移坐标必须为有限数值");
+        for (double a : ed.pose.rotation_xyz_deg)
+            if (!std::isfinite(a) || std::abs(a) > kMaxRotationDeg)
+                throw std::invalid_argument("旋转角度超出支持范围");
         if (!std::isfinite(ed.pose.rotation_deg) || std::abs(ed.pose.rotation_deg) > kMaxRotationDeg)
             throw std::invalid_argument("旋转角度超出支持范围");
-        world::validate_outline(outline_to_json(ed.outline_mm));
+        if (!ed.is_non_polygon_part) {
+            world::validate_outline(outline_to_json(ed.outline_mm));
+        }
     } catch (const std::exception& ex) {
         ed.geometry_valid = false;
         ed.validation_error = ex.what();
     }
 
-    if (ed.geometry_valid) {
+    if (ed.geometry_valid && !ed.is_non_polygon_part) {
         viewport.set_preview_contour_posed(ed.outline_mm, ed.thickness_mm, ed.pose);
     }
 
@@ -424,14 +453,16 @@ void Client::part_edit_apply_rotation(double target_deg) {
     XYZ anchor_local{0.0, 0.0, 0.0};
     if (ed.pin_active) {
         anchor_local = {ed.pin_local_mm[0], ed.pin_local_mm[1], 0.0};
-    } else {
+    } else if (!ed.outline_mm.empty()) {
         const auto bb = outline_bbox(ed.outline_mm);
         anchor_local = {0.5 * (bb[0] + bb[1]), 0.5 * (bb[2] + bb[3]), 0.0};
     }
     const auto world_before = world::local_to_world_mm(ed.pose, anchor_local);
-    world::PartPose rot_only{{0.0, 0.0, ed.pose.position_mm[2]}, target_deg};
+    world::PartPose rot_only{{0.0, 0.0, ed.pose.position_mm[2]}, target_deg,
+                             {ed.pose.rotation_xyz_deg[0], ed.pose.rotation_xyz_deg[1], target_deg}};
     const auto rotated_offset = world::local_to_world_mm(rot_only, anchor_local);
     ed.pose.rotation_deg = target_deg;
+    ed.pose.rotation_xyz_deg[2] = target_deg;
     ed.pose.position_mm[0] = world_before[0] - rotated_offset[0];
     ed.pose.position_mm[1] = world_before[1] - rotated_offset[1];
     if (std::abs(ed.pose.position_mm[0]) < 1e-11) ed.pose.position_mm[0] = 0.0;
@@ -537,6 +568,19 @@ void Client::part_edit_set_category(const std::optional<std::string>& cat) {
     part_edit_recompute_preview();
 }
 
+void Client::part_edit_pop_feature() {
+    if (!part_edit || part_edit->building) return;
+    auto& ed = *part_edit;
+    if (ed.features.empty()) {
+        show_notice("当前零件没有可撤销的 3D 特征");
+        return;
+    }
+    ed.features.erase(ed.features.end() - 1);
+    edit_error.clear();
+    part_edit_recompute_preview();
+    show_notice(std::format("已移除最后一个 3D 特征（剩余 {} 项，按 Enter 确认重建）", ed.features.size()));
+}
+
 void Client::part_edit_open_numeric(PartEditNumeric kind, int field) {
     if (!part_edit || part_edit->building || part_edit->composing) return;
     auto& ed = *part_edit;
@@ -594,6 +638,37 @@ void Client::part_edit_open_numeric(PartEditNumeric kind, int field) {
             ed.buffer = {std::format("{:.6g}", ed.pose.rotation_deg), ""};
             break;
         }
+        case PartEditNumeric::pose_z: {
+            ed.field_count = 1;
+            ed.initial_values = {ed.pose.position_mm[2], 0.0};
+            ed.buffer = {std::format("{:.6g}", ed.pose.position_mm[2]), ""};
+            break;
+        }
+        case PartEditNumeric::pose_tilt: {
+            ed.field_count = 2;
+            ed.initial_values = {ed.pose.rotation_xyz_deg[0], ed.pose.rotation_xyz_deg[1]};
+            ed.buffer = {std::format("{:.6g}", ed.pose.rotation_xyz_deg[0]),
+                         std::format("{:.6g}", ed.pose.rotation_xyz_deg[1])};
+            break;
+        }
+        case PartEditNumeric::add_hole: {
+            ed.field_count = 2;
+            ed.initial_values = {5.0, 0.0};
+            ed.buffer = {"5", "0"};
+            break;
+        }
+        case PartEditNumeric::add_fillet: {
+            ed.field_count = 1;
+            ed.initial_values = {2.0, 0.0};
+            ed.buffer = {"2", ""};
+            break;
+        }
+        case PartEditNumeric::add_chamfer: {
+            ed.field_count = 1;
+            ed.initial_values = {2.0, 0.0};
+            ed.buffer = {"2", ""};
+            break;
+        }
         default: break;
         }
     }
@@ -614,6 +689,11 @@ bool Client::part_edit_parse_entry(bool confirming) {
     case PartEditNumeric::thick_density: labels[0] = "厚度"; labels[1] = "密度"; break;
     case PartEditNumeric::pose_xy: labels[0] = "平移 X"; labels[1] = "平移 Y"; break;
     case PartEditNumeric::pose_angle: labels[0] = "旋转角"; break;
+    case PartEditNumeric::pose_z: labels[0] = "高度 Z"; break;
+    case PartEditNumeric::pose_tilt: labels[0] = "绕X倾角"; labels[1] = "绕Y倾角"; break;
+    case PartEditNumeric::add_hole: labels[0] = "孔半径"; labels[1] = "盲孔深"; break;
+    case PartEditNumeric::add_fillet: labels[0] = "圆角半径"; break;
+    case PartEditNumeric::add_chamfer: labels[0] = "倒角距离"; break;
     default: break;
     }
     for (int i = 0; i < ed.field_count; ++i) {
@@ -651,6 +731,30 @@ bool Client::part_edit_parse_entry(bool confirming) {
     } else if (ed.numeric == PartEditNumeric::pose_angle) {
         if (std::abs(v[0]) > kMaxRotationDeg) {
             edit_error = "旋转角度超出有效范围";
+            return false;
+        }
+    } else if (ed.numeric == PartEditNumeric::pose_tilt) {
+        if (std::abs(v[0]) > kMaxRotationDeg || std::abs(v[1]) > kMaxRotationDeg) {
+            edit_error = "倾斜角度超出有效范围";
+            return false;
+        }
+    } else if (ed.numeric == PartEditNumeric::add_hole) {
+        if (v[0] <= world::geometry_limits().min_edge_length_mm) {
+            edit_error = "孔半径必须为有限正数 (mm)";
+            return false;
+        }
+        if (v[1] < 0.0) {
+            edit_error = "孔深不可为负 (0 表示通孔)";
+            return false;
+        }
+    } else if (ed.numeric == PartEditNumeric::add_fillet) {
+        if (v[0] <= world::geometry_limits().min_edge_length_mm) {
+            edit_error = "圆角半径必须为有限正数 (mm)";
+            return false;
+        }
+    } else if (ed.numeric == PartEditNumeric::add_chamfer) {
+        if (v[0] <= world::geometry_limits().min_edge_length_mm) {
+            edit_error = "倒角距离必须为有限正数 (mm)";
             return false;
         }
     }
@@ -746,7 +850,48 @@ void Client::part_edit_confirm_numeric() {
         break;
     case PartEditNumeric::pose_angle:
         part_edit_apply_rotation(v[0]);
+        ed.pose.rotation_xyz_deg[2] = ed.pose.rotation_deg;
         if (edit_error.empty()) ed.numeric = PartEditNumeric::none;
+        break;
+    case PartEditNumeric::pose_z:
+        ed.pose.position_mm[2] = v[0];
+        ed.numeric = PartEditNumeric::none;
+        part_edit_recompute_preview();
+        break;
+    case PartEditNumeric::pose_tilt:
+        ed.pose.rotation_xyz_deg[0] = v[0];
+        ed.pose.rotation_xyz_deg[1] = v[1];
+        ed.pose.rotation_xyz_deg[2] = ed.pose.rotation_deg;
+        ed.numeric = PartEditNumeric::none;
+        part_edit_recompute_preview();
+        break;
+    case PartEditNumeric::add_hole: {
+        std::array<double, 2> center{0.0, 0.0};
+        if (ed.pin_active) {
+            center = ed.pin_local_mm;
+        } else if (!ed.outline_mm.empty()) {
+            const auto bb = outline_bbox(ed.outline_mm);
+            center = {0.5 * (bb[0] + bb[1]), 0.5 * (bb[2] + bb[3])};
+        }
+        json feat{{"type", "hole"}, {"center_mm", center}, {"radius_mm", v[0]}, {"face", "top"}};
+        if (v[1] > 0.0) feat["depth_mm"] = v[1];
+        ed.features.push_back(std::move(feat));
+        ed.numeric = PartEditNumeric::none;
+        part_edit_recompute_preview();
+        show_notice(std::format("已添加打孔特征（半径 {:.3g} mm，按 Enter 确认由 OCCT 切除）", v[0]));
+        break;
+    }
+    case PartEditNumeric::add_fillet:
+        ed.features.push_back({{"type", "fillet"}, {"radius_mm", v[0]}, {"edges", "all"}});
+        ed.numeric = PartEditNumeric::none;
+        part_edit_recompute_preview();
+        show_notice(std::format("已添加圆角特征（半径 {:.3g} mm，按 Enter 确认重建）", v[0]));
+        break;
+    case PartEditNumeric::add_chamfer:
+        ed.features.push_back({{"type", "chamfer"}, {"distance_mm", v[0]}, {"edges", "all"}});
+        ed.numeric = PartEditNumeric::none;
+        part_edit_recompute_preview();
+        show_notice(std::format("已添加倒角特征（距离 {:.3g} mm，按 Enter 确认重建）", v[0]));
         break;
     default: break;
     }
@@ -822,22 +967,42 @@ void Client::part_edit_confirm() {
         return;
     }
 
+    const bool has_3d_tilt =
+        ed.pose.rotation_xyz_deg[0] != 0.0 || ed.pose.rotation_xyz_deg[1] != 0.0;
     const bool pose_non_identity =
         ed.pose.position_mm[0] != 0.0 || ed.pose.position_mm[1] != 0.0 ||
-        ed.pose.position_mm[2] != 0.0 || ed.pose.rotation_deg != 0.0;
+        ed.pose.position_mm[2] != 0.0 || ed.pose.rotation_deg != 0.0 || has_3d_tilt;
     json part_design{
         {"id", ed.part_id},
-        {"outline_mm", outline_to_json(ed.outline_mm)},
         {"cuts_mm", ed.original_cuts_mm},
-        {"thickness_mm", ed.thickness_mm},
         {"density_kg_m3", ed.density_kg_m3},
         {"density_source", ed.density_source}
     };
+    if (ed.original_brep_data.has_value()) {
+        part_design["brep_data"] = *ed.original_brep_data;
+        if (ed.thickness_mm > 0.0) part_design["thickness_mm"] = ed.thickness_mm;
+        if (ed.original_source_format.has_value()) part_design["source_format"] = *ed.original_source_format;
+        if (ed.original_source_file.has_value()) part_design["source_file"] = *ed.original_source_file;
+    } else if (ed.original_profile.has_value()) {
+        part_design["profile"] = *ed.original_profile;
+        part_design["thickness_mm"] = ed.thickness_mm;
+    } else {
+        part_design["outline_mm"] = outline_to_json(ed.outline_mm);
+        part_design["thickness_mm"] = ed.thickness_mm;
+    }
+    if (ed.original_workplane.has_value()) part_design["workplane"] = *ed.original_workplane;
+    if (!ed.features.empty()) part_design["features"] = ed.features;
     if (pose_non_identity || ed.original_pose_explicit || world::view_is_assembly(design)) {
-        part_design["pose"] = {
+        json pose_doc{
             {"position_mm", ed.pose.position_mm},
             {"rotation_deg", ed.pose.rotation_deg}
         };
+        if (has_3d_tilt) {
+            pose_doc["rotation_xyz_deg"] = {
+                ed.pose.rotation_xyz_deg[0], ed.pose.rotation_xyz_deg[1], ed.pose.rotation_deg
+            };
+        }
+        part_design["pose"] = std::move(pose_doc);
     }
     if (ed.name.has_value()) part_design["name"] = *ed.name;
     if (ed.part_number.has_value()) part_design["part_number"] = *ed.part_number;
@@ -973,6 +1138,12 @@ bool Client::part_edit_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_
     case Overlay::edit_cat_pending: part_edit_set_category(std::nullopt); return true;
     case Overlay::edit_pose_xy: part_edit_open_numeric(PartEditNumeric::pose_xy, 0); return true;
     case Overlay::edit_pose_angle: part_edit_open_numeric(PartEditNumeric::pose_angle, 0); return true;
+    case Overlay::edit_pose_z: part_edit_open_numeric(PartEditNumeric::pose_z, 0); return true;
+    case Overlay::edit_pose_tilt: part_edit_open_numeric(PartEditNumeric::pose_tilt, 0); return true;
+    case Overlay::edit_add_hole: part_edit_open_numeric(PartEditNumeric::add_hole, 0); return true;
+    case Overlay::edit_add_fillet: part_edit_open_numeric(PartEditNumeric::add_fillet, 0); return true;
+    case Overlay::edit_add_chamfer: part_edit_open_numeric(PartEditNumeric::add_chamfer, 0); return true;
+    case Overlay::edit_pop_feature: part_edit_pop_feature(); return true;
     case Overlay::edit_rot_ccw: part_edit_apply_rotation(ed.pose.rotation_deg + 15.0); return true;
     case Overlay::edit_rot_cw: part_edit_apply_rotation(ed.pose.rotation_deg - 15.0); return true;
     case Overlay::edit_rot_zero: part_edit_apply_rotation(0.0); return true;

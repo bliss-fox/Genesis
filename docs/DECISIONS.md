@@ -121,3 +121,24 @@
   4. **`comparison` / `assist` 两步拆除策略**：鉴于 `apps/world_viewer` 当前仍链接 `world.dll` 中的 `ComparisonSession`，本轮立即清除所有比较测试、脚本与 `world_comparison_contract`，同时冻结 `native/world/src/comparison.cpp` 与 `apps/world_viewer` 旧接线不动；待 Stage 3 现代 UI 替换手写 HUD 时一次性彻底移除，避免抛弃型修改与断链。
   5. **研发重心全面转向产品整体完成度**：按 [`docs/ROADMAP.md`](ROADMAP.md) 依次推进 **Stage 1（CAD I/O 与 3D 建形）→ Stage 2（Chrono 接触摩擦与新关节）→ Stage 3（现代 UI 与拆旧 HUD）→ Stage 4（传感器/控制/多零件 AI）**。
 - **代价与回溯**：本机 `build/verification/` 历史回执不可恢复；全部已移除的旧工作台源码、历史文档、测试脚本与 `ai-01` 分支代码均可通过 `archive/legacy-workbench-20261225` 与 `archive/ai-01-3b21333` 100% 完整检出。
+
+---
+
+## ADR-024
+
+### Stage 1 真实 CAD 互通（STEP / glTF / STL）、3D 解析建形特征、6-DOF 位姿与 `genesis.work` v5
+
+- **状态**：2026-12-25 落地并经全量无窗回归与原生客户端构建验证。
+- **背景**：
+  - 精简后的 Genesis 仅支持平面 XY 直边多边形拉伸与固定/旋转副，尚无法导入外部工业 CAD 装配、导出标准交换格式，也未开放通孔/盲孔、圆弧/槽、圆角/倒角、自定义工作平面与 6-DOF 3D 位姿。
+  - 核查本机 OCCT 7.9.3 SDK 后发现 `TKDESTEP`、`TKXCAF`、`TKDEGLTF`、`TKDESTL`、`TKRWMesh` 与 `TKFillet` 均已就位，其中 `TKXCAF`/`TKDESTEP` 传递依赖 `TKService.dll` → `FreeImage.dll` + `freetype.dll`。
+- **决策**：
+  1. **零 GPLv3 传递运行时依赖固化**：在 `scripts/build_world.ps1` 中以 SHA-256 固化拉取 17 个极小（合计 ~7.7 MB）的 conda-forge Windows 运行时 DLL 包（`FreeImage` 选用 FIPL-1.0、`FreeType` 选用 FTL、`LibRaw` 保持 LGPL-2.1 动态链接、其余为 MIT/BSD/Apache-2.0/Zlib/0BSD），并在 `native/world/CMakeLists.txt` 与 `apps/world_viewer/CMakeLists.txt` 完整部署全部 50 个 OCCT 及运行时 DLL（动态链接边界经 `dumpbin /dependents` 核验）。
+  2. **确定性 OCCT CAD I/O（`world::cad_io`）**：
+     - `import_step_file` 经 `STEPCAFControl_Reader` + `XCAFDoc_DocumentTool` 归一化单位至 `mm`，剥离局部位置后单次烘焙变换（避免 `BRepBuilderAPI_Transform` 双重变换陷阱），保留零件真实 UTF-8 名称、校验 `BRepCheck_Analyzer` 并以无损 RFC 4648 Base64 OCCT ASCII B-Rep（`brep_data`）存储；未指派材料/分类的导入零件在 BOM 中显式标为“待确认”；
+     - `export_step_file` 经 `STEPCAFControl_Writer` 写出保留层级与零件名的 STEP AP242；`export_gltf_file` 经 `RWGltf_CafWriter` 以米制单位写出 glTF 2.0（`.glb`/`.gltf`）；`export_stl_file` 经 `StlAPI_Writer` 写出二进制/ASCII STL，全部采用原子写盘并静默 OCCT stdout 杂讯以保障 CLI 纯 JSON 输出。
+  3. **真实解析 OCCT 3D 建形、特征与 6-DOF 位姿**：
+     - 扩展 `Part` 支持解析曲线外轮廓（`profile`: `circle` / `slot` / 混合直线+三点圆弧 `sketch`）、顺序 `features` 管线（通孔/盲孔 `hole`、槽切 `slot_cut`、多边形盲腔 `pocket`、`TKFillet` 边圆角 `fillet` 与边倒角 `chamfer`）、自定义工作平面（`workplane`: `xy`/`xz`/`yz` 或任意正交基）及完整 6-DOF 3D 位姿（`rotation_xyz_deg` 外旋 $R_z R_y R_x$）；
+     - 严格守住红线 2：在 Stage 2 解除平面 Chrono 约束前，对任意存在非平面 3D 倾角或倾斜工作平面的零件，平面动力学求解入口显式报错拒绝，严禁静默压扁为 2D 平面误算。
+  4. **`genesis.work` v5 向后兼容升级**：仅当作品包含 Stage 1 字段（`brep_data`/`profile`/`features`/`workplane`/3D `rotation_xyz_deg`）时写为 v5，旧设计继续写出 v1–v4；读取器完整兼容 v1–v5 并保留全量 SHA-256 指纹与从零 OCCT 重建。
+  5. **客户端直达交互**：在 `Genesis.exe` 中新增 `Ctrl+I` 导入 STEP（单次原子撤销事务 `History::add_parts`）、`Ctrl+E` 导出 STEP/glTF/STL、曲面平滑法向着色，以及零件编辑模式（`G`）内的 Z 高度 / RX-RY 倾角与 `+打孔` / `+圆角` / `+倒角` / `撤特征` 编辑入口。

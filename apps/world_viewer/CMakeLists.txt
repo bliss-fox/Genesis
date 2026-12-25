@@ -23,11 +23,23 @@ target_link_options(Genesis PRIVATE /DELAYLOAD:world.dll)
 
 # Fail the build if an expected runtime is absent. Emit the same inventory
 # into the executable for precise diagnostics before DLL / shader loading.
-set(modules world Chrono_core TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep
-    TKGeomAlgo TKTopAlgo TKPrim TKBO TKShHealing TKMesh)
+set(modules world Chrono_core
+    TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo
+    TKPrim TKBO TKBool TKFillet TKShHealing TKMesh
+    TKCDF TKLCAF TKCAF TKService TKV3d TKVCAF TKHLR
+    TKXCAF TKDE TKXSBase TKDESTEP TKDESTL TKRWMesh TKDEGLTF)
+set(extra_dlls
+    deflate.dll FreeImage.dll freetype.dll Iex.dll IlmThread.dll Imath.dll
+    jpeg8.dll lcms2.dll Lerc.dll liblzma.dll libpng16.dll libsharpyuv.dll
+    libwebp.dll libwebpmux.dll OpenEXR.dll OpenEXRCore.dll openjp2.dll
+    openjph.dll raw.dll tiff.dll zlib.dll zstd.dll)
 foreach(module IN LISTS modules)
     configure_file("${world}/${module}.dll" "${out}/${module}.dll" COPYONLY)
     string(APPEND manifest "{\"${module}.dll\", 0},\n")
+endforeach()
+foreach(extra_dll IN LISTS extra_dlls)
+    configure_file("${world}/${extra_dll}" "${out}/${extra_dll}" COPYONLY)
+    string(APPEND manifest "{\"${extra_dll}\", 0},\n")
 endforeach()
 file(GLOB_RECURSE shaders RELATIVE "${wicked}/WickedEngine"
     "${wicked}/WickedEngine/shaders/hlsl6/*.cso")

@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include <cad_io.hpp>
 #include <commdlg.h>
 #include <format>
 
@@ -462,6 +463,133 @@ bool Client::open_work_dialog(HWND h) {
 
     if (!GetOpenFileNameW(&ofn)) return false;
     return open_work_from_path(fs::path(file_buf), false);
+}
+
+bool Client::import_step_dialog(HWND h) {
+    if (active_assembly && !active_assembly->hold_space_mode) {
+        release("import_step");
+    }
+    if (any_trial_active() || draft || creation || part_edit || active_build ||
+        connection_editing_active() || power_load_ui_active() || comparison_active() || unsaved_prompt_active()) {
+        show_notice("请先确认或取消当前编辑/试动后再导入 STEP");
+        return false;
+    }
+    wchar_t file_buf[MAX_PATH * 4]{};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = h ? h : main_hwnd;
+    ofn.lpstrFilter = L"STEP CAD 模型 (*.step;*.stp)\0*.step;*.stp\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFile = file_buf;
+    ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
+    ofn.lpstrTitle = L"导入 STEP 零件/装配";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) return false;
+
+    try {
+        const fs::path step_path(file_buf);
+        const auto imp = world::import_step_file(step_path);
+        std::vector<json> part_designs;
+        part_designs.reserve(imp.assembly_design.at("parts").size());
+        for (const auto& p : imp.assembly_design.at("parts")) {
+            part_designs.push_back(p);
+        }
+        const auto added_ids = history.add_parts(design, part_designs);
+        design = history.current();
+        sample_mode = false;
+        invalidate("step_import");
+        if (!added_ids.empty()) {
+            active_part_id = added_ids.front();
+            viewport.selected = active_part_id;
+        }
+        viewport.sync_view(design, graphicsDevice.get());
+        viewport.fit_part();
+        edit_error.clear();
+        update_window_title();
+        record("step_import", {
+            {"source_file", imp.source_file},
+            {"part_count", imp.part_count},
+            {"total_volume_mm3", imp.total_volume_mm3},
+            {"added_part_ids", added_ids}
+        });
+        show_notice(std::format("已导入 STEP：{} 个零件（Ctrl+Z 可一键撤销）", imp.part_count), 4500);
+        return true;
+    } catch (const std::exception& ex) {
+        edit_error = std::string("导入 STEP 失败：") + ex.what();
+        return false;
+    }
+}
+
+bool Client::export_cad_dialog(HWND h) {
+    if (!design || !world::view_has_part(design)) {
+        show_notice("当前为空台，请先创建或导入零件后再导出 CAD");
+        return false;
+    }
+    if (any_trial_active() || draft || creation || part_edit || active_build ||
+        connection_editing_active() || power_load_ui_active() || comparison_active() || unsaved_prompt_active()) {
+        show_notice("请先确认或取消当前编辑/试动后再导出 CAD");
+        return false;
+    }
+    const fs::path default_dir = exe_dir / "works";
+    std::error_code ec;
+    fs::create_directories(default_dir, ec);
+    std::wstring init_dir = (current_work_path.empty() ? default_dir : current_work_path.parent_path()).wstring();
+
+    wchar_t file_buf[MAX_PATH * 4]{};
+    const std::wstring default_name = utf8_to_wide(work_id + ".step");
+    wcsncpy_s(file_buf, default_name.c_str(), _TRUNCATE);
+
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = h ? h : main_hwnd;
+    ofn.lpstrFilter =
+        L"STEP AP242 (*.step)\0*.step;*.stp\0"
+        L"glTF 2.0 二进制 (*.glb)\0*.glb\0"
+        L"glTF 2.0 JSON (*.gltf)\0*.gltf\0"
+        L"STL 三角网格 (*.stl)\0*.stl\0";
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file_buf;
+    ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
+    ofn.lpstrInitialDir = init_dir.c_str();
+    ofn.lpstrTitle = L"导出 CAD 模型 (STEP / glTF / STL)";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&ofn)) return false;
+
+    fs::path out_path(file_buf);
+    if (!out_path.has_extension()) {
+        switch (ofn.nFilterIndex) {
+        case 2: out_path.replace_extension(L".glb"); break;
+        case 3: out_path.replace_extension(L".gltf"); break;
+        case 4: out_path.replace_extension(L".stl"); break;
+        default: out_path.replace_extension(L".step"); break;
+        }
+    }
+    std::string ext = wide_to_utf8(out_path.extension().wstring());
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    try {
+        world::CadExportResult res;
+        if (ext == ".glb" || ext == ".gltf") {
+            res = world::export_gltf_file(design, out_path);
+        } else if (ext == ".stl") {
+            res = world::export_stl_file(design, out_path, /*binary=*/true);
+        } else {
+            res = world::export_step_file(design, out_path);
+        }
+        edit_error.clear();
+        record("cad_export", {
+            {"format", res.format},
+            {"output_path", res.output_path},
+            {"part_count", res.part_count},
+            {"byte_size", res.byte_size},
+            {"triangle_count", res.triangle_count}
+        });
+        show_notice(std::format("已导出 {}：{} 个零件 ({:.1f} KB)",
+                                res.format, res.part_count, double(res.byte_size) / 1024.0), 4500);
+        return true;
+    } catch (const std::exception& ex) {
+        edit_error = std::string("导出 CAD 失败：") + ex.what();
+        return false;
+    }
 }
 
 void Client::request_guarded_action(HWND h, GuardAction action, const char* trigger) {

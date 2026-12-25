@@ -32,24 +32,21 @@ flowchart LR
     S3 --> S4["Stage 4<br/>传感器 + 虚拟控制 + 多零件 AI"]
 ```
 
-### Stage 1：真实 CAD 互通与 3D 建形（零新增外部下载）
+### Stage 1：真实 CAD 互通与 3D 建形（已完成 · [ADR-024](DECISIONS.md#adr-024)）
 
 **目标**：打破“只能画平面 XY 直边拉伸件”的瓶颈，打通外部工业 CAD 资产互通与基本 3D 零件建形。
 
-- **STEP / glTF / STL 读写闭环**
-  - 在 `native/world/CMakeLists.txt` 与 `apps/world_viewer/CMakeLists.txt` 链接本机已有的 `TKDESTEP`、`TKXCAF`、`TKDEGLTF`、`TKDESTL`、`TKRWMesh`；
-  - 支持导入真实外部 STEP 单件与多件装配（保留零件名、层级与单位归一化，以留存的 `tests/fixtures/festo_eadp_assembly.step` 作为黄金无窗回归夹具）；
-  - 支持导出精确 STEP AP242 以及标准 glTF 2.0 / STL 显示网格。
-- **3D 建形与特征补全**
-  - 将内核已实现的 `BRepAlgoAPI_Cut`（`cuts_mm`）开放至交互界面，支持通孔、盲孔与避空切除；
-  - 扩展草图原语：圆、圆弧、腰形槽，及基础特征（圆角 `BRepFilletAPI_MakeFillet` / 倒角 `BRepFilletAPI_MakeChamfer`）；
-  - 解除 XY 平面唯一基准限制，升级零件位姿为完整 6-DOF 3D 位姿并支持自定义工作平面。
-
-**验收判据**：无窗测试稳定导入 `festo_eadp_assembly.step` 并校验精确质量/体积与导出回读一致；交互可创建带孔/圆角零件并在 3D 空间摆放与存档重开。
+- **STEP / glTF / STL 读写闭环**（已完成）
+  - 已在 `native/world/CMakeLists.txt` 与 `apps/world_viewer/CMakeLists.txt` 链接 `TKDESTEP`、`TKXCAF`、`TKDEGLTF`、`TKDESTL`、`TKRWMesh`、`TKFillet` 并固化零 GPLv3 传递运行时 DLL；
+  - 已支持导入真实外部 STEP 单件与多件装配（保留零件名、层级、无损 B-Rep 与单位归一化，`tests/test_cad_io.py` 对 `festo_eadp_assembly.step` 12 件装配导入与 STEP AP242 往返体积/质心精度回归全绿）；
+  - 已支持导出精确 STEP AP242、米制标准 glTF 2.0（`.glb` / `.gltf`）与二进制/ASCII STL，并接入 `Genesis.exe`（`Ctrl+I` 导入 STEP、`Ctrl+E` 导出 CAD）。
+- **3D 建形与特征补全**（已完成）
+  - 已实现解析圆（`circle`）、腰形槽（`slot`）、混合直线+三点圆弧草图（`sketch`）、通孔/盲孔（`hole`）、槽切（`slot_cut`）、多边形盲腔（`pocket`）、边圆角（`fillet`）与边倒角（`chamfer`）；
+  - 已支持自定义工作平面（`xy`/`xz`/`yz` 与任意正交基）、完整 6-DOF 3D 位姿（$R_z R_y R_x$）、`genesis.work` v5 离线重开存档以及 `Genesis.exe` 零件编辑模式内的 3D 姿态与打孔/圆角/倒角交互入口（`tests/test_3d_features.py` 解析体积/质心/惯量张量回归全绿，且平面动力学对 3D 倾角显式拦截）。
 
 ---
 
-### Stage 2：真实多体物理——接触、摩擦与完整机械运动副
+### Stage 2：真实多体物理——接触、摩擦与完整机械运动副（下一阶段）
 
 **目标**：从“无碰撞平面理想连杆”跃迁为能处理真实撞击、限位、推料、摩擦夹持与常见传动的通用多体物理引擎。
 

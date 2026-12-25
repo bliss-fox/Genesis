@@ -45,7 +45,11 @@ enum class Overlay {
     pl_load_toggle_cfg, pl_load_cycle_conn, pl_load_toggle_enabled, pl_load_edit_damping,
     pl_confirm, pl_cancel, pl_num_field, pl_num_apply, pl_num_cancel,
     sketch_rect_toggle, pl_pick_drive_conn, pl_pick_load_conn,
-    sim_start, sim_pause, sim_stop, sim_reset
+    sim_start, sim_pause, sim_stop, sim_reset,
+    // Stage 1 CAD I/O & 3D feature / 6-DOF pose controls
+    import_step, export_cad,
+    edit_add_hole, edit_add_fillet, edit_add_chamfer, edit_pop_feature,
+    edit_pose_z, edit_pose_tilt
 };
 
 struct FaceHit {

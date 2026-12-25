@@ -9,7 +9,7 @@ Windows x64 原生 DX12 客户端（`Genesis.exe`），基于 **Wicked Engine 0.
 & .\build\world_viewer\Genesis.exe --assist off
 ```
 
-- 无参数启动直接进入空白试验台；显式传入作品路径可离线重开 `genesis.work` v1–v4 存档：
+- 无参数启动直接进入空白试验台；显式传入作品路径可离线重开 `genesis.work` v1–v5 存档：
   ```powershell
   & .\build\world_viewer\Genesis.exe .\build\world_viewer\works\<作品>.genesis.json --assist off
   ```
@@ -25,7 +25,9 @@ Windows x64 原生 DX12 客户端（`Genesis.exe`），基于 **Wicked Engine 0.
 | 自由连接 | `J` 打开连接面板（重叠 1 击落销 / 分开 2 击自动对齐）/ `R` 旋转副 / `X` 固定连接 | 支持局部锚点点选/输入、拓扑 DOF 实时显示与改形失效警示 |
 | 动力与负载 | `T` 打开配置面板（支持 3D 视口直接点击旋转副绑轴） | 设置有限恒转矩、方向、定时断能与粘性阻尼负载 |
 | 运行与回放 | `F5` 启动 / `F6` 暂停恢复 / `F7` 停止 / `F9` 复位 / 按住 `Space` 试动 | 后台固定步长 Chrono 求解，右侧实时显示转速、转矩、功率与能量残差 |
-| 历史与存档 | `Z` 撤销 / `Y` 重做 / `Ctrl+S` 保存 / `Ctrl+Shift+S` 另存为 / `Ctrl+O` 打开 | 原子写盘 `genesis.work` v1–v4，含未保存防丢保护（`UnsavedGuard`） |
+| CAD 互通 | `Ctrl+I` 导入 STEP / `Ctrl+E` 导出 STEP·glTF·STL | 支持外部 STEP 零件/装配一键导入（单次 `Z` 撤销），以及 STEP AP242、glTF 2.0（`.glb`/`.gltf`）、STL 导出 |
+| 3D 特征与位姿 | `G` 键进入编辑 → `+打孔` / `+圆角` / `+倒角` / `Z高` / `RX/RY` | 在任意自创或导入零件上叠加 OCCT 通孔/盲孔、全边圆角/倒角及 6-DOF 3D 位姿 |
+| 历史与存档 | `Z` 撤销 / `Y` 重做 / `Ctrl+S` 保存 / `Ctrl+Shift+S` 另存为 / `Ctrl+O` 打开 | 原子写盘 `genesis.work` v1–v5，含未保存防丢保护（`UnsavedGuard`） |
 
 ## 架构状态与后续规划
 

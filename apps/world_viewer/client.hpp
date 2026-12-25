@@ -242,6 +242,7 @@ class Client final : public wi::Application {
     void part_edit_apply_edge_length(double target_len);
     void part_edit_select_preset(double density, const std::string& source);
     void part_edit_set_category(const std::optional<std::string>& cat);
+    void part_edit_pop_feature();
     // M2.4 multi-part world operations
     std::string resolved_active_part_id() const;
     std::string part_thickness_source_for(const std::string& pid, size_t geom_rev) const;
@@ -304,6 +305,8 @@ class Client final : public wi::Application {
     void request_open_work(HWND h);
     bool open_work_dialog(HWND h);
     bool open_work_from_path(const fs::path& path, bool startup);
+    bool import_step_dialog(HWND h);
+    bool export_cad_dialog(HWND h);
     void request_new_part(HWND h);
     void request_close_window(HWND h, const char* reason);
     bool guard_resolve(HWND h, const char* choice);

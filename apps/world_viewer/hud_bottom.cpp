@@ -400,6 +400,16 @@ void Client::compose_bottom(HudFrame& f) {
             title = L"单件平移位姿"; unit = L"世界 XY / mm"; flbl[0] = L"X"; flbl[1] = L"Y"; break;
         case PartEditNumeric::pose_angle:
             title = L"单件旋转角度"; unit = L"deg (+Z)"; flbl[0] = L"角度"; break;
+        case PartEditNumeric::pose_z:
+            title = L"零件 Z 轴高度"; unit = L"世界 Z / mm"; flbl[0] = L"高度"; break;
+        case PartEditNumeric::pose_tilt:
+            title = L"3D 姿态倾角"; unit = L"deg (RX/RY)"; flbl[0] = L"RX"; flbl[1] = L"RY"; break;
+        case PartEditNumeric::add_hole:
+            title = L"添加圆孔特征"; unit = L"mm (深0=通孔)"; flbl[0] = L"半径"; flbl[1] = L"深度"; break;
+        case PartEditNumeric::add_fillet:
+            title = L"添加边圆角"; unit = L"mm (全边)"; flbl[0] = L"半径"; break;
+        case PartEditNumeric::add_chamfer:
+            title = L"添加边倒角"; unit = L"mm (全边)"; flbl[0] = L"距离"; break;
         default: break;
         }
         text(x + 15, y + 21, title, 17, white);

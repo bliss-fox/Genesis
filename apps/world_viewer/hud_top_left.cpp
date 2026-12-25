@@ -111,7 +111,7 @@ void Client::compose_top_left(HudFrame& f) {
         const double vol_mm3 = geo.value("volume_mm3", 0.0);
         const double mass_kg = geo.at("mass_kg").get<double>();
         const auto com_m = geo.at("com_m").get<XYZ>();
-        const double thick = pjson.at("thickness_mm").get<double>();
+        const double thick = pjson.value("thickness_mm", 0.0);
         const double rho = pjson.at("density_kg_m3").get<double>();
         const std::string src = pjson.at("density_source").get<std::string>();
         const auto cur_bom = world::view_assembly_bom(design, sample_mode);
@@ -194,15 +194,17 @@ void Client::compose_top_left(HudFrame& f) {
             text(86, 209, L"精确落点  E", 15, mint, chinese, wi::font::WIFALIGN_CENTER);
             panel(Overlay::open_work, 158, 192, 130, 34, hot(158, 192, 130, 34) ? key : ink, 6);
             text(223, 209, L"打开作品  Ctrl+O", 14, white, chinese, wi::font::WIFALIGN_CENTER);
-            left_action_bottom = 226.f;
+            panel(Overlay::import_step, 22, 232, 266, 32, hot(22, 232, 266, 32) ? key : Color(34, 66, 76), 6);
+            text(155, 248, L"导入 STEP 零件/装配  Ctrl+I", 14, mint, chinese, wi::font::WIFALIGN_CENTER);
+            left_action_bottom = 264.f;
             if (has_unsaved_changes()) {
-                panel(Overlay::new_part, 22, 234, 128, 30, hot(22, 234, 128, 30) ? key : ink, 5);
-                text(86, 249, L"新建重画  N", 13, amber, chinese, wi::font::WIFALIGN_CENTER);
-                panel(Overlay::save_work, 158, 234, 130, 30, hot(158, 234, 130, 30) ? key : ink, 5);
-                text(223, 249, L"保存  Ctrl+S", 13, amber, chinese, wi::font::WIFALIGN_CENTER);
-                panel(Overlay::block, 22, 270, 266, 28, Color(56, 42, 20, 230), 5);
-                text(32, 284, L"* 已删至空台（按 Z 可撤销恢复）", 12, amber);
-                left_action_bottom = 298.f;
+                panel(Overlay::new_part, 22, 272, 128, 30, hot(22, 272, 128, 30) ? key : ink, 5);
+                text(86, 287, L"新建重画  N", 13, amber, chinese, wi::font::WIFALIGN_CENTER);
+                panel(Overlay::save_work, 158, 272, 130, 30, hot(158, 272, 130, 30) ? key : ink, 5);
+                text(223, 287, L"保存  Ctrl+S", 13, amber, chinese, wi::font::WIFALIGN_CENTER);
+                panel(Overlay::block, 22, 308, 266, 28, Color(56, 42, 20, 230), 5);
+                text(32, 322, L"* 已删至空台（按 Z 可撤销恢复）", 12, amber);
+                left_action_bottom = 336.f;
             }
         } else {
             const float by = left_card_bottom;
@@ -242,7 +244,13 @@ void Client::compose_top_left(HudFrame& f) {
             panel(Overlay::open_work, 204, ay, 84, 30, hot(204, ay, 84, 30) ? key : ink, 5);
             text(246, ay + 15, L"打开", 14, white, chinese, wi::font::WIFALIGN_CENTER);
 
-            const float ry = ay + 36.f;
+            const float cy_cad = ay + 36.f;
+            panel(Overlay::import_step, 22, cy_cad, 129, 30, hot(22, cy_cad, 129, 30) ? key : Color(34, 66, 76), 5);
+            text(86.5f, cy_cad + 15, L"导入STEP  ^I", 13, mint, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::export_cad, 159, cy_cad, 129, 30, hot(159, cy_cad, 129, 30) ? key : Color(34, 66, 76), 5);
+            text(223.5f, cy_cad + 15, L"导出CAD  ^E", 13, mint, chinese, wi::font::WIFALIGN_CENTER);
+
+            const float ry = cy_cad + 36.f;
             if (is_assembly) {
                 const bool conn_open_now = connection_ui_active();
                 const bool pl_open_now = power_load_ui_active();

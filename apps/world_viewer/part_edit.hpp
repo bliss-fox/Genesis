@@ -23,7 +23,12 @@ enum class PartEditNumeric {
     overall_wh,
     thick_density,
     pose_xy,
-    pose_angle
+    pose_angle,
+    pose_z,
+    pose_tilt,
+    add_hole,
+    add_fillet,
+    add_chamfer
 };
 
 struct PartEditDraft {
@@ -34,6 +39,14 @@ struct PartEditDraft {
     // Original formal values (for diff detection and Reset)
     std::vector<std::array<double, 2>> original_outline_mm;
     json original_cuts_mm = json::array();
+    json original_features = json::array();
+    json features = json::array();
+    std::optional<json> original_profile;
+    std::optional<json> original_workplane;
+    std::optional<std::string> original_brep_data;
+    std::optional<std::string> original_source_format;
+    std::optional<std::string> original_source_file;
+    bool is_non_polygon_part = false;
     double original_thickness_mm = 10.0;
     double original_density_kg_m3 = 2700.0;
     std::string original_density_source;

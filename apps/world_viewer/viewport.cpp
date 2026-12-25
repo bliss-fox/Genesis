@@ -350,8 +350,17 @@ void Viewport::prepare_part_gpu(PreparedPartGpu& staged, const world::View& view
             throw std::runtime_error("OCCT mesh produced invalid triangle indices");
         for (size_t i = 0; i < mesh.indices.size(); i += 3) {
             auto v = [&](int j) { return XMLoadFloat3(&mesh.vertex_positions[mesh.indices[i + j]]); };
-            auto normal = xyz(XMVector3Normalize(XMVector3Cross(v(2) - v(0), v(1) - v(0))));
-            for (int j = 0; j < 3; ++j) mesh.vertex_normals[mesh.indices[i + j]] = normal;
+            const auto face_n = XMVector3Cross(v(2) - v(0), v(1) - v(0));
+            for (int j = 0; j < 3; ++j) {
+                auto& dst = mesh.vertex_normals[mesh.indices[i + j]];
+                const auto sum = XMLoadFloat3(&dst) + face_n;
+                dst = xyz(sum);
+            }
+        }
+        for (auto& n : mesh.vertex_normals) {
+            const auto v = XMLoadFloat3(&n);
+            const float len_sq = XMVectorGetX(XMVector3LengthSq(v));
+            n = len_sq > 1e-24f ? xyz(XMVector3Normalize(v)) : Point{0.f, 0.f, 1.f};
         }
         auto& subset = mesh.subsets.emplace_back();
         subset.materialID = e;
