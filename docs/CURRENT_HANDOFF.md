@@ -1,6 +1,6 @@
-# Genesis 当前交接｜M3 首台机械（已进入，四项待验；M3 冻结前审查问题修复与工程加固完成）
+# Genesis 当前交接｜M3 首台机械（任务书与工具已冻结，四项待创作者现场操作与独立复算）
 
-2026-12-24 · [阶段放行表](ARCHITECTURE.md#genesis-release) · [当前规划](GENESIS_ROADMAP.md#m3) · [ADR-017](DECISIONS.md#adr-017) · [ADR-021](DECISIONS.md#adr-021) · [ADR-022](DECISIONS.md#adr-022) · [验证工具索引](VERIFICATION_TOOLS.md) · [M2.6 独立签署](reviews/M2.6.md) · [换机说明](PROJECT_MEMORY.md#move)
+2026-12-25 · [M3 冻结任务书](M3.md) · [阶段放行表](ARCHITECTURE.md#genesis-release) · [当前规划](GENESIS_ROADMAP.md#m3) · [ADR-017](DECISIONS.md#adr-017) · [ADR-021](DECISIONS.md#adr-021) · [ADR-022](DECISIONS.md#adr-022) · [验证工具索引](VERIFICATION_TOOLS.md) · [M2.6 独立签署](reviews/M2.6.md) · [换机说明](PROJECT_MEMORY.md#move)
 
 **M2.6 创作与保护均通过，已进入 M3。** 近期目标是由创作者本人关闭 AI，从空台造出一台未经预设、能带载完成任务的机械。M3 的亲手创造、带载运行、因果对照、重开再改四项均待现场核验。
 
@@ -13,10 +13,10 @@
 
 ## 下一项本人操作与停点
 
-下一责任角色为项目负责人和创作者本人。正式取数前，按[规划](GENESIS_ROADMAP.md#m3)冻结通用工具（如采用重构后二进制须登记上述新哈希）、功能目标、负载、可测输出、周期与时长、主半步、误差界和独立参照。本人自行决定结构、尺寸、连接、力源与负载。现场只提供功能目标，不预给机构或解法。
+下一责任角色为项目负责人和创作者本人。2026-12-25 已按负责人拍板在 [M3 冻结任务书](M3.md)中正式冻结：采用 `07b3625` 现役二进制哈希、经典首题（有限转矩单向转动输入带动另一根输出轴克服粘性阻尼往复摆动，零机构预设）、空台默认 `1.0 s / 250 μs` 标准档量化判据（$c \ge 0.01\,\text{N}\cdot\text{m}\cdot\text{s/rad}$、输入单向 $\ge 360^\circ$ 无反转、输出摆幅 $\ge 30^\circ$ 且双向累计行程 $S_+, S_- \ge 30^\circ$ 完整往复、$W_{\text{load}} \ge 0.05\,\text{J}$）、通用四层独立复算及标准离线证据边界（不录屏）。本人自行决定结构、尺寸、连接、力源与负载。
 
-- 在仓库根目录运行 `& .\build\world_viewer\Genesis.exe --assist off`，从空台开始。可用 [原生操作说明](../apps/world_viewer/README.md#m26)了解通用工具。
-- 保留可编辑作品、初态、动力及负载、修订和原始步进记录。本人改变一处连接位置或负载并说明差异，保留断能或动力不足对照，保存退出后离线重开再改。由独立验收者复算。本人确认与物理复算缺一不可。
+- 在仓库根目录标准启动 `& .\build\world_viewer\Genesis.exe --assist off`（不加 `--out`，由程序自动把会话原件写入 `build\world_viewer\sessions\<session>\`），从空台开始。可用 [原生操作说明](../apps/world_viewer/README.md#m26)了解通用工具。
+- 按 [M3 冻结任务书](M3.md)完成四项闭环（`亲手创造`、`带载运行`、`因果对照`、`重开再改`），保留可编辑作品 `genesis.work` v4、会话原件（`events.jsonl`、`design-r*.json`、`run-*.json`）与本人书面确认/差异解释至本机 `build/verification/07b3625b91bf/M3/`。由独立验收者复算。本人确认与物理复算缺一不可。
 - 窗口自动输入和预制机构不能替代 M3 本人操作。本轮 ADR-022 实窗对照授权已随本轮结束。后续桌面操作、录制与推送 `origin/main` 须另获许可，私有作品与录像留本机。
 - 目前限平面刚体、理想固定连接与旋转副、有限恒转矩和粘性阻尼。M3 未通过前停在本阶段，不提前开发 M3.1 接触与摩擦，不恢复完整 A01–A10。D12、D14 保留未验，不补测或清理。
 
