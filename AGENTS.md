@@ -1,77 +1,64 @@
-# AGENTS.md — 装配引擎客户端跨会话开发契约与防跑偏铁律
+# AGENTS.md — Genesis 工程契约与开发规约
 
-> 本文件是 Genesis 主仓的**强制开发规约**，适用于人和所有开发 Agent。原开发机的 `E:\assembly-engine-client` 是 `E:\Genesis` 的兼容连接。换机后以 `git rev-parse --show-toplevel` 确认主仓根目录，文中相对路径从该目录起算。修改代码前必须先阅读本文件、[架构与状态](docs/ARCHITECTURE.md)和[决策录](docs/DECISIONS.md)。
-
-## 0. 新会话、换 Agent 与换机
-
-**接手不依赖旧聊天。** 打开仓库后先运行 `git status -sb`、`git log -5 --oneline`、`git rev-parse HEAD origin/main`，联网时用 `git ls-remote origin refs/heads/main` 确认远端。区分本地改动、本地提交、远端提交和受测版本。若有差异，先查明影响并保护现场，禁止为对齐版本覆盖工作区。
-
-1. 读[项目愿景](docs/PROJECT_VISION.md)和[总体蓝图](docs/WORLD_ENGINE.md)，明确创作者要亲手完成什么。
-2. 读[长期记忆](docs/PROJECT_MEMORY.md)、决策录和架构矩阵，核对决定的适用范围、被替代的部分和留下的风险。新电脑按[迁移说明](docs/PROJECT_MEMORY.md#move)恢复环境与有权访问的材料。
-3. 读[当前交接](docs/CURRENT_HANDOFF.md)，对照[阶段放行表](docs/ARCHITECTURE.md#genesis-release)、[开发规划](docs/GENESIS_ROADMAP.md)、当期工单和前置签署。交接页只指路，不能覆盖放行表、替代证据或扩大授权。若过期，按 Git 差异与原记录校正，未核实的结论保留为待确认。
-4. 首次接手用几句话说明长期目标、当前阶段、已证实和未验的边界、应避免的旧问题、下一项可亲手操作的成果及停点。在用户授权和阶段范围内继续，无需为复述另设审批。旧会话的桌面操作、录制和数据外发许可不随文档转移。
-
-**换手前由当前写入者维护。** 阶段变化、独立退回或通过、移交未完工作、换机前，按[交接格式](docs/CURRENT_HANDOFF.md#update)更新当前页。随相关变更一并提交，保留原始验收记录。影响后续取舍的经验按[记忆规则](docs/PROJECT_MEMORY.md#record)补入，架构变更仍先记 ADR 和状态矩阵。只有负责人确认改变长期目标时才改愿景。日常进度不逐条写入长期记忆。
-
----
+> 本文件是 Genesis 主仓的强制工程规约，适用于所有开发者与 AI Agent。修改代码前先阅读本文件、[架构基线](docs/ARCHITECTURE.md)、[开发路线图](docs/ROADMAP.md) 与 [架构决策录](docs/DECISIONS.md)。
 
 ## 1. 单一真值源（Single Source of Truth）
 
-- **架构基线与真实达成状态**：`docs/ARCHITECTURE.md`
-- **Genesis 近期最高目标**是 M3，由创作者本人从空台造出第一台未经预设、能带载运转的机械。按 [ADR-017](docs/DECISIONS.md#adr-017)、[总体蓝图](docs/WORLD_ENGINE.md)、[开发规划](docs/GENESIS_ROADMAP.md)及[阶段放行表](docs/ARCHITECTURE.md#genesis-release)领取工作。M2.2-AI 第一阶段六个出口独立交接后，依次做基础造形与存档、多零件、自由连接、动力与负载、首台机械。M3 通过后恢复完整 A01–A10。[ADR-015](docs/DECISIONS.md#adr-015) 仅授权原基版进入 M2.2-AI。保留 D12、D14 未验，不重开补测，不触发清理。体验、开发自验和文档检查均不能代签。
-- **偏离初版蓝图的所有架构变更决策**：`docs/DECISIONS.md`（ADR）
-- **自动化防跑偏红线门禁**：`tests/test_architecture_gates.py`
-- **外部只读参考库**：`E:\project`（**严格只读，禁止写入、修改或提交任何变更**）
-- **装配展示**按同版 BOM 分列加工件和标准件，逐项显示名称、编号、计划用量和所选装配实例数，分别汇总种数和件数。采购总成、内部件等保留原类别，缺项标“待确认”，示例单列单计。见 [ADR-019](docs/DECISIONS.md#adr-019)。
+- **现役架构与诚实能力矩阵**：[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- **愿景与四阶段完成度规划**：[`docs/ROADMAP.md`](docs/ROADMAP.md)
+- **架构决策录（ADR）**：[`docs/DECISIONS.md`](docs/DECISIONS.md)
+- **自动化轻量工程门禁**：[`tests/test_architecture_gates.py`](tests/test_architecture_gates.py)
+- **历史代码归档**：清理前的完整基线与原生 AI-01 分支完整留存于不可变 Git Tag `archive/legacy-workbench-20261225` 与 `archive/ai-01-3b21333`。
+- **外部只读参考库**：`E:\project`（**严格只读，禁止写入、修改或提交任何变更**）。
 
 ---
 
 ## 2. 不可妥协的工程红线（Hard Invariants）
 
 1. **严禁“未检即通过”的虚假真值**
-   - 工程验真账单（`verification_bill.py`）在必需检查未执行或已过期（stale）时，**绝不可**输出 `overall_passed: true`；必须显式区分 `overall_status: "passed" | "incomplete" | "failed"` 并记录未检项。
-   - 轴向插装走廊检查（`l3_corridor`）必须纳入账单结构，失败即整单 `failed`。
+   - 任何工程校核或物理试算在未执行、取消、超差、动力不足、不支持工况或求解失败时，必须显式输出对应状态与精确诊断，绝不可报告虚假通过。
 
 2. **严禁对不支持的物理/运动工况静默误算**
-   - 任何求解器收到当前模型不支持的输入（如将旋转副 `revolute` 设为驱动送入仅支持平移丝杠的 L4-A 求解路径），必须**显式抛出带诊断信息的异常**或走对应真实的旋转力学方程，严禁静默套用错误公式输出结果。
+   - 超出当前物理模型或求解器边界的输入必须显式报错拒绝，绝不可静默套用错误公式或伪造结果。
+   - 严禁用强制运动副（如 `ChLinkMotorRotationAngle` / `ChLinkMotorRotationSpeed`）或预设轨迹冒充有限力矩/力驱动的正向动力学求解。
 
-3. **严禁把演示场景假设硬编码进通用内核**
-   - L3 螺纹/过盈白名单不得强制绑定 `source.kind == "standard_fastener"`，必须支持真实外部导入的 `STEP` 标准件。
-   - L4-A → L4-B 弹性偏差注入必须按目标 `Port` 的真实三维世界旋转矩阵投影到局部端面坐标系，严禁硬编码丢弃 `dx` 或假设单一朝向。
-   - `StockBridgeOp` 必须按两个目标 `Port` 的真实带符号矢量方向生成几何，严禁 `abs(dot)` 强行向 `+z` 拉伸。
+3. **OCCT 精确几何与 AI 分工红线**
+   - 所有几何尺寸、体积、质量、质心与惯量必须由 **OCCT 确定性算法** 计算，独立数学校验使用 `Fraction`/`Decimal` 或独立积分器核对；严禁模型猜测、插值或直接写回物理尺寸与试验结论。
+   - 评价目标、UI 回放或 AI 建议绝不可反向驱动物理运动；正式修改只能经世界内核的原子事务历史入口提交。
 
-4. **严禁“假桥接 / 假能力声明”（诚实度铁律）**
-   - 严禁仅修改 `backend_name` 字符串而不实际委托计算；严禁写了 C++ 绑定（如 `ShmWriter`）却只在单测调用而生产路径从未启用。
-   - 环境体检脚本（`scripts/check_env.py`）声称某项 `*_ready: true` 时，必须确保对应构建脚本的前置 CLI 工具真实可执行。
-   - 打包脚本（`scripts/build_native.ps1`）若未内嵌裁剪 Python 运行时，不得宣称产出了零配置绿色安装包。
+4. **商业闭源零 GPLv3 传染红线**
+   - 严禁引入任何 GPL-3.0 强传染依赖（如 `SolveSpace`/`libslvs`、`Dune3D`、GPL 版 Qt）。
+   - `OCCT`（LGPL-2.1）必须保持动态链接边界（`.dll`），不得静态链入主程序。
 
-5. **AI 与精确几何的绝对分工红线**
-   - 所有几何尺寸（孔径、轴径、节距、平面法向、深度、质量与惯量）必须 **100% 由 OCCT 确定性算法 + `Decimal`/`Fraction` 提取与计算**，严禁模型猜测或插值数值尺寸；规则/AI 仅做工程语义标注与配对排序。
-
-6. **商业闭源许可证零 GPLv3 传染红线**
-   - 严禁引入任何 GPL-3.0 强传染依赖（如 `SolveSpace` / `libslvs`、`Dune3D`、GPL 版 Qt）。
-   - `OCCT`（LGPL-2.1）与 `OndselSolver`（LGPL-2.1）必须保持动态链接边界。
+5. **装配 BOM 分组展示规范**
+   - 装配视图按同版 BOM 分列 **加工件** 和 **标准件** 两组，逐项展示名称、编号、计划用量与所选装配实例数，并分别汇总种数和件数。
+   - 采购总成、内部件等保留原类别；类别、编号或计划用量缺失时显式标为“待确认”（未知数量不按 0 求和）；示例/演示数据单列单计。
 
 ---
 
-## 3. 防跑偏工作流（Contract-First Vertical Slices）
+## 3. 日常开发与验证工作流
 
-1. **按完整交付目标组织工作**。Genesis 在主仓（原开发机为 `E:\Genesis`）的 `main` 上直接开发，同一时刻只安排一个写入者。先核对本地状态和 `origin/main`，保留用户未提交的改动。默认不建新工作树、克隆、备份分支或逐轮源码包。一个工单完成同一阶段内相关规则、全部受影响入口、反例、必要回归、文档和交付准备，按逻辑分次提交，一次交接。严格按放行表授权范围开工。开工前冻结创作目标、反例与停点。按[开发规划](docs/GENESIS_ROADMAP.md#machine)集中修复，复验限原题和直接影响。同类阻断再现须复审共用机制，无关优化后移。
-   - **Codex、Antigravity 与 T3 共用主仓规则。** 只讨论或只读复验不建分支。开工先核对主仓身份、`main`、基线提交和本轮唯一写入者。其他窗口可并行设计或独立复验，不同时改正式文件。若工具打开了其他工作树，先核清位置和改动，不在那里另起一条开发线。既有专项分支按对应集成约定处理，例如 [AI-01 集成清单](docs/GENESIS_ROADMAP.md#ai-01)。
-   - **换手与保存。** 每次提交前核对暂存范围，不夹带无关改动。换手先停写，接手者复核完整提交号和未提交改动。分列产品来源、受测提交、签署记录和当前交接，独立复验以冻结对象为准。跨天或换机前核查可恢复副本，只有本机副本时明确说明。未提交改动、忽略的产物和私人材料不随 Git 推送，遵守下方留存与归档边界。
-   - **推送 GitHub。** 日常直接在主仓 `main` 工作，跳过任务分支合并。由一个指定窗口按负责人授权推送当前任务的代码、轻量测试和文档到既有 `origin/main`。本仓库公开，推前核对本地与远端主线、拟推完整提交号及全部新增历史，含提交说明和中间版本。禁止上传密钥、私人作品、录制、原始回执或原始运行库。远端变化、分叉或推送被拒时先核对并保护现场，禁止强推或改写共享历史。
-   - **收尾回执。** 普通推送后用 `git ls-remote origin refs/heads/main` 读回并比对完整提交号。分别报告本地提交、远端同步与阶段签署。获准同步代码不能替代独立签署或开启下一阶段。发布 Release、清理分支或工作树另需授权，先查独有提交、未提交与未跟踪文件、忽略的唯一材料和使用中的引用。
-   - **禁止在 E 盘根目录新建 Genesis 任务、备份、交付、验收或临时文件夹。** 本规则同时适用于开发者、独立验收者、AI 助手和脚本。工单写入主仓 `docs/`，临时导出、解包及测试副本使用系统临时目录下的任务子目录，交付前清理。需长期保留的本机回执只存一份，放在主仓 `build/verification/<受测提交>/`。旧报告中的盘根路径仅供读取，禁止照搬为输出路径。
-   - **历史归档与验收分开。** 按 [ADR-017 管理补充](docs/DECISIONS.md#m22-archive-decision)和[归档清单](docs/GENESIS_ROADMAP.md#m22-cleanup)执行。负责人可在全项签署前另行授权归档。明确列出绝对路径，先保留唯一证据、复现工具与反例，核对 SHA-256、依赖、恢复和目录边界。仅清理已核准的旧副本和可重建缓存。缺证、变化、仍被依赖或归属不明则保留。禁止按前缀批删、沿链接递归、删除主仓与兼容连接或影响其他项目。验收结论不随归档变更。换机时按[历史索引](docs/M2_2_ARCHIVE.md)独立核对本机材料，禁止上传原始回执或私有材料。
-2. **先立门禁再改代码（Red → Green）**：
-   - 修复真值漏洞或新增架构能力前，先在 `tests/test_architecture_gates.py` 或对应模块测试中写出可自动验证的失败断言；
-   - 改代码将门禁打绿，且确保全部存量测试通过。
-3. **架构偏离必须写 ADR**：任何对原设计书的取舍、降级、替代或延后，**禁止静默绕过**；必须在 `docs/DECISIONS.md` 新增或更新 ADR，并同步更新 `docs/ARCHITECTURE.md` 中的状态矩阵。
-4. **检查范围**。Genesis 阶段内的修复按影响执行，列出已沿用的证据、适用依据与新增覆盖，已通过的无关项目不重复跑。正式候选按原规程补齐同版检查，不能把定向结果写成全量通过。正式交付及其他工作台切片仍执行以下本地检查。
-   - Python 后端：`.venv\Scripts\python.exe -m pytest`
-   - 前端类型与协议：`cd apps/desktop && npx tsc --noEmit && npm test`（如脚本存在）
-   - Rust 壳改动时：`cd apps/desktop/src-tauri && cargo check`
-5. **诚实交付报告义务**：每个切片结束时必须明确列出三件事：
-   - **已端到端验证的项**（附真实命令与结果）；
-   - **仍属简化/暂态原型的项**（不夸大、不粉饰）；
-   - **未覆盖的盲区**（例如是否用真实多零件外部 STEP 测过、是否拉起真实 Windows WebView2 GUI 测过）。
+1. **主线直接开发，保持改动聚焦**
+   - 直接在 `main` 上以聚焦的垂直切片迭代，同一时刻只安排一个写入者；提交前核对暂存范围，不夹带无关改动。
+   - 禁止在 `E:\` 盘根目录新建任务、备份或临时目录；临时文件仅放系统临时目录并在完成后清理。
+   - 未经负责人明确授权，不得向公开远端 `origin/main` 推送；严禁提交密钥、私人作品（如 `build/world_viewer/works/`）、会话日志或原始依赖二进制。
+
+2. **轻量高频验证（极速无窗闭环）**
+   - 原生 C++ 内核与客户端构建（MSVC `/W4 /permissive-`）：
+     ```powershell
+     .\scripts\build_world.ps1
+     .\scripts\build_viewer.ps1
+     ```
+   - 环境自检与轻量架构门禁（`<3s`）：
+     ```powershell
+     .\.venv\Scripts\python.exe scripts\check_env.py
+     .\.venv\Scripts\python.exe -m pytest tests/test_architecture_gates.py -q
+     ```
+   - 全量无窗核心回归（`~40s`，覆盖 OCCT 几何、多零件、连接、动力负载、v1–v4 存档、试算通道、严格 JSON）：
+     ```powershell
+     .\.venv\Scripts\python.exe -m pytest tests/ -q
+     ```
+
+3. **架构变更记录**
+   - 任何涉及技术选型变更、求解器切换、存档版本升级或能力边界调整的改动，必须同步在 `docs/DECISIONS.md` 新增 ADR 并更新 `docs/ARCHITECTURE.md` 能力矩阵。
+   - 每次交付须诚实列明：实际运行的构建与测试结果、当前已知局限及尚未验证的边界。
