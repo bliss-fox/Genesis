@@ -15,8 +15,6 @@ import os
 from pathlib import Path
 import subprocess
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 WORLD_DIR = Path(os.environ.get("GENESIS_WORLD_DIR", ROOT / "build/world"))
 CONTRACT = WORLD_DIR / "world_m24_contract.exe"

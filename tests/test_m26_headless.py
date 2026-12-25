@@ -1,7 +1,8 @@
 """M2.6 Power & Load Headless Verification Suite (C1–C5, P1–P6).
 
-Strictly validates every frozen requirement and tolerance in docs/M2_6.md against
-independent pure-Python analytical & 10 us RK4 solvers without relying on OCCT/Chrono.
+Strictly validates every power, damping, energy-budget, and outcome contract (ADR-021 in
+docs/DECISIONS.md) against independent pure-Python analytical & 10 us RK4 solvers without
+relying on OCCT/Chrono.
 """
 
 from __future__ import annotations
@@ -11,7 +12,6 @@ import hashlib
 import json
 import math
 from pathlib import Path
-import pytest
 
 from physics_reference import (
     analytical_m1_rotor,
@@ -117,7 +117,7 @@ def test_m26_c2_c4_p4_m1a_analytical_and_stream_parity():
     assert rep["trajectory"]["status"] == "passed"
     assert rep["trajectory"]["convergence"]["status"] == "passed"
 
-    # Frozen analytical comparison (docs/M2_6.md §3)
+    # Independent analytical rotor comparison (ADR-021)
     b = analytical_prism_posed(d["parts"][1]["outline_mm"], 10.0, 2700.0, [10.0, 10.0, 0.0], 0.0)
     ref = analytical_m1_rotor(b, (0.02, 0.02), 0.012, 1, 0.001, 250e-6, 2000)
     cmp = compare_series(rep, ["part-02"], ref)

@@ -516,7 +516,7 @@ def rk4_four_bar_driven(
 
 
 # =============================================================================
-# Frozen M2.6 Specimens (docs/M2_6.md §3)
+# Reference Multi-Body Power/Load Specimens (ADR-021)
 # =============================================================================
 
 def _rect_part(

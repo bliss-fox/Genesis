@@ -131,3 +131,46 @@ def test_missing_mesh_runtime_reports_the_dependency(tmp_path):
     report = json.loads(proc.stdout)
     assert "TKMesh.dll" in report["diagnostic"]
     assert report["evaluation"]["status"] == report["trajectory"]["status"] == "incomplete"
+
+
+def test_creation_contract_empty_part_interior_and_two_phase_history():
+    """Exercise world_creation_contract.exe: empty view, thickness limits, ICU source checks, and atomic history."""
+    payload = {
+        "triangle": {
+            "id": "user-part-1",
+            "outline_mm": [[0, 0], [120, 0], [0, 90]],
+            "cuts_mm": [],
+            "thickness_mm": 8,
+            "density_kg_m3": 2500,
+            "density_source": "示例 · 测试输入",
+        },
+        "wing": {
+            "id": "user-wing-1",
+            "outline_mm": [
+                [-22.5, -12.5], [117.25, -12.5], [145.75, 6.5], [123.5, 41.75],
+                [69.125, 24], [47.75, 76.625], [-15.5, 60.875], [-34, 28.25],
+            ],
+            "cuts_mm": [],
+            "thickness_mm": 12,
+            "density_kg_m3": 2700,
+            "density_source": "示例 · 凹多边形测试",
+        },
+        "simulation": {"solver": "chrono_sparse_qr", "gravity_m_s2": [0, -9.81, 0], "step_us": 250, "steps": 200},
+        "trajectory_limits": {"radius_mm": 0.01, "pin_mm": 0.01, "angle_deg": 0.25, "energy_fraction": 0.005},
+    }
+    proc = subprocess.run(
+        [ROOT / "build/world/world_creation_contract.exe"],
+        input=json.dumps(payload),
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["empty_revision"] == 1
+    assert result["restored_original_part_id"] is True
+    assert result["distinct_redraw_part_ids"] is True
+    assert result["two_phase_atomic_ok"] is True
+    assert len(result["mesh_bounds"]) == 6
+    assert result["triangle_volume_mm3"] == pytest.approx(43200.0, rel=1e-12)
+    assert result["triangle_mesh_signed_volume_mm3"] == pytest.approx(43200.0, rel=1e-8)

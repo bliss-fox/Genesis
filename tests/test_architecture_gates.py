@@ -45,7 +45,9 @@ def test_gate_hud_warmup_covers_all_ui_cjk_glyphs() -> None:
     warmup = "".join(re.findall(r'L"([^"]*)"', m.group(1)))
     warmup_set = set(warmup)
     missing: dict[str, str] = {}
-    for path in sorted(list(viewer_dir.glob("*.cpp")) + list(viewer_dir.glob("*.hpp"))):
+    for path in sorted(
+        list(viewer_dir.glob("*.cpp")) + list(viewer_dir.glob("*.hpp")) + list(viewer_dir.glob("*.inc"))
+    ):
         text = re.sub(r"//.*", "", path.read_text(encoding="utf-8"))
         cjk = set(re.findall(r"[\u4e00-\u9fff]", "".join(re.findall(r'L"([^"]*)"', text))))
         diff = sorted(cjk - warmup_set)
@@ -80,16 +82,22 @@ def test_gate_native_cmake_warnings() -> None:
 
 
 def test_gate_check_env_pure_json_and_genesis_native() -> None:
-    """scripts/check_env.py MUST emit pure JSON on stdout with genesis_native readiness fields."""
+    """scripts/check_env.py MUST emit pure JSON on stdout with clean stderr and consistent exit code."""
     proc = subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts" / "check_env.py")],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=30,
         check=False,
     )
+    assert proc.stderr == "", f"check_env.py wrote unexpected stderr: {proc.stderr[:300]!r}"
     assert proc.stdout.lstrip().startswith("{"), f"check_env.py stdout polluted before JSON: {proc.stdout[:200]!r}"
     report = json.loads(proc.stdout)
     assert "genesis_native" in report
-    assert "genesis_native_ready" in report["summary"]
-    assert "genesis_native_build_ready" in report["summary"]
+    assert "missing_for_build" in report["genesis_native"]
+    summary = report["summary"]
+    assert isinstance(summary.get("genesis_native_ready"), bool)
+    assert isinstance(summary.get("genesis_native_build_ready"), bool)
+    expected_rc = 0 if (summary["genesis_native_ready"] or summary["genesis_native_build_ready"]) else 1
+    assert proc.returncode == expected_rc, f"unexpected exit code {proc.returncode} for summary={summary}"

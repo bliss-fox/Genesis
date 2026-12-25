@@ -1,6 +1,6 @@
 """M2.5 Free Connections headless verification suite (Creation C1-C6 & Protection P1-P6).
 
-Frozen contract: docs/M2_5.md
+Contract: ADR-020 in docs/DECISIONS.md
 Run:
     .venv\\Scripts\\python.exe -m pytest tests/test_m25_headless.py -v
 
@@ -17,8 +17,6 @@ import math
 import subprocess
 from fractions import Fraction
 from pathlib import Path
-
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT_EXE = REPO_ROOT / "build" / "world" / "world_m25_contract.exe"
