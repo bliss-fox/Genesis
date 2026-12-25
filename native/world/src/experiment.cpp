@@ -417,17 +417,24 @@ json run_assembly_impl(
                     frame.has_drive = true;
                     frame.drive = {s.drive->connection_id, s.drive->angle_deg, s.drive->omega_rad_s,
                                    s.drive->rpm, s.drive->actual_torque_nm, s.drive->power_w,
-                                   s.drive->cumulative_work_j};
+                                   s.drive->cumulative_work_j, s.drive->displacement_mm,
+                                   s.drive->linear_velocity_m_s, s.drive->actual_force_n,
+                                   s.drive->is_linear};
                 }
                 if (s.load.has_value()) {
                     frame.has_load = true;
                     frame.load = {s.load->connection_id, s.load->angle_deg, s.load->omega_rad_s,
                                   s.load->rpm, s.load->actual_torque_nm, s.load->power_w,
-                                  s.load->cumulative_work_j};
+                                  s.load->cumulative_work_j, s.load->displacement_mm,
+                                  s.load->linear_velocity_m_s, s.load->actual_force_n,
+                                  s.load->is_linear};
                 }
                 frame.kinetic_energy_j = s.kinetic_energy_j;
                 frame.potential_energy_j = s.potential_energy_j;
+                frame.spring_energy_j = s.spring_energy_j;
                 frame.energy_residual_j = s.energy_residual_j;
+                frame.contact_count = s.contact_count;
+                frame.max_penetration_mm = s.max_penetration_mm;
                 if (!publish(frame)) throw Cancelled{};
             }
         };

@@ -752,3 +752,16 @@ def test_m26_r4_weak_reversal_half_step_newton_failure_and_unchecked_violation()
     assert rep_uc["evaluation"].get("unchecked_required_checks") == ["half_step", "convergence"], rep_uc["evaluation"]
     assert "energy_fraction" in rep_uc["trajectory"].get("violations", []), rep_uc["trajectory"]
 
+
+def test_stage3_assembly_physics_history_atomic_and_telemetry():
+    """Stage 3 History::set_assembly_physics commits Stage 2 physics atomically with undo/redo & live frame telemetry."""
+    rc, res = run_contract({"op": "stage3_physics_history_atomic"})
+    assert rc == 0, res
+    assert res["ok"] is True
+    assert res["frame_count"] == 41
+    assert res["max_spring_j"] > 0.01
+    assert res["outcome"] == "passed"
+    assert res["err_unknown"]
+    assert res["err_noop"]
+
+

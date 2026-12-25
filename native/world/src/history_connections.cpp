@@ -397,8 +397,9 @@ PreparedPartCommit History::prepare_set_power_load(
         {"parts", std::move(parts_arr)},
         {"frame_part_id", state->current_entry.frame_part_id.empty() ? json(nullptr) : json(state->current_entry.frame_part_id)}
     };
-    if (state->current_entry.input.at("design").contains("bom")) {
-        next_design["bom"] = state->current_entry.input.at("design").at("bom");
+    const auto& old_dpl = state->current_entry.input.at("design");
+    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads"}) {
+        if (old_dpl.contains(k)) next_design[k] = old_dpl.at(k);
     }
     if (!state->current_entry.connections.empty()) {
         next_design["connections"] = connections_to_json_array(state->current_entry.connections);
@@ -416,6 +417,12 @@ PreparedPartCommit History::prepare_set_power_load(
     next.connections = state->current_entry.connections;
     next.drive = std::move(next_drive);
     next.load = std::move(next_load);
+    next.extra_drives = state->current_entry.extra_drives;
+    next.extra_loads = state->current_entry.extra_loads;
+    next.springs = state->current_entry.springs;
+    next.couplings = state->current_entry.couplings;
+    next.contacts = state->current_entry.contacts;
+    next.design_mode = state->current_entry.design_mode;
     next.geometry_revision = state->current_entry.geometry_revision;
     next.input["design"] = std::move(next_design);
 
@@ -428,6 +435,114 @@ PreparedPartCommit History::prepare_set_power_load(
     after.commit_entry(std::move(next), after.past);
     impl->view = after.current;
     return PreparedPartCommit{std::move(impl)};
+}
+
+PreparedPartCommit History::prepare_set_assembly_physics(
+    const View& base, const json& patch) const {
+    if (!state || !base || base != current())
+        throw std::invalid_argument("stale design base");
+    if (base->state != DesignState::assembly)
+        throw std::invalid_argument("装配物理配置仅支持装配视图");
+    if (!patch.is_object() || patch.empty())
+        throw std::invalid_argument("assembly physics patch must be a non-empty JSON object");
+    fields(patch, {"mode", "contacts", "springs", "couplings", "drives", "loads", "drive", "load", "simulation"});
+
+    json next_input = state->current_entry.input;
+    json next_design = next_input.at("design");
+    if (patch.contains("simulation")) {
+        (void)parse_simulation(patch.at("simulation"));
+        next_input["simulation"] = patch.at("simulation");
+    }
+    for (const char* k : {"mode", "contacts", "springs", "couplings", "drives", "loads", "drive", "load"}) {
+        if (!patch.contains(k)) continue;
+        if (patch.at(k).is_null()) next_design.erase(k);
+        else next_design[k] = patch.at(k);
+    }
+
+    std::vector<Part> parsed_parts;
+    std::vector<MassProperties> parsed_props;
+    extract_parts_and_props(state->current_entry.parts, parsed_parts, parsed_props);
+
+    std::string next_mode;
+    if (next_design.contains("mode") && !next_design.at("mode").is_null()) {
+        next_mode = text(next_design, "mode");
+        if (next_mode != "planar" && next_mode != "3d")
+            throw std::invalid_argument("unsupported design.mode: " + next_mode);
+    }
+    ContactsConfig next_contacts{};
+    if (next_design.contains("contacts") && !next_design.at("contacts").is_null()) {
+        next_contacts = parse_contacts_config(next_design.at("contacts"));
+    }
+    std::vector<SpringSpec> next_springs;
+    if (next_design.contains("springs") && !next_design.at("springs").is_null()) {
+        next_springs = parse_springs_array(next_design.at("springs"), parsed_parts, state->current_entry.connections);
+    }
+    std::vector<CouplingSpec> next_couplings;
+    if (next_design.contains("couplings") && !next_design.at("couplings").is_null()) {
+        next_couplings = parse_couplings_array(next_design.at("couplings"), state->current_entry.connections);
+    }
+    std::optional<DriveSpec> next_drive;
+    if (next_design.contains("drive") && !next_design.at("drive").is_null()) {
+        next_drive = parse_drive_json(next_design.at("drive"), state->current_entry.connections, /*require_valid_conn=*/false);
+        next_design["drive"] = drive_to_json(*next_drive);
+    }
+    std::optional<LoadSpec> next_load;
+    if (next_design.contains("load") && !next_design.at("load").is_null()) {
+        next_load = parse_load_json(next_design.at("load"), state->current_entry.connections, /*require_valid_conn=*/false);
+        next_design["load"] = load_to_json(*next_load);
+    }
+    std::vector<DriveSpec> next_extra_drives;
+    if (next_design.contains("drives") && !next_design.at("drives").is_null()) {
+        if (!next_design.at("drives").is_array()) throw std::invalid_argument("design.drives must be an array");
+        json norm = json::array();
+        for (const auto& d : next_design.at("drives")) {
+            auto parsed = parse_drive_json(d, state->current_entry.connections, /*require_valid_conn=*/false);
+            norm.push_back(drive_to_json(parsed));
+            next_extra_drives.push_back(std::move(parsed));
+        }
+        next_design["drives"] = std::move(norm);
+    }
+    std::vector<LoadSpec> next_extra_loads;
+    if (next_design.contains("loads") && !next_design.at("loads").is_null()) {
+        if (!next_design.at("loads").is_array()) throw std::invalid_argument("design.loads must be an array");
+        json norm = json::array();
+        for (const auto& l : next_design.at("loads")) {
+            auto parsed = parse_load_json(l, state->current_entry.connections, /*require_valid_conn=*/false);
+            norm.push_back(load_to_json(parsed));
+            next_extra_loads.push_back(std::move(parsed));
+        }
+        next_design["loads"] = std::move(norm);
+    }
+
+    next_input["design"] = std::move(next_design);
+    if (next_input == state->current_entry.input) {
+        throw std::invalid_argument("装配物理参数未发生变更");
+    }
+
+    State::Entry next = state->current_entry;
+    next.input = std::move(next_input);
+    next.drive = std::move(next_drive);
+    next.load = std::move(next_load);
+    next.extra_drives = std::move(next_extra_drives);
+    next.extra_loads = std::move(next_extra_loads);
+    next.springs = std::move(next_springs);
+    next.couplings = std::move(next_couplings);
+    next.contacts = std::move(next_contacts);
+    next.design_mode = std::move(next_mode);
+
+    auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->owner = state;
+    impl->base = base;
+    impl->successor = std::make_shared<State>(*state);
+    auto& after = *impl->successor;
+    after.future.clear();
+    after.commit_entry(std::move(next), after.past);
+    impl->view = after.current;
+    return PreparedPartCommit{std::move(impl)};
+}
+
+void History::set_assembly_physics(const View& base, const json& patch) {
+    publish_part_commit(prepare_set_assembly_physics(base, patch));
 }
 
 PreparedPartCommit History::prepare_set_drive(const View& base, const json& drive_doc) const {

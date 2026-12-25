@@ -693,6 +693,72 @@ json op_r2_view_target_and_limits_parity(const json& payload) {
     };
 }
 
+json op_stage3_physics_history_atomic() {
+    world::History h;
+    h.reset(world::prepare_empty_view());
+    h.create_part(h.current(), make_rect("part-01", 0, 0, 80, 40, 10, 2700, {0, 0, 0}, 0));
+    h.add_part(h.current(), make_rect("part-02", 0, 0, 60, 20, 10, 2700, {90, 0, 0}, 0));
+    h.set_frame(h.current(), "part-01");
+
+    // 1. Atomic patch enables 3D mode, prismatic joint, linear spring, contacts & solver config.
+    h.set_assembly_physics(h.current(), {
+        {"mode", "3d"},
+        {"contacts", {{"enabled", true}, {"margin_mm", 0.25},
+                      {"default_material", {{"static_friction", 0.35}, {"sliding_friction", 0.30},
+                                            {"restitution", 0.10}, {"source", "stage3_contract"}}}}},
+        {"springs", json::array({{
+            {"id", "spr-1"}, {"type", "linear"},
+            {"part_a_id", "part-01"}, {"part_b_id", "part-02"},
+            {"local_anchor_a_mm", {0, 0, 0}}, {"local_anchor_b_mm", {0, 0, 0}},
+            {"stiffness", 120.0}, {"damping", 0.5}, {"rest_length_mm", 60.0}
+        }})},
+        {"simulation", {{"solver", "chrono_bb"}, {"gravity_m_s2", {0.0, 0.0, 0.0}}, {"step_us", 1000}, {"steps", 40}}}
+    });
+
+    const auto& d1 = world::view_data(h.current()).at("design");
+    require(d1.at("mode") == "3d", "mode must be 3d");
+    require(d1.at("contacts").at("enabled") == true, "contacts must be enabled");
+    require(d1.at("springs").size() == 1, "spring must be committed");
+
+    // 2. Reject unknown key & no-op patch without mutating current view.
+    std::string err_unknown, err_noop;
+    const auto rev_before = world::view_data(h.current()).at("revision").get<size_t>();
+    require(expect_throw([&]() {
+        h.set_assembly_physics(h.current(), {{"prescribed_speed", 10.0}});
+    }, &err_unknown), "must reject unknown physics patch key");
+    require(expect_throw([&]() {
+        h.set_assembly_physics(h.current(), {{"mode", "3d"}});
+    }, &err_noop), "must reject no-op physics patch");
+    require(world::view_data(h.current()).at("revision").get<size_t>() == rev_before, "rejected patches must not bump revision");
+
+    // 3. Run assembly experiment and verify new AssemblyFrame telemetry fields publish cleanly.
+    double max_spring_j = 0.0;
+    size_t frame_count = 0;
+    const json rep = world::run_assembly_experiment(h.current(), [&](const world::AssemblyFrame& f) {
+        ++frame_count;
+        if (f.spring_energy_j > max_spring_j) max_spring_j = f.spring_energy_j;
+        return true;
+    });
+    require(frame_count == 41, "expected 41 published AssemblyFrames");
+    require(max_spring_j > 0.01, "expected positive spring_energy_j telemetry");
+
+    // 4. Undo removes Stage 2 physics cleanly; Redo restores them identically.
+    require(h.undo(), "undo set_assembly_physics");
+    require(!world::view_data(h.current()).at("design").contains("springs"), "undo must remove springs");
+    require(!world::view_data(h.current()).at("design").contains("contacts"), "undo must remove contacts");
+    require(h.redo(), "redo set_assembly_physics");
+    require(world::view_data(h.current()).at("design").at("springs").size() == 1, "redo must restore springs");
+
+    return {
+        {"ok", true},
+        {"frame_count", frame_count},
+        {"max_spring_j", max_spring_j},
+        {"outcome", rep.at("evaluation").at("outcome")},
+        {"err_unknown", err_unknown},
+        {"err_noop", err_noop}
+    };
+}
+
 }  // namespace
 
 int main() {
@@ -711,6 +777,7 @@ int main() {
         else if (op == "save_v4_archive") res = op_save_v4_archive(payload);
         else if (op == "r1_u64_direction_and_history_protection") res = op_r1_u64_direction_and_history_protection();
         else if (op == "r2_view_target_and_limits_parity") res = op_r2_view_target_and_limits_parity(payload);
+        else if (op == "stage3_physics_history_atomic") res = op_stage3_physics_history_atomic();
         else throw std::invalid_argument("unknown op: " + op);
         std::cout << res.dump(-1, ' ', true, json::error_handler_t::replace) << '\n';
         return 0;

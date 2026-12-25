@@ -22,7 +22,7 @@ set(occt_extra_runtime_dlls
     openjph.dll raw.dll tiff.dll zlib.dll zstd.dll)
 add_library(world SHARED
     src/geometry.cpp src/cad_io.cpp src/connections.cpp src/dynamics.cpp src/dynamics_3d.cpp
-    src/trajectory.cpp src/comparison.cpp
+    src/trajectory.cpp
     src/strict_json.cpp src/design_parse.cpp src/bom.cpp src/drive_load.cpp src/view.cpp
     src/experiment.cpp src/history.cpp src/history_connections.cpp src/work_archive.cpp)
 target_compile_features(world PUBLIC cxx_std_20)

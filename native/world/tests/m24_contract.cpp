@@ -1,4 +1,3 @@
-#include "comparison.hpp"
 #include "document.hpp"
 #include "experiment.hpp"
 #include "../../../apps/world_viewer/unsaved_guard.hpp"
@@ -187,13 +186,9 @@ json op_self_test() {
             "accepted duplicate part id");
     ++passed;
 
-    // 8. Reject single-part trial and comparison on multi-part assembly
+    // 8. Reject single-part trial on multi-part assembly
     require(expect_throw([&] { (void)world::run_experiment(h.current(), {}); }),
             "run_experiment(View) accepted multi-part");
-    require(!world::check_comparison_base(h.current()).eligible,
-            "check_comparison_base accepted multi-part");
-    require(expect_throw([&] { (void)world::prepare_pivot_candidate(h.current(), {10, 10, 0}); }),
-            "prepare_pivot_candidate accepted multi-part");
     require(expect_throw([&] { h.place_hinge(h.current(), {10, 10, 0}); }),
             "place_hinge accepted multi-part");
     ++passed;
@@ -637,14 +632,6 @@ json op_multipart_single_entry_rejections() {
     const auto json_report = world::run_experiment(mp_input);
     const bool run_exp_json_rej = json_report.contains("diagnostic") && json_report.at("records").empty();
     const bool prepare_view_rej = expect_throw([&] { (void)world::prepare_view(mp_input); });
-    const auto elig = world::check_comparison_base(mp_view);
-    const bool cmp_base_rej = !elig.eligible && !elig.reason.empty();
-    const bool cand_rej = expect_throw([&] { (void)world::prepare_pivot_candidate(mp_view, {20, 20, 0}); });
-
-    world::comparison::ComparisonSession cs;
-    const auto open_res = cs.open(mp_view, 1, "sess-mp", "work-mp", "user_created");
-    const bool cmp_open_rej = !open_res.eligible && !cs.is_open();
-
     const bool place_hinge_rej = expect_throw([&] { h.place_hinge(mp_view, {20, 20, 0}); });
     const bool move_hinge_rej = expect_throw([&] { (void)h.move(mp_view, {20, 20, 0}); });
     const bool single_pose_rej = expect_throw([&] { (void)world::view_part_pose(mp_view); });
@@ -654,9 +641,6 @@ json op_multipart_single_entry_rejections() {
         {"run_experiment_view_rejected", run_exp_view_rej},
         {"run_experiment_json_rejected", run_exp_json_rej},
         {"prepare_view_json_rejected", prepare_view_rej},
-        {"check_comparison_base_rejected", cmp_base_rej},
-        {"prepare_pivot_candidate_rejected", cand_rej},
-        {"comparison_session_open_rejected", cmp_open_rej},
         {"place_hinge_rejected", place_hinge_rej},
         {"move_hinge_rejected", move_hinge_rej},
         {"single_part_pose_accessor_rejected", single_pose_rej}

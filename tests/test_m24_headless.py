@@ -608,20 +608,16 @@ def test_m24_p3_save_failure_and_corrupt_tampered_v2_archives_rejected(tmp_path:
     assert recomputed["existing_work_preserved_on_open_failure"] is True
 
 
-def test_m24_p4_single_part_trial_and_comparison_reject_multipart_explicitly():
-    """P4: Every single-part trial & comparison entry point MUST explicitly reject
+def test_m24_p4_single_part_trial_rejects_multipart_explicitly():
+    """P4: Every single-part trial entry point MUST explicitly reject
     multi-part input — NEVER silently run on part 1!"""
     # 1. C++ world.dll entry points: run_experiment(View), run_experiment(json),
-    #    prepare_view(json), check_comparison_base(View), prepare_pivot_candidate(View),
-    #    ComparisonSession::open(View), History::place_hinge, History::move
+    #    prepare_view(json), History::place_hinge, History::move, view_part_pose
     res = _run_contract({"op": "multipart_single_entry_rejections"})
     for key in (
         "run_experiment_view_rejected",
         "run_experiment_json_rejected",
         "prepare_view_json_rejected",
-        "check_comparison_base_rejected",
-        "prepare_pivot_candidate_rejected",
-        "comparison_session_open_rejected",
         "place_hinge_rejected",
         "move_hinge_rejected",
         "single_part_pose_accessor_rejected",

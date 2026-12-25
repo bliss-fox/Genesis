@@ -106,14 +106,6 @@ WORLD_API bool different_axis(const View& base, std::array<double, 3> from_mm,
                               std::array<double, 3> to_mm);
 WORLD_API void validate_view(const nlohmann::json& input, const nlohmann::json& data);
 
-// M2.2-AI Stage 1: read-only comparison base check & side-effect-free candidate pivot derivation.
-struct ComparisonEligibility {
-    bool eligible = false;
-    std::string reason;
-};
-WORLD_API ComparisonEligibility check_comparison_base(const View& base);
-WORLD_API View prepare_pivot_candidate(const View& base, std::array<double, 3> pivot_mm);
-
 struct PreparedPartCommit {
     struct Impl;
     std::shared_ptr<const Impl> impl;
@@ -229,6 +221,8 @@ public:
         const View& base, const nlohmann::json& load_doc) const;
     WORLD_API PreparedPartCommit prepare_set_power_load(
         const View& base, const nlohmann::json& drive_doc, const nlohmann::json& load_doc) const;
+    WORLD_API PreparedPartCommit prepare_set_assembly_physics(
+        const View& base, const nlohmann::json& patch) const;
     WORLD_API PartEditResult prepare_part_edit(
         const View& base, const View& candidate,
         HingeEditPolicy hinge_policy = HingeEditPolicy::reject_if_invalid) const;
@@ -261,6 +255,7 @@ public:
     WORLD_API void set_drive(const View& base, const nlohmann::json& drive_doc);
     WORLD_API void set_load(const View& base, const nlohmann::json& load_doc);
     WORLD_API void set_power_load(const View& base, const nlohmann::json& drive_doc, const nlohmann::json& load_doc);
+    WORLD_API void set_assembly_physics(const View& base, const nlohmann::json& patch);
     WORLD_API PartEditResult edit_part(
         const View& base, const nlohmann::json& part_design,
         HingeEditPolicy hinge_policy = HingeEditPolicy::reject_if_invalid,
@@ -302,6 +297,10 @@ struct JointTelemetry {
     double actual_torque_nm = 0.0;
     double power_w = 0.0;
     double cumulative_work_j = 0.0;
+    double displacement_mm = 0.0;
+    double linear_velocity_m_s = 0.0;
+    double actual_force_n = 0.0;
+    bool is_linear = false;
 };
 struct AssemblyFrame {
     std::int64_t time_ns = 0;
@@ -312,7 +311,10 @@ struct AssemblyFrame {
     JointTelemetry load{};
     double kinetic_energy_j = 0.0;
     double potential_energy_j = 0.0;
+    double spring_energy_j = 0.0;
     double energy_residual_j = 0.0;
+    std::size_t contact_count = 0;
+    double max_penetration_mm = 0.0;
 };
 using PublishAssembly = std::function<bool(const AssemblyFrame&)>;
 WORLD_API nlohmann::json run_assembly_experiment(
