@@ -273,17 +273,23 @@ void Client::compose_comparison(HudFrame& f) {
     if (creation && !creation->numeric) {
         if (creation->stage == CreationStage::sketch) {
             const float bx = 22.f, by = 192.f;
-            panel(Overlay::block, bx, by, 232, 124, ink, 8);
-            text(bx + 14, by + 20, std::format(L"已落顶点  {}", creation->points.size()), 16, white);
-            panel(Overlay::enter_coords, bx + 12, by + 40, 98, 32, hot(bx + 12, by + 40, 98, 32) ? key : Color(31, 49, 64), 5);
-            text(bx + 61, by + 56, L"坐标  E", 15, mint, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::back_point, bx + 118, by + 40, 102, 32, hot(bx + 118, by + 40, 102, 32) ? key : Color(31, 49, 64), 5);
-            text(bx + 169, by + 56, L"退一笔", 15, creation->points.empty() ? dim : white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::block, bx, by, 240, 158, ink, 8);
+            text(bx + 14, by + 20, creation->rect_mode
+                 ? (creation->points.empty() ? L"两点矩形 · 点角 1" : L"两点矩形 · 点对角 2")
+                 : std::format(L"多边形 · 已落 {} 点", creation->points.size()), 15, white);
+            panel(Overlay::sketch_rect_toggle, bx + 12, by + 38, 216, 28,
+                  creation->rect_mode ? Color(34, 86, 82) : Color(31, 49, 64), 5);
+            text(bx + 120, by + 52, creation->rect_mode ? L"当前：两点画矩形  (R 切多边形)" : L"切换：两点画矩形  R",
+                 12, creation->rect_mode ? mint : white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::enter_coords, bx + 12, by + 74, 102, 32, hot(bx + 12, by + 74, 102, 32) ? key : Color(31, 49, 64), 5);
+            text(bx + 63, by + 90, L"坐标  E", 15, mint, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::back_point, bx + 122, by + 74, 106, 32, hot(bx + 122, by + 74, 106, 32) ? key : Color(31, 49, 64), 5);
+            text(bx + 175, by + 90, L"退一笔", 15, creation->points.empty() ? dim : white, chinese, wi::font::WIFALIGN_CENTER);
             const bool can_close = creation->points.size() >= 3;
-            panel(Overlay::close_contour, bx + 12, by + 80, 124, 32, can_close ? mint : Color(31, 49, 64), 5);
-            text(bx + 74, by + 96, L"闭合  Enter", 15, can_close ? ink : dim, chinese, wi::font::WIFALIGN_CENTER);
-            panel(Overlay::cancel, bx + 144, by + 80, 76, 32, key, 5);
-            text(bx + 182, by + 96, L"取消", 15, white, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::close_contour, bx + 12, by + 114, 130, 32, can_close ? mint : Color(31, 49, 64), 5);
+            text(bx + 77, by + 130, L"闭合  Enter", 15, can_close ? ink : dim, chinese, wi::font::WIFALIGN_CENTER);
+            panel(Overlay::cancel, bx + 150, by + 114, 78, 32, key, 5);
+            text(bx + 189, by + 130, L"取消", 15, white, chinese, wi::font::WIFALIGN_CENTER);
         } else if (creation->stage == CreationStage::extrude || creation->stage == CreationStage::building) {
             const float cw = 304.f, ch = 310.f;
             const float cx = W - cw - 22.f, cy = 80.f;

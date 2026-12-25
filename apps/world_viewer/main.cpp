@@ -172,7 +172,7 @@ void Client::load(fs::path file) {
 
 void Client::start() {
     if (any_trial_active() || !design || !world::view_has_hinge(design) || draft || creation || part_edit ||
-        connection_editing_active() || unsaved_prompt_active() || orbiting || comparison_active()) return;
+        connection_editing_active() || unsaved_prompt_active() || camera_dragging() || comparison_active()) return;
     clear_notice();
     invalidate("start");
     ++generation;
@@ -190,7 +190,7 @@ void Client::start() {
 void Client::start_assembly_trial(bool hold_space) {
     if (!design || !world::view_is_assembly(design) || draft || creation || part_edit ||
         connection_editing_active() || power_load_ui_active() || unsaved_prompt_active() ||
-        orbiting || comparison_active()) return;
+        camera_dragging() || comparison_active()) return;
     // In M2.6 latched mode, pressing Start while paused resumes cleanly from paused frame!
     if (!hold_space && active_assembly && !active_assembly->hold_space_mode) {
         if (active_assembly->paused) {
@@ -812,7 +812,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     case WM_APP + 21:
         // Reproducible drag samples in micrometres, never a commit or
         // suggestion. No injection without both --test-drag and --out.
-        if (ready && test_drag && grabbed && !orbiting)
+        if (ready && test_drag && grabbed && !camera_dragging())
             preview({int32_t(w) * .001, int32_t(p) * .001, pivot[2]}, input, true);
         return 0;
     case WM_APP + 22:
@@ -843,7 +843,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
             if (comparison_active()) comparison_frame_viewport();
         }
         if (w == SIZE_MINIMIZED) {
-            orbiting = false;
+            orbiting = panning = false;
             cancel_edit(h, "minimize");
             creation_revert_thickness_drag(h, "minimize");
             part_edit_revert_drag(h, "minimize");
@@ -854,7 +854,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         }
         break;
     case WM_KILLFOCUS:
-        orbiting = false;
+        orbiting = panning = false; clear_interactive_hovers();
         cancel_edit(h, "focus");
         // Active drag reverts; in-flight build job is revoked back to editable draft.
         creation_revert_thickness_drag(h, "focus");
@@ -867,7 +867,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         release("focus");
         break;
     case WM_CANCELMODE:
-        orbiting = false;
+        orbiting = panning = false;
         cancel_edit(h, "cancelmode");
         creation_revert_thickness_drag(h, "cancelmode");
         part_edit_revert_drag(h, "cancelmode");
@@ -878,14 +878,15 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         break;
     case WM_CAPTURECHANGED:
         if (releasing_capture && !p) return 0;
-        orbiting = false;
+        orbiting = panning = false;
         if (grabbed) cancel_edit(h, "capture");
         creation_revert_thickness_drag(nullptr, "capture");
         part_edit_revert_drag(nullptr, "capture");
         release_unused_capture(h);
         break;
     case WM_MOUSELEAVE:
-        if (!grabbed && !orbiting && !(creation && creation->thickness_dragging)) mouse = {-1, -1};
+        clear_interactive_hovers();
+        if (!grabbed && !camera_dragging() && !(creation && creation->thickness_dragging)) mouse = {-1, -1};
         break;
     case WM_MOUSEMOVE:
         if (trace && ready && creation && creation->thickness_dragging) {
@@ -895,17 +896,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
                 {"input_ms", elapsed_ms(input)}, {"buttons", w}, {"source_known", known},
                 {"origin", int(source.originId)}, {"device", int(source.deviceType)}});
         }
-        if (ready && orbiting) viewport.orbit(float(pos.x - mouse.x), float(pos.y - mouse.y));
-        else if (grabbed) {
-            ++draft->received_moves;
-            pointer_move(pos, input);
-        } else if (ready && part_edit_active()) {
-            part_edit_pointer_move(pos, input);
-        } else if (ready && comparison_active()) {
-            comparison_pointer_move(pos, input);
-        } else if (ready) {
-            creation_pointer_move(pos, input);
-        }
+        handle_pointer_move(pos, input);
         // Leave tracking concerns the OS pointer. An injected or captured
         // move outside the client must not queue a spurious mouse-leave.
         POINT cursor;
@@ -919,10 +910,9 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         if ((draft && draft->numeric) || creation_numeric_active() || comparison_numeric_active() ||
             part_edit_numeric_active() || connection_numeric_active() || power_load_numeric_active() ||
             unsaved_prompt_active()) break;
-        if (comparison_active() && viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
-        if (part_edit_active() && viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
-        if (connection_ui_active() && viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
-        if (power_load_ui_active() && viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
+        if ((comparison_active() || part_edit_active() || connection_ui_active() || power_load_ui_active()) &&
+            viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
+        clear_interactive_hovers();
         invalidate("orbit");
         mouse = pos;
         orbiting = true;
@@ -932,12 +922,19 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         orbiting = GetCapture() == h;
         break;
     case WM_RBUTTONUP:
-        // Resume from the camera endpoint without applying the orbit to thickness.
-        if (orbiting && creation && creation->thickness_dragging)
-            creation->drag_last_y = pos.y;
-        orbiting = false;
-        release_unused_capture(h);
+        if (orbiting && creation && creation->thickness_dragging) creation->drag_last_y = pos.y;
+        orbiting = false; release_unused_capture(h); break;
+    case WM_MBUTTONDOWN:
+        if ((draft && draft->numeric) || creation_numeric_active() || comparison_numeric_active() ||
+            part_edit_numeric_active() || connection_numeric_active() || power_load_numeric_active() ||
+            unsaved_prompt_active() || viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) break;
+        clear_interactive_hovers(); invalidate("pan"); mouse = pos; panning = true;
+        if (GetCapture() != h) SetCapture(h);
+        panning = GetCapture() == h;
         break;
+    case WM_MBUTTONUP:
+        if (panning && creation && creation->thickness_dragging) creation->drag_last_y = pos.y;
+        panning = false; release_unused_capture(h); break;
     case WM_MOUSEWHEEL:
         invalidate("zoom");
         if (ready && (!draft || !draft->numeric) && !creation_numeric_active() &&
@@ -962,7 +959,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     case WM_LBUTTONUP:
         if (trace && ready) record("pointer_up", {{"x", pos.x}, {"y", pos.y}, {"grabbed", grabbed}});
         if (grabbed) {
-            if (!orbiting) pointer_move(pos, input);
+            if (!camera_dragging()) pointer_move(pos, input);
             apply_edit(h);
         } else if (part_edit_active()) {
             part_edit_pointer_up(h, pos);

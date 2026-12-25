@@ -20,6 +20,25 @@ std::vector<std::string> valid_revolute_connection_ids(const world::View& view) 
     return out;
 }
 
+std::string pick_revolute_marker_at(const std::map<std::string, std::array<float, 2>>& markers_px,
+                                    const std::vector<std::string>& rev_ids,
+                                    float x, float y, float px, float width, float height) {
+    float best_d = 22.f * px;
+    std::string best;
+    for (const auto& cid : rev_ids) {
+        auto it = markers_px.find(cid);
+        if (it == markers_px.end()) continue;
+        const float mx = it->second[0], my = it->second[1];
+        if (mx < 0.f || mx >= width || my < 60.f * px || my >= height - 50.f * px) continue;
+        const float d = hypotf(x - mx, y - my);
+        if (d <= best_d) {
+            best_d = d;
+            best = cid;
+        }
+    }
+    return best;
+}
+
 bool parse_pl_number(const std::string& text, bool unconfirmed, bool overflowed, double& value,
                      const std::string& label, double max_val, std::string& error) {
     return num_edit::parse_finite(text, unconfirmed, overflowed, value, label, 0.0, max_val, error);
@@ -40,14 +59,13 @@ void Client::toggle_power_load_panel() {
         show_notice("请先在多零件装配中建立有效旋转副后再配置动力与负载", 3400);
         return;
     }
-    if (draft || creation || part_edit || active_build || orbiting ||
+    if (draft || creation || part_edit || active_build || camera_dragging() ||
         comparison_active() || unsaved_prompt_active()) return;
 
     if (power_load_ui && power_load_ui->panel_open) {
         close_power_load_panel("toggle");
         return;
     }
-    // Opening power/load editor stops & resets any running/paused trial cleanly (returns to t=0).
     if (any_trial_active()) {
         release("power_load_edit");
     }
@@ -86,6 +104,13 @@ void Client::toggle_power_load_panel() {
         ui.load_conn_id = cur_load.at("connection_id").get<std::string>();
         ui.load_damping = cur_load.at("damping_nm_s_per_rad").get<double>();
         ui.load_enabled = cur_load.value("enabled", true);
+    }
+    // First-time setup shortcut: pre-expand draft fields (uncommitted until Enter; Esc keeps 0 changes)
+    // and enable immediate 3D revolute clicking so users don't hunt for toggle buttons.
+    if (!ui.drive_configured && !ui.load_configured) {
+        ui.drive_configured = true;
+        ui.load_configured = (rev_ids.size() >= 2);
+        ui.pick_role = 1;
     }
 
     power_load_ui = std::move(ui);
@@ -219,7 +244,21 @@ void Client::power_load_confirm_numeric() {
     edit_error.clear();
 }
 
-bool Client::power_load_pointer_down(HWND, POINT, Overlay hit, Clock::time_point) {
+void Client::power_load_pointer_move(POINT pos) {
+    if (!power_load_ui_active() || power_load_numeric_active() || !design || camera_dragging()) return;
+    auto& ui = *power_load_ui;
+    const float x = float(pos.x), y = float(pos.y);
+    if (viewport.overlay_at(x, y) != Overlay::none) {
+        ui.hover_conn_id.clear();
+        return;
+    }
+    const auto rev_ids = valid_revolute_connection_ids(design);
+    ui.hover_conn_id = pick_revolute_marker_at(
+        live_conn_markers_px, rev_ids, x, y, canvas.GetDPIScaling() * ui_scale(),
+        float(canvas.GetPhysicalWidth()), float(canvas.GetPhysicalHeight()));
+}
+
+bool Client::power_load_pointer_down(HWND, POINT pos, Overlay hit, Clock::time_point) {
     if (!power_load_ui_active() || !design) return false;
     auto& ui = *power_load_ui;
     const auto rev_ids = valid_revolute_connection_ids(design);
@@ -255,6 +294,11 @@ bool Client::power_load_pointer_down(HWND, POINT, Overlay hit, Clock::time_point
         return true;
     case Overlay::pl_drive_cycle_conn:
         cycle_id(ui.drive_conn_id);
+        ui.drive_configured = true;
+        edit_error.clear();
+        return true;
+    case Overlay::pl_pick_drive_conn:
+        ui.pick_role = (ui.pick_role == 1) ? 0 : 1;
         ui.drive_configured = true;
         edit_error.clear();
         return true;
@@ -296,6 +340,11 @@ bool Client::power_load_pointer_down(HWND, POINT, Overlay hit, Clock::time_point
         ui.load_configured = true;
         edit_error.clear();
         return true;
+    case Overlay::pl_pick_load_conn:
+        ui.pick_role = (ui.pick_role == 2) ? 0 : 2;
+        ui.load_configured = true;
+        edit_error.clear();
+        return true;
     case Overlay::pl_load_toggle_enabled:
         ui.load_enabled = !ui.load_enabled;
         ui.load_configured = true;
@@ -310,8 +359,37 @@ bool Client::power_load_pointer_down(HWND, POINT, Overlay hit, Clock::time_point
     case Overlay::block:
         return true;
     default:
-        return false;
+        break;
     }
+
+    // Direct 3D viewport click on any valid revolute marker binds drive or load axis immediately!
+    if (hit == Overlay::none) {
+        const std::string picked_cid = pick_revolute_marker_at(
+            live_conn_markers_px, rev_ids, float(pos.x), float(pos.y), canvas.GetDPIScaling() * ui_scale(),
+            float(canvas.GetPhysicalWidth()), float(canvas.GetPhysicalHeight()));
+        if (!picked_cid.empty()) {
+            if (ui.pick_role == 2) {
+                ui.load_conn_id = picked_cid;
+                ui.load_configured = true;
+                ui.pick_role = 0;
+                show_notice("已将 " + picked_cid + " 设为输出负载轴（按 Enter 确认）", 2600);
+            } else {
+                ui.drive_conn_id = picked_cid;
+                ui.drive_configured = true;
+                ui.pick_role = (rev_ids.size() >= 2) ? 2 : 0;
+                show_notice(rev_ids.size() >= 2
+                    ? ("已将 " + picked_cid + " 设为输入轴，可再点另一旋转副设输出轴")
+                    : ("已将 " + picked_cid + " 设为输入轴（按 Enter 确认）"), 2600);
+            }
+            edit_error.clear();
+            return true;
+        }
+        if (ui.pick_role != 0) {
+            show_notice("请点击 3D 画面上的旋转副圆点标记（或在右侧面板切换）", 2200);
+            return true;
+        }
+    }
+    return false;
 }
 
 bool Client::power_load_key_down(HWND, WPARAM key, bool) {
@@ -339,6 +417,8 @@ bool Client::power_load_key_down(HWND, WPARAM key, bool) {
         }
         return true;
     }
+    if (key == '1' || key == VK_HOME) { viewport.reset(key == '1'); return true; }
+    if (key == 'F') { viewport.fit_part(); return true; }
     if (key == VK_ESCAPE) {
         close_power_load_panel("escape");
         return true;

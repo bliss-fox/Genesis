@@ -45,7 +45,112 @@ XYZ default_local_anchor_for_part(const world::View& view, const std::string& pi
     return {0.0, 0.0, 0.0};
 }
 
+// Probe exact midplane world point (zero oblique parallax via face orthogonal projection)
+// and collect every part whose interior contains that midplane point (front-hit first).
+bool probe_parts_at_cursor(const Viewport& vp, const world::View& view, float x, float y, float px,
+                           XYZ& out_world_mm, std::vector<std::string>& out_parts) {
+    out_parts.clear();
+    if (!view || !world::view_is_assembly(view)) return false;
+
+    std::string front_pid;
+    std::optional<XYZ> mid;
+    const auto fhit = vp.pick_assembly_face(x, y, px);
+    if (fhit.kind == FaceHit::Kind::hud) return false;
+    if (fhit.kind == FaceHit::Kind::front_face || fhit.kind == FaceHit::Kind::back_face ||
+        fhit.kind == FaceHit::Kind::side_wall) {
+        mid = fhit.midplane_mm;
+        front_pid = fhit.part_id;
+    } else {
+        mid = vp.plane_hit(x, y, {0.0, 0.0, 0.0}, {0.0, 0.0, 1.0});
+    }
+    if (!mid) return false;
+
+    out_world_mm = {(*mid)[0], (*mid)[1], (*mid)[2]};
+    for (const auto& pid : world::view_part_ids(view)) {
+        const auto pose = world::view_part_pose(view, pid);
+        const auto loc = world::world_to_local_mm(pose, {out_world_mm[0], out_world_mm[1], pose.position_mm[2]});
+        if (world::point_in_part_local_interior(view, pid, loc[0], loc[1])) {
+            out_parts.push_back(pid);
+        }
+    }
+    if (!front_pid.empty()) {
+        auto it = std::ranges::find(out_parts, front_pid);
+        if (it != out_parts.end() && it != out_parts.begin()) {
+            std::rotate(out_parts.begin(), it, it + 1);
+        }
+    }
+    return true;
+}
+
+size_t count_part_connections(const world::View& view, const std::string& pid,
+                              const std::string& exclude_conn_id = {}) {
+    if (!view || !world::view_is_assembly(view)) return 0;
+    const auto& d = world::view_input(view).at("design");
+    if (!d.contains("connections") || !d.at("connections").is_array()) return 0;
+    size_t n = 0;
+    for (const auto& c : d.at("connections")) {
+        if (!exclude_conn_id.empty() && c.value("id", "") == exclude_conn_id) continue;
+        if (c.value("part_a_id", "") == pid || c.value("part_b_id", "") == pid) ++n;
+    }
+    return n;
+}
+
 } // namespace
+
+ConnectionPickPlan resolve_connection_pick(const world::View& design, const ConnectionUi& ui,
+                                           const XYZ& world_mm, const std::vector<std::string>& hit_parts) {
+    ConnectionPickPlan plan{};
+    if (!design || !world::view_is_assembly(design) || hit_parts.empty()) return plan;
+    const std::string frame_id = world::view_frame_part_id(design);
+
+    if (hit_parts.size() >= 2 && ui.pick_target != 2) {
+        std::string pa, pb;
+        // Preserve user's explicitly selected/existing pair if both parts are present under the cursor!
+        const bool has_cur_a = std::ranges::find(hit_parts, ui.part_a_id) != hit_parts.end();
+        const bool has_cur_b = std::ranges::find(hit_parts, ui.part_b_id) != hit_parts.end();
+        if (has_cur_a && has_cur_b && ui.part_a_id != ui.part_b_id) {
+            pa = ui.part_a_id;
+            pb = ui.part_b_id;
+        } else if (!frame_id.empty() && std::ranges::find(hit_parts, frame_id) != hit_parts.end()) {
+            pa = frame_id;
+            pb = (hit_parts[0] != frame_id) ? hit_parts[0] : hit_parts[1];
+        } else {
+            pa = hit_parts[0];
+            pb = hit_parts[1];
+        }
+        const auto pose_a = world::view_part_pose(design, pa);
+        const auto pose_b = world::view_part_pose(design, pb);
+        const auto loc_a = world::world_to_local_mm(pose_a, {world_mm[0], world_mm[1], pose_a.position_mm[2]});
+        const auto loc_b = world::world_to_local_mm(pose_b, {world_mm[0], world_mm[1], pose_b.position_mm[2]});
+        const auto wa = world::local_to_world_mm(pose_a, {loc_a[0], loc_a[1], 0.0});
+        const auto wb = world::local_to_world_mm(pose_b, {loc_b[0], loc_b[1], 0.0});
+        plan.action = ConnectionPickPlan::Action::overlap_pair;
+        plan.part_a_id = pa;
+        plan.part_b_id = pb;
+        plan.coincident = std::hypot(wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]) <= 1e-3;
+        return plan;
+    }
+
+    if (ui.pick_target == 2) {
+        for (const auto& cand : hit_parts) {
+            if (cand != ui.part_a_id) {
+                plan.action = ConnectionPickPlan::Action::pick_b;
+                plan.part_a_id = ui.part_a_id;
+                plan.part_b_id = cand;
+                return plan;
+            }
+        }
+        plan.action = ConnectionPickPlan::Action::reposition_a;
+        plan.part_a_id = ui.part_a_id;
+        plan.part_b_id = ui.part_b_id;
+        return plan;
+    }
+
+    plan.action = ConnectionPickPlan::Action::pick_a;
+    plan.part_a_id = hit_parts.front();
+    plan.part_b_id = ui.part_b_id;
+    return plan;
+}
 
 bool Client::connection_ui_active() const {
     return conn_ui && conn_ui->panel_open;
@@ -71,7 +176,7 @@ void Client::toggle_connection_panel() {
         close_power_load_panel("switch_connection");
     }
     if (any_trial_active() || draft || creation || part_edit || active_build ||
-        orbiting || comparison_active() || unsaved_prompt_active()) return;
+        camera_dragging() || comparison_active() || unsaved_prompt_active()) return;
 
     if (conn_ui && conn_ui->panel_open) {
         close_connection_panel("toggle");
@@ -90,6 +195,10 @@ void Client::toggle_connection_panel() {
         {"connection_count", world::view_connection_count(design)},
         {"part_count", world::view_part_count(design)}
     });
+    // Zero extra click when there are no connections yet: jump straight into picking!
+    if (cids.empty()) {
+        begin_new_connection();
+    }
 }
 
 void Client::close_connection_panel(const char* reason) {
@@ -133,6 +242,9 @@ void Client::begin_new_connection() {
     ui.has_anchor_a = true;
     ui.has_anchor_b = true;
     ui.align_part_b = false;
+    ui.picked_overlap = false;
+    ui.hover_world_mm.reset();
+    ui.hover_parts.clear();
     ui.pick_target = 1;
     ui.numeric_target = 0;
     ui.error.clear();
@@ -170,6 +282,9 @@ void Client::begin_edit_connection(const std::string& conn_id) {
     ui.has_anchor_a = true;
     ui.has_anchor_b = true;
     ui.align_part_b = false;
+    ui.picked_overlap = false;
+    ui.hover_world_mm.reset();
+    ui.hover_parts.clear();
     ui.pick_target = 0;
     ui.numeric_target = 0;
     ui.error.clear();
@@ -184,6 +299,8 @@ void Client::cancel_connection_edit(const char* reason) {
     conn_ui->pick_target = 0;
     conn_ui->numeric_target = 0;
     conn_ui->composing = false;
+    conn_ui->hover_world_mm.reset();
+    conn_ui->hover_parts.clear();
     conn_ui->error.clear();
     record("connection_edit_cancelled", {{"reason", reason}});
 }
@@ -236,7 +353,6 @@ void Client::confirm_connection_edit() {
         ui.error = "提交连接失败，请重试";
         return;
     }
-    // publish_geometry calls changed() -> keep panel open and select the committed connection!
     if (!conn_ui) {
         conn_ui = ConnectionUi{};
         conn_ui->panel_open = true;
@@ -244,6 +360,8 @@ void Client::confirm_connection_edit() {
     conn_ui->editing = false;
     conn_ui->pick_target = 0;
     conn_ui->numeric_target = 0;
+    conn_ui->hover_world_mm.reset();
+    conn_ui->hover_parts.clear();
     conn_ui->error.clear();
     conn_ui->selected_conn_id = target_id;
 
@@ -260,7 +378,7 @@ void Client::confirm_connection_edit() {
         {"revision", world::view_data(design).at("revision")}
     });
     show_notice((is_new ? "已建立连接 " : "已更新连接 ") + target_id +
-                "（DOF=" + std::to_string(topo.at("instantaneous_dof").get<int>()) + "）", 3000);
+                "（DOF=" + std::to_string(topo.at("instantaneous_dof").get<int>()) + " · 按 N 可继续新建）", 3200);
 }
 
 void Client::delete_selected_connection() {
@@ -358,9 +476,39 @@ void Client::connection_confirm_numeric() {
         ui.local_anchor_b_mm = {x, y, 0.0};
         ui.has_anchor_b = true;
     }
+    ui.picked_overlap = false;
     ui.numeric_target = 0;
     ui.composing = false;
     ui.error.clear();
+    if (!ui.is_new && design && world::view_has_part_id(design, ui.part_a_id) && world::view_has_part_id(design, ui.part_b_id)) {
+        const auto wa = world::local_to_world_mm(world::view_part_pose(design, ui.part_a_id), ui.local_anchor_a_mm);
+        const auto wb = world::local_to_world_mm(world::view_part_pose(design, ui.part_b_id), ui.local_anchor_b_mm);
+        if (std::hypot(wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]) > 1e-3 &&
+            ui.part_b_id != world::view_frame_part_id(design)) {
+            ui.align_part_b = true;
+        }
+    }
+}
+
+void Client::connection_pointer_move(POINT pos) {
+    if (!connection_editing_active() || connection_numeric_active() || !design || camera_dragging()) return;
+    auto& ui = *conn_ui;
+    const float x = float(pos.x), y = float(pos.y);
+    const float px = canvas.GetDPIScaling() * ui_scale();
+    if (viewport.overlay_at(x, y) != Overlay::none) {
+        ui.hover_world_mm.reset();
+        ui.hover_parts.clear();
+        return;
+    }
+    XYZ world_mm{};
+    std::vector<std::string> hit_parts;
+    if (probe_parts_at_cursor(viewport, design, x, y, px, world_mm, hit_parts) && !hit_parts.empty()) {
+        ui.hover_world_mm = world_mm;
+        ui.hover_parts = std::move(hit_parts);
+    } else {
+        ui.hover_world_mm.reset();
+        ui.hover_parts.clear();
+    }
 }
 
 bool Client::connection_pointer_down(HWND, POINT pos, Overlay hit, Clock::time_point) {
@@ -373,7 +521,7 @@ bool Client::connection_pointer_down(HWND, POINT pos, Overlay hit, Clock::time_p
         if (hit == Overlay::conn_num_field_1) { ui.numeric_field = 1; ui.replace = true; return true; }
         if (hit == Overlay::conn_num_apply) { connection_confirm_numeric(); return true; }
         if (hit == Overlay::conn_num_cancel) { ui.numeric_target = 0; ui.error.clear(); return true; }
-        return true; // swallow clicks while numeric modal is open
+        return true;
     }
 
     switch (hit) {
@@ -421,6 +569,7 @@ bool Client::connection_pointer_down(HWND, POINT pos, Overlay hit, Clock::time_p
             ui.local_anchor_a_mm = default_local_anchor_for_part(design, ui.part_a_id);
         else
             ui.local_anchor_b_mm = default_local_anchor_for_part(design, ui.part_b_id);
+        ui.picked_overlap = false;
         ui.error.clear();
         return true;
     }
@@ -449,48 +598,138 @@ bool Client::connection_pointer_down(HWND, POINT pos, Overlay hit, Clock::time_p
         break;
     }
 
-    // Viewport click while picking anchor A or anchor B!
-    if (ui.editing && ui.pick_target != 0 && hit == Overlay::none) {
-        const auto plane_pt = viewport.plane_hit(x, y, {0.0, 0.0, 0.0}, {0.0, 0.0, 1.0});
-        if (!plane_pt) {
+    // Direct 3D viewport click while editing a connection:
+    // 1) Overlap region (>=2 parts contain midplane point): 1-click pins BOTH parts at exact coincidence (0 mm gap)!
+    // 2) Single part hit: click 1 picks A (auto-swapping if needed), click 2 picks B and visibly enables auto-align!
+    if (ui.editing && hit == Overlay::none) {
+        const float px = canvas.GetDPIScaling() * ui_scale();
+        XYZ world_mm{};
+        std::vector<std::string> hit_parts;
+        if (!probe_parts_at_cursor(viewport, design, x, y, px, world_mm, hit_parts)) {
             ui.error = "当前视角无法投射到 XY 平面，请按 1 切回正视";
             return true;
         }
-        const std::string picked = viewport.pick(x, y, canvas.GetDPIScaling() * ui_scale());
-        const std::string& target_pid = (ui.pick_target == 1) ? ui.part_a_id : ui.part_b_id;
-        std::string use_pid = target_pid;
-        if (!picked.empty() && world::view_has_part_id(design, picked)) {
-            const std::string& other_pid = (ui.pick_target == 1) ? ui.part_b_id : ui.part_a_id;
-            if (picked != other_pid) {
-                if (ui.pick_target == 1) ui.part_a_id = picked;
-                else ui.part_b_id = picked;
-                use_pid = picked;
-            }
-        }
-        const auto pose = world::view_part_pose(design, use_pid);
-        const auto loc = world::world_to_local_mm(pose, {(*plane_pt)[0], (*plane_pt)[1], 0.0});
-        if (!world::point_in_part_local_interior(design, use_pid, loc[0], loc[1])) {
-            ui.error = "所选点不在零件 " + use_pid + " 轮廓内部，请点击零件内部或精确输入局部坐标";
+        if (hit_parts.empty()) {
+            ui.error = "请点击零件表面（两件重叠处点 1 下即连，分开两件依次点 2 下）";
             return true;
         }
-        if (ui.pick_target == 1) {
-            ui.local_anchor_a_mm = {loc[0], loc[1], 0.0};
+        const std::string frame_id = world::view_frame_part_id(design);
+        const auto plan = resolve_connection_pick(design, ui, world_mm, hit_parts);
+
+        if (plan.action == ConnectionPickPlan::Action::overlap_pair) {
+            const auto pose_a = world::view_part_pose(design, plan.part_a_id);
+            const auto pose_b = world::view_part_pose(design, plan.part_b_id);
+            const auto loc_a = world::world_to_local_mm(pose_a, {world_mm[0], world_mm[1], pose_a.position_mm[2]});
+            const auto loc_b = world::world_to_local_mm(pose_b, {world_mm[0], world_mm[1], pose_b.position_mm[2]});
+            ui.part_a_id = plan.part_a_id;
+            ui.part_b_id = plan.part_b_id;
+            ui.local_anchor_a_mm = {loc_a[0], loc_a[1], 0.0};
+            ui.local_anchor_b_mm = {loc_b[0], loc_b[1], 0.0};
             ui.has_anchor_a = true;
-            ui.pick_target = 2; // smooth 2-click flow: next pick anchor B
-        } else {
-            ui.local_anchor_b_mm = {loc[0], loc[1], 0.0};
             ui.has_anchor_b = true;
+            ui.picked_overlap = plan.coincident;
+            ui.align_part_b = !plan.coincident && (ui.part_b_id != frame_id);
             ui.pick_target = 0;
+            ui.error.clear();
+            show_notice(plan.coincident
+                ? ("已锁定重叠同点 " + ui.part_a_id + " <-> " + ui.part_b_id + "（按 Enter 立即确认）")
+                : ("两件 Z 平面不同，已勾选对齐 " + ui.part_b_id + "（按 Enter 确认）"), 2600);
+            record("connection_anchor_picked", {
+                {"mode", "overlap_one_click"}, {"part_a_id", ui.part_a_id}, {"part_b_id", ui.part_b_id},
+                {"local_anchor_a_mm", {loc_a[0], loc_a[1], 0.0}},
+                {"local_anchor_b_mm", {loc_b[0], loc_b[1], 0.0}},
+                {"world_anchor_mm", {world_mm[0], world_mm[1], world_mm[2]}},
+                {"coincident", plan.coincident}
+            });
+            return true;
         }
+
+        if (plan.action == ConnectionPickPlan::Action::reposition_a) {
+            const auto pose_a = world::view_part_pose(design, ui.part_a_id);
+            const auto loc_a = world::world_to_local_mm(pose_a, {world_mm[0], world_mm[1], pose_a.position_mm[2]});
+            ui.local_anchor_a_mm = {loc_a[0], loc_a[1], 0.0};
+            ui.has_anchor_a = true;
+            ui.picked_overlap = false;
+            ui.error.clear();
+            show_notice("已更新 " + ui.part_a_id + " 锚点，请再点另一个零件", 2200);
+            return true;
+        }
+
+        if (plan.action == ConnectionPickPlan::Action::pick_b) {
+            const std::string clicked_pid = plan.part_b_id;
+            const auto clicked_pose = world::view_part_pose(design, clicked_pid);
+            const auto clicked_loc = world::world_to_local_mm(clicked_pose, {world_mm[0], world_mm[1], clicked_pose.position_mm[2]});
+            ui.part_b_id = clicked_pid;
+            ui.local_anchor_b_mm = {clicked_loc[0], clicked_loc[1], 0.0};
+            ui.has_anchor_b = true;
+            ui.picked_overlap = false;
+            ui.pick_target = 0;
+            ui.error.clear();
+
+            const auto wa = world::local_to_world_mm(world::view_part_pose(design, ui.part_a_id), ui.local_anchor_a_mm);
+            const auto wb = world::local_to_world_mm(clicked_pose, ui.local_anchor_b_mm);
+            const double gap = std::hypot(wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]);
+            bool swapped = false;
+            if (gap > 1e-3) {
+                const std::string ex_id = ui.is_new ? std::string{} : ui.editing_conn_id;
+                const bool b_is_frame = (!frame_id.empty() && ui.part_b_id == frame_id && ui.part_a_id != frame_id);
+                const bool prefer_move_a = (frame_id.empty() || ui.part_a_id != frame_id) &&
+                    count_part_connections(design, ui.part_b_id, ex_id) > 0 &&
+                    count_part_connections(design, ui.part_a_id, ex_id) == 0;
+                if (b_is_frame || prefer_move_a) {
+                    std::swap(ui.part_a_id, ui.part_b_id);
+                    std::swap(ui.local_anchor_a_mm, ui.local_anchor_b_mm);
+                    swapped = true;
+                }
+                ui.align_part_b = (frame_id.empty() || ui.part_b_id != frame_id);
+            } else {
+                ui.align_part_b = false;
+            }
+            show_notice(ui.align_part_b
+                ? ("已勾选平移 " + ui.part_b_id + " 对齐连接点，按 Enter 确认（按 L 可关对齐）")
+                : "两点已重合，按 Enter 确认", 2800);
+            record("connection_anchor_picked", {
+                {"mode", "pick_b"}, {"part_id", clicked_pid},
+                {"local_anchor_mm", {clicked_loc[0], clicked_loc[1], 0.0}},
+                {"world_anchor_mm", {wb[0], wb[1], wb[2]}},
+                {"swapped_for_align", swapped},
+                {"auto_align_part_b", ui.align_part_b}
+            });
+            return true;
+        }
+
+        // Click 1 (or re-click after finish): set A to clicked part (auto-swap if it occupied slot B)
+        const std::string pa = plan.part_a_id;
+        if (pa == ui.part_b_id) {
+            ui.part_b_id = ui.part_a_id;
+            ui.local_anchor_b_mm = default_local_anchor_for_part(design, ui.part_b_id);
+        }
+        const auto pose_a = world::view_part_pose(design, pa);
+        const auto loc_a = world::world_to_local_mm(pose_a, {world_mm[0], world_mm[1], pose_a.position_mm[2]});
+        ui.part_a_id = pa;
+        ui.local_anchor_a_mm = {loc_a[0], loc_a[1], 0.0};
+        ui.has_anchor_a = true;
+        ui.picked_overlap = false;
+        ui.pick_target = 2;
         ui.error.clear();
+        // When editing an existing connection, keep align_part_b enabled if B can move so 1-click A move works immediately!
+        if (!ui.is_new && world::view_has_part_id(design, ui.part_b_id)) {
+            const auto wa = world::local_to_world_mm(pose_a, ui.local_anchor_a_mm);
+            const auto wb = world::local_to_world_mm(world::view_part_pose(design, ui.part_b_id), ui.local_anchor_b_mm);
+            const double gap = std::hypot(wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]);
+            ui.align_part_b = (gap > 1e-3 && (frame_id.empty() || ui.part_b_id != frame_id));
+        } else {
+            ui.align_part_b = false;
+        }
+        show_notice("已选 A (" + pa + ")，请点击第二个零件确定 B", 2400);
         record("connection_anchor_picked", {
-            {"part_id", use_pid}, {"local_anchor_mm", {loc[0], loc[1], 0.0}},
-            {"world_anchor_mm", {(*plane_pt)[0], (*plane_pt)[1], 0.0}}
+            {"mode", "pick_a"}, {"part_id", pa},
+            {"local_anchor_mm", {loc_a[0], loc_a[1], 0.0}},
+            {"world_anchor_mm", {world_mm[0], world_mm[1], pose_a.position_mm[2]}}
         });
         return true;
     }
 
-    // Consume clicks inside the connection panel background; let other viewport clicks pass through when not editing.
     if (hit == Overlay::block) return true;
     return false;
 }
@@ -506,8 +745,16 @@ bool Client::connection_key_down(HWND, WPARAM key, bool) {
         if (key == 'A' && (GetKeyState(VK_CONTROL) & 0x8000)) { ui.replace = true; return true; }
         return true;
     }
+    // Always allow camera navigation keys inside connection panel!
+    if (key == '1' || key == VK_HOME) { viewport.reset(key == '1'); return true; }
+    if (key == 'F') { viewport.fit_part(); return true; }
     if (ui.editing) {
-        if (key == VK_ESCAPE) { cancel_connection_edit("escape"); return true; }
+        if (key == VK_ESCAPE) {
+            if (world::view_connection_count(design) == 0) close_connection_panel("escape");
+            else cancel_connection_edit("escape");
+            return true;
+        }
+        if (key == 'J') { close_connection_panel("key"); return true; }
         if (key == VK_RETURN) { confirm_connection_edit(); return true; }
         if (key == 'R') { ui.type = "revolute"; ui.error.clear(); return true; }
         if (key == 'X') { ui.type = "fixed"; ui.error.clear(); return true; }
@@ -518,6 +765,9 @@ bool Client::connection_key_down(HWND, WPARAM key, bool) {
         close_connection_panel("key");
         return true;
     }
+    if (key == 'N') { begin_new_connection(); return true; }
+    if (key == VK_DELETE) { delete_selected_connection(); return true; }
+    if (key == 'Z' || key == 'Y') { navigate(key == 'Z'); return true; }
     return false;
 }
 

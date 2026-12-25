@@ -32,6 +32,8 @@ struct CreationDraft {
     std::optional<XYZ> cursor_mm;
     bool close_snap = false;
     bool cursor_parallel = false;
+    bool rect_mode = false;     // 2-click axis-aligned rectangle shortcut -> standard 4-vertex polygon
+    bool shift_snapped = false; // Shift held: 15-deg / ortho angle snap active
 
     double thickness_mm = 10.0;
     std::string thickness_raw = "10";

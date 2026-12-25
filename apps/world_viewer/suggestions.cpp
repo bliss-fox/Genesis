@@ -34,7 +34,7 @@ void Client::invalidate(const char* reason) {
 bool Client::eligible() const {
     if (closing_state || assist_mode == "off" || !design || !world::view_has_hinge(design) || creation ||
         comparison_active() ||
-        !grabbed || orbiting || active || !draft || draft->numeric ||
+        !grabbed || camera_dragging() || active || !draft || draft->numeric ||
         draft->base != design || draft->generation != generation || !draft->seq ||
         !draft->projectable || !edit_error.empty() || viewport.selected != viewport.hinge_id)
         return false;
@@ -119,7 +119,7 @@ void Client::update_assist() {
             {"provider",inference->name()},{"raw",reply.answer.raw},{"model_intent",reply.answer.model_intent},
             {"inference_ms",reply.inference_ms},{"elapsed_ms",milliseconds(now-reply.ticket->sent)}});
     }
-    if (closing_state || request || !draft || !draft->seq || draft->numeric || orbiting || assist_mode=="off" ||
+    if (closing_state || request || !draft || !draft->seq || draft->numeric || camera_dragging() || assist_mode=="off" ||
         now-draft->moved < assist::stable || !eligible()) return;
     auto input = context();
     if (!std::isfinite(input.distance_px)) return;

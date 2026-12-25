@@ -298,6 +298,7 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
     saved_design_fingerprint = data.at("design_fingerprint").get<std::string>();
     part_raw_inputs.clear();
     part_thickness_sources.clear();
+    last_click_part_id.clear();
     bom_scroll_offset = 0.f;
 
     const auto dstate = world::view_state(design);
@@ -615,7 +616,7 @@ void Client::duplicate_selected_part() {
         return;
     }
     if (active_assembly && !active_assembly->hold_space_mode) release("formal_edit");
-    if (any_trial_active() || draft || creation || part_edit || active_build || orbiting ||
+    if (any_trial_active() || draft || creation || part_edit || active_build || camera_dragging() ||
         connection_editing_active() || power_load_ui_active() || comparison_active() || unsaved_prompt_active()) return;
     const std::string src_id = resolved_active_part_id();
     if (src_id.empty()) return;
@@ -678,7 +679,7 @@ void Client::delete_selected_part() {
         return;
     }
     if (active_assembly && !active_assembly->hold_space_mode) release("formal_edit");
-    if (any_trial_active() || draft || creation || part_edit || active_build || orbiting ||
+    if (any_trial_active() || draft || creation || part_edit || active_build || camera_dragging() ||
         connection_editing_active() || power_load_ui_active() || comparison_active() || unsaved_prompt_active()) return;
     const std::string target_id = resolved_active_part_id();
     if (target_id.empty()) return;
@@ -722,7 +723,7 @@ void Client::toggle_selected_frame() {
         return;
     }
     if (active_assembly && !active_assembly->hold_space_mode) release("formal_edit");
-    if (any_trial_active() || draft || creation || part_edit || active_build || orbiting ||
+    if (any_trial_active() || draft || creation || part_edit || active_build || camera_dragging() ||
         connection_editing_active() || power_load_ui_active() || comparison_active() || unsaved_prompt_active()) return;
     const std::string target_id = resolved_active_part_id();
     if (target_id.empty()) return;

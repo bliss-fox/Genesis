@@ -15,9 +15,10 @@ constexpr auto edge_on = "视线与拖动平面接近平行，请调整视角";
 void Client::pointer_down(HWND h, POINT pos) {
     mouse = pos;
     click = Clock::now();
-    if (!design || orbiting || grabbed) return;
+    if (!design || camera_dragging() || grabbed) return;
     const float x = float(pos.x), y = float(pos.y);
     const auto hit = viewport.overlay_at(x,y);
+    if (hit != Overlay::none) last_click_part_id.clear();
     if (unsaved_guard.saving) return;
     if (unsaved_prompt_active()) { guard_pointer_down(h, hit); return; }
     if (part_edit_active()) { part_edit_pointer_down(h, pos, hit, click); return; }
@@ -78,9 +79,25 @@ void Client::pointer_down(HWND h, POINT pos) {
     }
     viewport.selected = viewport.pick(x,y,canvas.GetDPIScaling()*ui_scale());
     if (!viewport.selected.empty() && world::view_has_part_id(design, viewport.selected)) {
+        const auto dt_ms = std::chrono::duration_cast<std::chrono::milliseconds>(click - last_click_time).count();
+        const float dbl_tol = 6.f * canvas.GetDPIScaling() * ui_scale();
+        const bool is_dbl = !sample_mode && !any_trial_active() && !connection_ui_active() && !power_load_ui_active() &&
+            !last_click_part_id.empty() && viewport.selected == last_click_part_id && dt_ms >= 0 && dt_ms <= 350 &&
+            (float(std::abs(pos.x - last_click_pos.x) + std::abs(pos.y - last_click_pos.y)) <= dbl_tol);
         active_part_id = viewport.selected;
+        last_click_part_id = viewport.selected;
+        last_click_time = click;
+        last_click_pos = pos;
+        record("pick",{{"x",pos.x},{"y",pos.y},{"id",viewport.selected}});
+        if (is_dbl) {
+            last_click_part_id.clear();
+            begin_part_edit();
+            return;
+        }
+    } else {
+        last_click_part_id.clear();
+        record("pick",{{"x",pos.x},{"y",pos.y},{"id",viewport.selected}});
     }
-    record("pick",{{"x",pos.x},{"y",pos.y},{"id",viewport.selected}});
     if (any_trial_active() || !world::view_has_hinge(design) || viewport.selected != viewport.hinge_id) return;
     clear_notice();
     auto grab = viewport.plane_hit(x,y,pivot,normal);
@@ -119,11 +136,38 @@ void Client::preview(XYZ point, Clock::time_point input, bool injected) {
                                   {"injected",injected}});
 }
 
+void Client::clear_interactive_hovers() {
+    if (conn_ui) {
+        conn_ui->hover_world_mm.reset();
+        conn_ui->hover_parts.clear();
+    }
+    if (power_load_ui) power_load_ui->hover_conn_id.clear();
+}
+
+void Client::handle_pointer_move(POINT pos, Clock::time_point input) {
+    if (ready && orbiting) { clear_interactive_hovers(); viewport.orbit(float(pos.x - mouse.x), float(pos.y - mouse.y)); }
+    else if (ready && panning) { clear_interactive_hovers(); viewport.pan(float(pos.x - mouse.x), float(pos.y - mouse.y)); }
+    else if (grabbed) {
+        ++draft->received_moves;
+        pointer_move(pos, input);
+    } else if (ready && part_edit_active()) {
+        part_edit_pointer_move(pos, input);
+    } else if (ready && connection_editing_active()) {
+        connection_pointer_move(pos);
+    } else if (ready && power_load_ui_active()) {
+        power_load_pointer_move(pos);
+    } else if (ready && comparison_active()) {
+        comparison_pointer_move(pos, input);
+    } else if (ready) {
+        creation_pointer_move(pos, input);
+    }
+}
+
 void Client::release_unused_capture(HWND h) {
     const bool pointer_drag = creation && creation->thickness_dragging && !creation->thickness_drag_by_key;
     const bool pe_drag = part_edit && (part_edit->drag == PartEditDrag::vertex ||
                                        part_edit->drag == PartEditDrag::translate);
-    if (!h || orbiting || grabbed || pointer_drag || pe_drag || GetCapture() != h || releasing_capture) return;
+    if (!h || orbiting || panning || grabbed || pointer_drag || pe_drag || GetCapture() != h || releasing_capture) return;
     // ReleaseCapture synchronously notifies this window. A voluntary release
     // by the last pointer gesture must not cancel an independent held D.
     releasing_capture = true;
@@ -153,7 +197,7 @@ void Client::reject_edit(const std::string& reason) {
 }
 
 void Client::number_entry(HWND h, int field) {
-    if (!design || !world::view_has_hinge(design) || active || orbiting || creation || comparison_active()) return;
+    if (!design || !world::view_has_hinge(design) || active || camera_dragging() || creation || comparison_active()) return;
     if (draft && draft->composing) return;
     if (!draft) {
         viewport.selected = viewport.hinge_id;
@@ -276,7 +320,7 @@ void Client::navigate(bool undo) {
         release("formal_edit");
     }
     if (any_trial_active() || draft || creation || part_edit || connection_editing_active() ||
-        power_load_ui_active() || unsaved_prompt_active() || orbiting || comparison_active()) return;
+        power_load_ui_active() || unsaved_prompt_active() || camera_dragging() || comparison_active()) return;
     world::PreparedPartCommit prepared;
     try {
         prepared = history.prepare_navigation(undo);
@@ -417,7 +461,7 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
            part_edit->id == job->draft_id && part_edit->building)
         : (creation && creation->base == base && creation->generation == stamp &&
            creation->id == job->draft_id && creation->stage == CreationStage::building))
-        : (!creation && !part_edit && !orbiting);
+        : (!creation && !part_edit && !camera_dragging());
     const bool authorized = !closing_state && !quit && !any_trial_active() && !draft && !request &&
         design == base && generation == stamp &&
         (job ? active_build.get() == job && !job->cancelled.load() && job->base == base &&
@@ -522,6 +566,11 @@ void Client::changed(const char* action, const std::string& source, const json* 
     const auto& view = world::view_data(design);
     const auto dstate = world::view_state(design);
     ++generation;
+    last_click_part_id.clear();
+    if (dstate != world::DesignState::assembly) {
+        conn_ui.reset();
+        power_load_ui.reset();
+    }
 
     if (dstate == world::DesignState::empty) {
         viewport.sync_view(design, graphicsDevice.get());

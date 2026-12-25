@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "sketch_assist.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -115,7 +116,7 @@ void Client::begin_part_edit() {
     }
     if (active_assembly && !active_assembly->hold_space_mode) release("formal_edit");
     if (power_load_ui_active()) close_power_load_panel("begin_part_edit");
-    if (any_trial_active() || draft || creation || orbiting || connection_editing_active() ||
+    if (any_trial_active() || draft || creation || camera_dragging() || connection_editing_active() ||
         comparison_active() || unsaved_prompt_active()) return;
     if (part_edit) return;
     if (connection_ui_active()) close_connection_panel("begin_part_edit");
@@ -884,15 +885,27 @@ void Client::part_edit_pointer_move(POINT pos, Clock::time_point) {
     if (ed.drag == PartEditDrag::vertex) {
         auto hit = viewport.plane_hit(float(pos.x), float(pos.y), {0.0, 0.0, drag_z}, {0.0, 0.0, 1.0});
         if (!hit) { edit_error = kParallelMsg; return; }
-        const auto lp = world::world_to_local_mm(ed.pose, {(*hit)[0], (*hit)[1], mid_z});
+        auto lp = world::world_to_local_mm(ed.pose, {(*hit)[0], (*hit)[1], mid_z});
+        if ((GetKeyState(VK_SHIFT) & 0x8000) && ed.outline_mm.size() >= 2) {
+            const size_t n = ed.outline_mm.size();
+            const auto& ref_v = ed.outline_mm[(ed.selected_vertex + n - 1) % n];
+            const auto sn = sketch_assist::snap_angle_15deg(ref_v[0], ref_v[1], lp[0], lp[1]);
+            lp[0] = sn[0]; lp[1] = sn[1];
+        }
         ed.outline_mm[ed.selected_vertex] = {lp[0], lp[1]};
         edit_error.clear();
         part_edit_recompute_preview();
     } else if (ed.drag == PartEditDrag::translate) {
         auto hit = viewport.plane_hit(float(pos.x), float(pos.y), {0.0, 0.0, drag_z}, {0.0, 0.0, 1.0});
         if (!hit) { edit_error = kParallelMsg; return; }
-        ed.pose.position_mm[0] = ed.drag_start_pose.position_mm[0] + ((*hit)[0] - ed.drag_start_world_hit[0]);
-        ed.pose.position_mm[1] = ed.drag_start_pose.position_mm[1] + ((*hit)[1] - ed.drag_start_world_hit[1]);
+        double dx = (*hit)[0] - ed.drag_start_world_hit[0];
+        double dy = (*hit)[1] - ed.drag_start_world_hit[1];
+        if (GetKeyState(VK_SHIFT) & 0x8000) {
+            const auto sd = sketch_assist::snap_ortho_delta(dx, dy);
+            dx = sd[0]; dy = sd[1];
+        }
+        ed.pose.position_mm[0] = ed.drag_start_pose.position_mm[0] + dx;
+        ed.pose.position_mm[1] = ed.drag_start_pose.position_mm[1] + dy;
         edit_error.clear();
         part_edit_recompute_preview();
     } else if (ed.drag == PartEditDrag::thickness_key) {
@@ -1031,7 +1044,7 @@ bool Client::part_edit_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_
 void Client::part_edit_pointer_up(HWND h, POINT pos) {
     if (!part_edit) return;
     if (part_edit->drag == PartEditDrag::vertex || part_edit->drag == PartEditDrag::translate) {
-        if (!orbiting) part_edit_pointer_move(pos, Clock::now());
+        if (!camera_dragging()) part_edit_pointer_move(pos, Clock::now());
         part_edit_finish_drag(h);
     }
 }

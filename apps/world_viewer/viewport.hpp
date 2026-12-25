@@ -44,12 +44,20 @@ enum class Overlay {
     pl_drive_toggle_enabled, pl_drive_toggle_cutoff, pl_drive_edit_torque, pl_drive_edit_cutoff,
     pl_load_toggle_cfg, pl_load_cycle_conn, pl_load_toggle_enabled, pl_load_edit_damping,
     pl_confirm, pl_cancel, pl_num_field, pl_num_apply, pl_num_cancel,
+    sketch_rect_toggle, pl_pick_drive_conn, pl_pick_load_conn,
     sim_start, sim_pause, sim_stop, sim_reset
 };
 
 struct FaceHit {
     enum class Kind { none, hud, side_wall, front_face, back_face };
     Kind kind = Kind::none;
+    XYZ face_point_mm{};
+    XYZ midplane_mm{};
+};
+
+struct AssemblyFaceHit {
+    FaceHit::Kind kind = FaceHit::Kind::none;
+    std::string part_id;
     XYZ face_point_mm{};
     XYZ midplane_mm{};
 };
@@ -157,6 +165,7 @@ public:
     DirectX::XMFLOAT2 project_mm(const XYZ& point_mm) const;
     std::optional<XYZ> plane_hit(float x, float y, const XYZ& point_mm, const XYZ& normal) const;
     FaceHit pick_part_face(float x, float y, float scale) const;
+    AssemblyFaceHit pick_assembly_face(float x, float y, float scale) const;
     void set_pivot(const XYZ& mm);
     void clear_overlays() { overlays.clear(); }
     void overlay(Overlay area, float x, float y, float w, float h, std::string tag = {});
@@ -197,6 +206,7 @@ public:
     void frame_comparison_safe(float norm_cx, float norm_cy, float norm_w, float norm_h,
                                const std::vector<XYZ>& extra_pivots_mm);
     void orbit(float dx, float dy);
+    void pan(float dx, float dy);
     void dolly(float delta);
     void pose(const world::Frame& frame);
     void pose_assembly(const world::AssemblyFrame& frame);

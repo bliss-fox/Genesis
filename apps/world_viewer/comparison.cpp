@@ -112,7 +112,7 @@ json Client::formal_state_snapshot() const {
 void Client::begin_comparison() {
     if (closing_state) return;
     if (comparison_active()) return;
-    if (any_trial_active() || draft || creation || orbiting || part_edit ||
+    if (any_trial_active() || draft || creation || camera_dragging() || part_edit ||
         connection_editing_active() || unsaved_prompt_active()) {
         const std::string msg = "请先完成或取消当前编辑/试摆后再进入支点比较";
         show_notice(msg);
@@ -388,7 +388,7 @@ void Client::comparison_start_trials(bool retry_only) {
 }
 
 void Client::comparison_pointer_move(POINT pos, Clock::time_point input) {
-    if (!comparison_active() || comparison->numeric || !comparison->picking || orbiting) return;
+    if (!comparison_active() || comparison->numeric || !comparison->picking || camera_dragging()) return;
     if (viewport.overlay_at(float(pos.x), float(pos.y)) != Overlay::none) {
         comparison->cursor_mm.reset();
         return;

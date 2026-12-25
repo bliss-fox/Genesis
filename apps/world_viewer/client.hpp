@@ -128,9 +128,13 @@ class Client final : public wi::Application {
     uint64_t pump_cycles = 0;
     int hz = 60, slow_ms = 0, serial = 0, generation = 0;
     uint64_t event_number = 0;
-    bool ready = false, orbiting = false, trace = false, quit = false;
+    bool ready = false, orbiting = false, panning = false, trace = false, quit = false;
+    bool camera_dragging() const { return orbiting || panning; }
     POINT mouse{-1,-1};
     Clock::time_point click{};
+    std::string last_click_part_id;
+    Clock::time_point last_click_time{};
+    POINT last_click_pos{-999, -999};
     int chinese = 0, mono = 0, bold = 0;
     std::string state, diagnostic, evaluation, trajectory;
     std::string outcome, physics_status, drive_status, drive_behavior;
@@ -155,6 +159,8 @@ class Client final : public wi::Application {
     void render_frame();
     void pointer_down(HWND h, POINT pos);
     void pointer_move(POINT pos, Clock::time_point input);
+    void handle_pointer_move(POINT pos, Clock::time_point input);
+    void clear_interactive_hovers();
     void end_capture(HWND h);
     void cancel_edit(HWND h, const char* reason);
     void reject_edit(const std::string& reason);
@@ -261,6 +267,7 @@ class Client final : public wi::Application {
     void connection_edit_char(wchar_t c, unsigned count = 1);
     void connection_composition(bool start);
     void connection_confirm_numeric();
+    void connection_pointer_move(POINT pos);
     bool connection_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_point input);
     bool connection_key_down(HWND h, WPARAM key, bool repeat);
     // M2.6 power & load editor panel (apps/world_viewer/power_load.cpp)
@@ -274,6 +281,7 @@ class Client final : public wi::Application {
     void power_load_edit_char(wchar_t c, unsigned count = 1);
     void power_load_composition(bool start);
     void power_load_confirm_numeric();
+    void power_load_pointer_move(POINT pos);
     bool power_load_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_point input);
     bool power_load_key_down(HWND h, WPARAM key, bool repeat);
     void part_edit_open_numeric(PartEditNumeric kind, int field = 0);

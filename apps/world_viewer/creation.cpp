@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "sketch_assist.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -21,80 +22,9 @@ static_assert(thickness_from_pixels(8, -12, 144, 1e-6) == 6);
 static_assert(thickness_from_pixels(0.1, 0, 168, 1e-6) == 0.1);
 static_assert(thickness_from_pixels(8, -300, 192, 1e-6) == 1e-6);
 
-double pt_seg_dist(double px, double py, double ax, double ay, double bx, double by) {
-    const double dx = bx - ax, dy = by - ay;
-    const double len2 = dx * dx + dy * dy;
-    if (!(len2 > 0)) return std::hypot(px - ax, py - ay);
-    const double t = std::clamp(((px - ax) * dx + (py - ay) * dy) / len2, 0.0, 1.0);
-    return std::hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-
-bool seg_hit(double ax, double ay, double bx, double by,
-             double cx, double cy, double dx, double dy, double tol) {
-    if (std::max(ax, bx) + tol < std::min(cx, dx) || std::max(cx, dx) + tol < std::min(ax, bx) ||
-        std::max(ay, by) + tol < std::min(cy, dy) || std::max(cy, dy) + tol < std::min(ay, by))
-        return false;
-    if (pt_seg_dist(ax, ay, cx, cy, dx, dy) <= tol ||
-        pt_seg_dist(bx, by, cx, cy, dx, dy) <= tol ||
-        pt_seg_dist(cx, cy, ax, ay, bx, by) <= tol ||
-        pt_seg_dist(dx, dy, ax, ay, bx, by) <= tol)
-        return true;
-    auto orient = [](double ux, double uy, double vx, double vy, double wx, double wy) {
-        return (vx - ux) * (wy - uy) - (vy - uy) * (wx - ux);
-    };
-    const double o1 = orient(ax, ay, bx, by, cx, cy);
-    const double o2 = orient(ax, ay, bx, by, dx, dy);
-    const double o3 = orient(cx, cy, dx, dy, ax, ay);
-    const double o4 = orient(cx, cy, dx, dy, bx, by);
-    return ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) &&
-           ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0));
-}
-
-bool parse_finite_number(const std::string& text, bool unconfirmed, double& value,
-                         const std::string& label, std::string& error) {
-    if (unconfirmed) {
-        error = label + " 输入未完成，请重新输入";
-        return false;
-    }
-    if (text.empty()) {
-        error = label + " 不能为空";
-        return false;
-    }
-    auto first = text.data(), last = first + text.size();
-    if (text.starts_with('+')) ++first;
-    const auto [end, ec] = std::from_chars(first, last, value);
-    if (text.starts_with("+-") || ec != std::errc{} || end != last || !std::isfinite(value)) {
-        error = label + " 需要完整的有限数值，请修改后确认";
-        return false;
-    }
-    return true;
-}
-
-void edit_utf8_field(std::string& text, bool& replace, bool& unconfirmed, wchar_t c, unsigned count, bool normalize) {
-    if (!count) count = 1;
-    if (replace) {
-        text.clear();
-        unconfirmed = false;
-    }
-    if (c == VK_BACK) {
-        for (unsigned i = 0; i < count && !text.empty(); ++i) {
-            size_t first = text.size() - 1;
-            while (first && (text[first] & 0xc0) == 0x80) --first;
-            text.erase(first);
-        }
-    } else {
-        if (normalize && c >= L'０' && c <= L'９') c = L'0' + (c - L'０');
-        if (normalize && c == L'．') c = L'.';
-        char bytes[4];
-        const int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, &c, 1, bytes, 4, nullptr, nullptr);
-        if (n && c >= L' ') {
-            for (unsigned i = 0; i < count; ++i) text.append(bytes, n);
-        } else {
-            text.append(count, '?');
-        }
-    }
-    replace = false;
-}
+using sketch_assist::seg_hit;
+using sketch_assist::parse_finite_number;
+using sketch_assist::edit_utf8_field;
 
 bool validate_next_vertex(const std::vector<SketchPoint>& pts, double x, double y, std::string& reason) {
     const auto limits = world::geometry_limits();
@@ -262,7 +192,7 @@ void Client::revoke_active_build(const char* reason, bool return_to_extrude) {
 }
 
 void Client::begin_sketch(bool open_numeric, bool add_to_world) {
-    if (!design || any_trial_active() || draft || orbiting || connection_editing_active()) return;
+    if (!design || any_trial_active() || draft || camera_dragging() || connection_editing_active()) return;
     if (creation && creation->stage == CreationStage::building) return;
     if (connection_ui_active()) close_connection_panel("begin_sketch");
     clear_notice();
@@ -274,6 +204,27 @@ void Client::begin_sketch(bool open_numeric, bool add_to_world) {
     creation->base = design;
     creation->generation = generation;
     creation->id = ++edit_serial;
+    // Derive material/thickness inheritance strictly from the authoritative current design (zero cross-work leakage).
+    if (add_to_world && world::view_has_part(design)) {
+        const auto& d = world::view_input(design).at("design");
+        const json* src_part = nullptr;
+        if (world::view_is_assembly(design) && d.contains("parts") && !d.at("parts").empty()) {
+            const std::string pref = resolved_active_part_id();
+            for (const auto& p : d.at("parts")) if (p.value("id", "") == pref) { src_part = &p; break; }
+            if (!src_part) src_part = &d.at("parts").back();
+        } else if (d.contains("part") && d.at("part").is_object()) {
+            src_part = &d.at("part");
+        }
+        if (src_part && src_part->contains("thickness_mm") && src_part->contains("density_kg_m3")) {
+            creation->thickness_mm = src_part->at("thickness_mm").get<double>();
+            creation->thickness_raw = std::format("{:.6g}", creation->thickness_mm);
+            creation->thickness_source = "inherited";
+            creation->density_kg_m3 = src_part->at("density_kg_m3").get<double>();
+            creation->density_raw = std::format("{:.6g}", creation->density_kg_m3);
+            creation->density_source = src_part->value("density_source", std::string("用户输入"));
+            creation->density_confirmed = (creation->density_kg_m3 > 0.0 && !creation->density_source.empty());
+        }
+    }
     edit_error.clear();
     record("creation_begin", {{"draft_id", creation->id},
                               {"mode", add_to_world ? "add_part" : "sketch"},
@@ -283,7 +234,7 @@ void Client::begin_sketch(bool open_numeric, bool add_to_world) {
 }
 
 void Client::begin_add_part(bool open_numeric) {
-    if (!design || any_trial_active() || draft || orbiting || part_edit ||
+    if (!design || any_trial_active() || draft || camera_dragging() || part_edit ||
         connection_editing_active() || comparison_active() || unsaved_prompt_active())
         return;
     if (sample_mode) {
@@ -295,7 +246,7 @@ void Client::begin_add_part(bool open_numeric) {
 }
 
 void Client::begin_place_hinge(bool open_numeric) {
-    if (!design || any_trial_active() || draft || orbiting || connection_editing_active()) return;
+    if (!design || any_trial_active() || draft || camera_dragging() || connection_editing_active()) return;
     if (world::view_state(design) != world::DesignState::part_only) return;
     if (creation && creation->stage == CreationStage::building) return;
     clear_notice();
@@ -338,7 +289,7 @@ void Client::creation_pointer_move(POINT pos, Clock::time_point input) {
 
     // On empty stage (no active creation draft yet), still track live XY cursor for D11 latency & cues!
     if (!creation) {
-        if (design && world::view_state(design) == world::DesignState::empty && !orbiting && !over_hud) {
+        if (design && world::view_state(design) == world::DesignState::empty && !camera_dragging() && !over_hud) {
             auto hit = viewport.plane_hit(x, y, xy_origin, xy_normal);
             if (hit) {
                 const int seq = ++preview_serial;
@@ -361,9 +312,15 @@ void Client::creation_pointer_move(POINT pos, Clock::time_point input) {
         }
         auto hit = viewport.plane_hit(x, y, xy_origin, xy_normal);
         creation->cursor_parallel = !hit.has_value();
+        creation->shift_snapped = false;
+        if (hit && !creation->rect_mode && !creation->points.empty() && (GetKeyState(VK_SHIFT) & 0x8000)) {
+            const auto sn = sketch_assist::snap_angle_15deg(creation->points.back().x_mm, creation->points.back().y_mm, (*hit)[0], (*hit)[1]);
+            *hit = {sn[0], sn[1], 0.0};
+            creation->shift_snapped = true;
+        }
         creation->cursor_mm = hit;
         creation->close_snap = false;
-        if (hit && creation->points.size() >= 3) {
+        if (hit && !creation->rect_mode && creation->points.size() >= 3) {
             const auto first_px = viewport.project_mm({creation->points[0].x_mm, creation->points[0].y_mm, 0.0});
             if (hypotf(x - first_px.x, y - first_px.y) <= 14.f * px)
                 creation->close_snap = true;
@@ -499,6 +456,11 @@ bool Client::creation_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_p
     // Stage-specific overlay buttons
     switch (hit) {
     case Overlay::cancel: cancel_creation("button"); return true;
+    case Overlay::sketch_rect_toggle:
+        creation->rect_mode = !creation->rect_mode;
+        if (creation->rect_mode && creation->points.size() > 1) creation->points.resize(1);
+        creation->close_snap = false; creation->error.clear(); edit_error.clear();
+        return true;
     case Overlay::close_contour: creation_close_contour(); return true;
     case Overlay::back_point: creation_pop_point(); return true;
     case Overlay::enter_coords: creation_number_entry(0); return true;
@@ -521,33 +483,42 @@ bool Client::creation_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_p
     // Viewport click in sketch stage
     if (creation->stage == CreationStage::sketch) {
         auto plane = viewport.plane_hit(x, y, xy_origin, xy_normal);
-        if (!plane) {
-            reject_creation(parallel_msg);
+        if (!plane) { reject_creation(parallel_msg); return true; }
+        auto make_pt = [&](double px_mm, double py_mm) {
+            SketchPoint pt{px_mm, py_mm, std::format("{:.17g}", px_mm), std::format("{:.17g}", py_mm), "pointer"};
+            pt.provenance = {{"mouse_px", {pos.x, pos.y}}, {"plane", "XY@Z=0"},
+                             {"width", canvas.GetPhysicalWidth()}, {"height", canvas.GetPhysicalHeight()},
+                             {"dpi", canvas.GetDPI()}};
+            viewport.camera_info(pt.provenance);
+            return pt;
+        };
+        if (creation->rect_mode && creation->points.size() == 1) {
+            const auto& p0 = creation->points[0];
+            auto rect = sketch_assist::make_rect_outline(p0.x_mm, p0.y_mm, (*plane)[0], (*plane)[1],
+                                                         world::geometry_limits().min_edge_length_mm);
+            if (!rect) { reject_creation("矩形宽与高必须大于最小边长"); return true; }
+            std::vector<SketchPoint> candidate;
+            candidate.reserve(4);
+            for (const auto& c : *rect) candidate.push_back(make_pt(c[0], c[1]));
+            try { world::validate_outline(outline_json(candidate)); }
+            catch (const std::exception& ex) { reject_creation(std::string("无法闭合矩形：") + ex.what()); return true; }
+            creation->points = std::move(candidate);
+            creation_close_contour();
             return true;
         }
-        // Check explicit close snap on vertex 0
-        if (creation->points.size() >= 3) {
+        if (!creation->rect_mode && creation->points.size() >= 3) {
             const auto first_px = viewport.project_mm({creation->points[0].x_mm, creation->points[0].y_mm, 0.0});
-            if (hypotf(x - first_px.x, y - first_px.y) <= 14.f * px) {
-                creation_close_contour();
-                return true;
-            }
+            if (hypotf(x - first_px.x, y - first_px.y) <= 14.f * px) { creation_close_contour(); return true; }
+        }
+        if (!creation->rect_mode && !creation->points.empty() && (GetKeyState(VK_SHIFT) & 0x8000)) {
+            const auto sn = sketch_assist::snap_angle_15deg(creation->points.back().x_mm, creation->points.back().y_mm, (*plane)[0], (*plane)[1]);
+            *plane = {sn[0], sn[1], 0.0};
         }
         std::string reason;
-        if (!validate_next_vertex(creation->points, (*plane)[0], (*plane)[1], reason)) {
-            reject_creation(reason);
-            return true;
-        }
-        SketchPoint pt{(*plane)[0], (*plane)[1],
-                       std::format("{:.17g}", (*plane)[0]),
-                       std::format("{:.17g}", (*plane)[1]), "pointer"};
-        pt.provenance = {{"mouse_px", {pos.x, pos.y}}, {"plane", "XY@Z=0"},
-                         {"width", canvas.GetPhysicalWidth()}, {"height", canvas.GetPhysicalHeight()},
-                         {"dpi", canvas.GetDPI()}};
-        viewport.camera_info(pt.provenance);
+        if (!validate_next_vertex(creation->points, (*plane)[0], (*plane)[1], reason)) { reject_creation(reason); return true; }
+        SketchPoint pt = make_pt((*plane)[0], (*plane)[1]);
         creation->points.push_back(pt);
-        creation->error.clear();
-        edit_error.clear();
+        creation->error.clear(); edit_error.clear();
         creation->seq = ++preview_serial;
         const auto proj = viewport.project_mm({pt.x_mm, pt.y_mm, 0.0});
         json ev{{"draft_id", creation->id}, {"seq", creation->seq}, {"index", creation->points.size() - 1},
@@ -608,7 +579,7 @@ bool Client::creation_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_p
 void Client::creation_pointer_up(HWND h, POINT pos) {
     if (!creation || !creation->thickness_dragging || creation->thickness_drag_by_key ||
         creation->drag_owner != h) return;
-    if (!orbiting) creation_pointer_move(pos, Clock::now());
+    if (!camera_dragging()) creation_pointer_move(pos, Clock::now());
     creation_finish_thickness_drag(h, false);
 }
 
@@ -804,6 +775,22 @@ void Client::creation_confirm_numeric() {
     }
 
     if (creation->stage == CreationStage::sketch) {
+        if (creation->rect_mode && creation->points.size() == 1) {
+            const auto& p0 = creation->points[0];
+            auto rect = sketch_assist::make_rect_outline(p0.x_mm, p0.y_mm, v0, v1,
+                                                         world::geometry_limits().min_edge_length_mm);
+            if (!rect) { reject_creation("矩形宽与高必须大于最小边长"); creation->replace = true; return; }
+            std::vector<SketchPoint> candidate;
+            candidate.reserve(4);
+            for (const auto& c : *rect)
+                candidate.push_back(SketchPoint{c[0], c[1], std::format("{:.17g}", c[0]), std::format("{:.17g}", c[1]), "numeric"});
+            try { world::validate_outline(outline_json(candidate)); }
+            catch (const std::exception& ex) { reject_creation(std::string("无法闭合矩形：") + ex.what()); creation->replace = true; return; }
+            creation->points = std::move(candidate);
+            creation->numeric = false;
+            creation_close_contour();
+            return;
+        }
         SketchPoint pt{v0, v1, raw0, raw1, "numeric"};
         pt.provenance["typed"] = {creation->field_edited[0] ? json(creation->typed[0]) : json(nullptr),
                                   creation->field_edited[1] ? json(creation->typed[1]) : json(nullptr)};
@@ -901,6 +888,7 @@ void Client::creation_back_to_sketch() {
     if (!creation || creation->stage != CreationStage::extrude) return;
     creation_revert_thickness_drag(nullptr, "reopen");
     creation->stage = CreationStage::sketch;
+    creation->rect_mode = false;
     creation->numeric = false;
     creation->error.clear();
     edit_error.clear();
@@ -1231,9 +1219,15 @@ bool Client::creation_key_down(HWND h, WPARAM key, bool repeat) {
     if (key == 'F') { viewport.fit_part(); return true; }
 
     if (creation->stage == CreationStage::sketch) {
+        if (key == VK_SHIFT && mouse.x >= 0) { creation_pointer_move(mouse, Clock::now()); return true; }
         if (key == VK_BACK) creation_pop_point();
         else if (key == VK_RETURN) creation_close_contour();
         else if (key == 'E') creation_number_entry(0);
+        else if (key == 'R') {
+            creation->rect_mode = !creation->rect_mode;
+            if (creation->rect_mode && creation->points.size() > 1) creation->points.resize(1);
+            creation->close_snap = false; creation->error.clear(); edit_error.clear();
+        }
         return true;
     }
     if (creation->stage == CreationStage::extrude) {
@@ -1259,6 +1253,8 @@ bool Client::creation_key_down(HWND h, WPARAM key, bool repeat) {
 
 void Client::creation_key_up(HWND h, WPARAM key) {
     if (key == 'D') creation_finish_thickness_drag(h, true);
+    if (key == VK_SHIFT && creation && creation->stage == CreationStage::sketch && !creation->numeric && mouse.x >= 0)
+        creation_pointer_move(mouse, Clock::now());
 }
 
 } // namespace genesis

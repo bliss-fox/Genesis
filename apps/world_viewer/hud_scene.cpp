@@ -60,13 +60,31 @@ void Client::compose_scene(HudFrame& f) {
                 line(a, b, ink, 4.5f);
                 line(a, b, mint, 2.5f);
             }
-            if (!pts.empty() && creation->cursor_mm && !creation->numeric) {
+            if (creation->rect_mode && pts.size() == 1 && creation->cursor_mm && !creation->numeric) {
+                const double x0 = pts[0].x_mm, y0 = pts[0].y_mm;
+                const double x1 = (*creation->cursor_mm)[0], y1 = (*creation->cursor_mm)[1];
+                const std::array<XYZ, 4> rc{{{x0, y0, 0}, {x1, y0, 0}, {x1, y1, 0}, {x0, y1, 0}}};
+                for (size_t i = 0; i < 4; ++i) {
+                    const auto a = proj_ui(rc[i]), b = proj_ui(rc[(i + 1) % 4]);
+                    line(a, b, ink, 4.f);
+                    line(a, b, mint, 2.2f);
+                }
+                const auto cur = proj_ui(*creation->cursor_mm);
+                if (visible(cur)) {
+                    const float rx = std::clamp(cur.x + 14, 14.f, W - 230);
+                    const float ry = std::clamp(cur.y - 34, 68.f, H - 100);
+                    box(rx, ry, 216, 26, ink, 5);
+                    text(rx + 8, ry + 13,
+                         std::format(L"宽 {:.2f} × 高 {:.2f} mm", std::abs(x1 - x0), std::abs(y1 - y0)),
+                         13, mint, mono);
+                }
+            } else if (!pts.empty() && creation->cursor_mm && !creation->numeric) {
                 const auto last = proj_ui({pts.back().x_mm, pts.back().y_mm, 0.0});
                 const auto target = creation->close_snap
                     ? proj_ui({pts[0].x_mm, pts[0].y_mm, 0.0})
                     : proj_ui(*creation->cursor_mm);
                 line(last, target, ink, 3.5f);
-                line(last, target, creation->close_snap ? amber : Color(170, 240, 225, 220), 1.8f);
+                line(last, target, creation->close_snap ? amber : (creation->shift_snapped ? mint : Color(170, 240, 225, 220)), 1.8f);
             }
             for (size_t i = 0; i < pts.size(); ++i) {
                 const auto p = proj_ui({pts[i].x_mm, pts[i].y_mm, 0.0});
@@ -81,17 +99,30 @@ void Client::compose_scene(HudFrame& f) {
                 box(p0.x + 12, p0.y - 14, 52, 26, ink, 5);
                 text(p0.x + 38, p0.y - 1, L"闭合", 15, amber, chinese, wi::font::WIFALIGN_CENTER);
             }
-            if (creation->cursor_mm && !creation->numeric && !creation->close_snap) {
+            if (creation->cursor_mm && !creation->numeric && !creation->close_snap && !(creation->rect_mode && pts.size() == 1)) {
                 const auto cur = proj_ui(*creation->cursor_mm);
                 if (visible(cur)) {
                     circle(cur.x, cur.y, 5, ink);
                     circle(cur.x, cur.y, 3, white);
-                    const float rx = std::clamp(cur.x + 14, 14.f, W - 210);
-                    const float ry = std::clamp(cur.y - 34, 68.f, H - 100);
-                    box(rx, ry, 196, 26, ink, 5);
+                    const bool show_seg = !pts.empty();
+                    const float bw_c = show_seg ? 236.f : 196.f;
+                    const float bh_c = show_seg ? 44.f : 26.f;
+                    const float rx = std::clamp(cur.x + 14, 14.f, W - bw_c - 14.f);
+                    const float ry = std::clamp(cur.y - bh_c - 8.f, 68.f, H - 100.f);
+                    box(rx, ry, bw_c, bh_c, ink, 5);
                     text(rx + 8, ry + 13,
                          std::format(L"X {:.2f}  Y {:.2f} mm", (*creation->cursor_mm)[0], (*creation->cursor_mm)[1]),
-                         14, white, mono);
+                         13, white, mono);
+                    if (show_seg) {
+                        const double dx = (*creation->cursor_mm)[0] - pts.back().x_mm;
+                        const double dy = (*creation->cursor_mm)[1] - pts.back().y_mm;
+                        const double seg_l = std::hypot(dx, dy);
+                        const double seg_deg = std::atan2(dy, dx) * 180.0 / 3.14159265358979323846;
+                        text(rx + 8, ry + 31,
+                             std::format(L"长 {:.2f} mm · {:.1f}°{}", seg_l, seg_deg,
+                                         creation->shift_snapped ? L" [15°]" : L""),
+                             12, creation->shift_snapped ? mint : amber, mono);
+                    }
                 }
             }
         } else {
@@ -105,7 +136,7 @@ void Client::compose_scene(HudFrame& f) {
                 line(proj_ui({a.x_mm, a.y_mm, -half}), proj_ui({a.x_mm, a.y_mm, half}), Color(162, 187, 204, 140), 1.2f);
             }
         }
-    } else if (is_empty && !orbiting && mouse.x >= 0 && mouse.y >= 0 &&
+    } else if (is_empty && !camera_dragging() && mouse.x >= 0 && mouse.y >= 0 &&
                viewport.overlay_at(float(mouse.x), float(mouse.y)) == Overlay::none) {
         if (auto hit = viewport.plane_hit(float(mouse.x), float(mouse.y), {0, 0, 0}, {0, 0, 1})) {
             const auto cur = proj_ui(*hit);
@@ -182,10 +213,16 @@ void Client::compose_scene(HudFrame& f) {
                 const XYZ wb = live_world_anchor_mm(pbid, c.at("local_anchor_b_mm").get<XYZ>());
                 const auto sa = proj_ui(wa);
                 const auto sb = proj_ui(wb);
-                live_conn_markers_px[cid] = {sa.x * px, sa.y * px};
                 const Color col = is_invalid ? danger : (is_sel ? amber : (ctype == "fixed" ? blue : mint));
                 if (visible(sa)) {
+                    live_conn_markers_px[cid] = {sa.x * px, sa.y * px};
                     if (ctype == "revolute") {
+                        // Draw Power/Load hover outer halo BEFORE the pin so the pin & crosshair stay crisp on top.
+                        if (power_load_ui_active() && !power_load_numeric_active() && power_load_ui->hover_conn_id == cid) {
+                            const Color hcol = (power_load_ui->pick_role == 2) ? blue : amber;
+                            circle(sa.x, sa.y, 16.5f, hcol);
+                            circle(sa.x, sa.y, 13.8f, ink);
+                        }
                         if (is_drive && is_load) {
                             circle(sa.x, sa.y, 13.5f, drive_en ? amber : muted);
                             circle(sa.x, sa.y, 11.f, load_en ? blue : muted);
@@ -222,26 +259,76 @@ void Client::compose_scene(HudFrame& f) {
                 }
             }
         }
-        // Draft connection preview markers
+        // Draft connection preview markers & live hover guidance
         if (connection_editing_active()) {
             const auto& cui = *conn_ui;
             const auto wa = world::local_to_world_mm(world::view_part_pose(design, cui.part_a_id), cui.local_anchor_a_mm);
             const auto wb = world::local_to_world_mm(world::view_part_pose(design, cui.part_b_id), cui.local_anchor_b_mm);
             const auto sa = proj_ui(wa);
             const auto sb = proj_ui(wb);
-            if (visible(sa)) {
-                circle(sa.x, sa.y, 8.f, ink);
-                circle(sa.x, sa.y, 5.f, mint);
-                text(sa.x + 10.f, sa.y - 12.f, L"A", 13, mint, mono);
+            const double gap = std::hypot(wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]);
+            if (gap <= 1e-3 && visible(sa)) {
+                circle(sa.x, sa.y, 11.f, ink);
+                circle(sa.x, sa.y, 7.5f, mint);
+                circle(sa.x, sa.y, 4.f, ink);
+                box(sa.x + 12.f, sa.y - 11.f, 94.f, 20.f, ink, 4.f);
+                text(sa.x + 16.f, sa.y - 1.f, L"A=B 已重合", 11, mint);
+            } else {
+                if (visible(sa)) {
+                    circle(sa.x, sa.y, 8.f, ink);
+                    circle(sa.x, sa.y, 5.f, mint);
+                    text(sa.x + 10.f, sa.y - 12.f, L"A", 13, mint, mono);
+                }
+                if (visible(sb)) {
+                    circle(sb.x, sb.y, 8.f, ink);
+                    circle(sb.x, sb.y, 5.f, amber);
+                    text(sb.x + 10.f, sb.y + 8.f, L"B", 13, amber, mono);
+                }
+                if (visible(sa) && visible(sb)) {
+                    const Color lcol = cui.align_part_b ? mint : amber;
+                    line(sb, sa, lcol, 2.f);
+                    const XMFLOAT2 mid{(sa.x + sb.x) * 0.5f, (sa.y + sb.y) * 0.5f};
+                    box(mid.x - 56.f, mid.y - 12.f, 112.f, 20.f, ink, 4.f);
+                    text(mid.x, mid.y - 2.f,
+                         std::format(L"{} {:.1f}mm", cui.align_part_b ? L"对齐" : L"偏差", gap),
+                         11, lcol, chinese, wi::font::WIFALIGN_CENTER);
+                }
             }
-            if (visible(sb)) {
-                circle(sb.x, sb.y, 8.f, ink);
-                circle(sb.x, sb.y, 5.f, amber);
-                text(sb.x + 10.f, sb.y + 8.f, L"B", 13, amber, mono);
+            if (cui.hover_world_mm && !cui.hover_parts.empty() && !connection_numeric_active()) {
+                const auto hp = proj_ui(*cui.hover_world_mm);
+                if (visible(hp)) {
+                    const auto plan = resolve_connection_pick(design, cui, *cui.hover_world_mm, cui.hover_parts);
+                    const bool ov = (plan.action == ConnectionPickPlan::Action::overlap_pair);
+                    const Color hcol = ov ? mint : (plan.action == ConnectionPickPlan::Action::pick_b ? amber : mint);
+                    circle(hp.x, hp.y, ov ? 11.f : 7.f, hcol);
+                    circle(hp.x, hp.y, ov ? 7.f : 4.f, ink);
+                    std::wstring hover_tip;
+                    if (ov) hover_tip = (plan.coincident ? L"重叠1击：" : L"对齐1击：") + wide(plan.part_a_id) + L" + " + wide(plan.part_b_id);
+                    else if (plan.action == ConnectionPickPlan::Action::pick_b) hover_tip = L"点选 B：" + wide(plan.part_b_id);
+                    else if (plan.action == ConnectionPickPlan::Action::reposition_a) hover_tip = L"重选 A：" + wide(plan.part_a_id);
+                    else hover_tip = L"点选 A：" + wide(plan.part_a_id);
+                    const float tw = ov ? 210.f : 156.f;
+                    const float rx = std::clamp(hp.x + 14.f, 14.f, W - tw - 14.f);
+                    const float ry = std::clamp(hp.y - 32.f, 68.f, H - 96.f);
+                    box(rx, ry, tw, 24.f, ink, 5.f);
+                    text(rx + 8.f, ry + 12.f, hover_tip, 12, hcol);
+                }
             }
-            if (visible(sa) && visible(sb)) {
-                const double gap = std::hypot(wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]);
-                if (gap > 1e-3) line(sa, sb, amber, 1.8f);
+        }
+        // Power/Load direct 3D revolute marker hover tooltip (outer halo already drawn behind pin above)
+        if (power_load_ui_active() && !power_load_numeric_active() && !power_load_ui->hover_conn_id.empty()) {
+            if (auto it = live_conn_markers_px.find(power_load_ui->hover_conn_id); it != live_conn_markers_px.end()) {
+                const XMFLOAT2 hp{it->second[0] / px, it->second[1] / px};
+                if (visible(hp)) {
+                    const bool is_load_role = (power_load_ui->pick_role == 2);
+                    const Color hcol = is_load_role ? blue : amber;
+                    const float rx = std::clamp(hp.x + 16.f, 14.f, W - 180.f);
+                    const float ry = std::clamp(hp.y - 30.f, 68.f, H - 96.f);
+                    box(rx, ry, 166.f, 24.f, ink, 5.f);
+                    text(rx + 8.f, ry + 12.f,
+                         (is_load_role ? L"点击设输出轴 " : L"点击设输入轴 ") + wide(power_load_ui->hover_conn_id),
+                         12, hcol);
+                }
             }
         }
     }

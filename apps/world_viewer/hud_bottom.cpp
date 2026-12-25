@@ -216,17 +216,17 @@ void Client::compose_bottom(HudFrame& f) {
              14, muted);
         text(W - 22, H - 25, L"确认后一次提交历史", 15, white, chinese, wi::font::WIFALIGN_RIGHT);
     } else if (connection_editing_active()) {
-        text(24, H - 25, connection_numeric_active() ? L"输入局部连接点坐标" : L"自由连接编辑（草稿）", 18, mint);
-        text(220, H - 25, connection_numeric_active()
+        text(24, H - 25, connection_numeric_active() ? L"输入局部连接点坐标" : L"自由连接（草稿）", 18, mint);
+        text(210, H - 25, connection_numeric_active()
              ? L"Tab 切换 X/Y     Enter 确认坐标     Esc 返回"
-             : L"点击零件选局部点     R 旋转副     X 固定连接     L 对齐件B     Enter 确认     Esc 取消",
+             : L"重叠处1击即连   分开2击自动对齐   R 旋转   X 固定   L 对齐   1 正视   Enter 确认",
              14, muted);
         text(W - 22, H - 25, L"原子提交 · 失败不破坏原作品", 15, amber, chinese, wi::font::WIFALIGN_RIGHT);
     } else if (power_load_ui_active()) {
         text(24, H - 25, power_load_numeric_active() ? L"输入动力或负载数值" : L"动力与负载配置（草稿）", 18, amber);
         text(220, H - 25, power_load_numeric_active()
              ? L"输入非负数值     Enter 确认字段     Esc 返回"
-             : L"选择输入/输出旋转副     配置转矩/方向/阻尼/断能     Enter 原子提交     Esc 取消",
+             : L"直接点画面旋转副绑轴   E 改转矩   D 改阻尼   O 通断   Enter 确认   Esc 取消",
              14, muted);
         text(W - 22, H - 25, L"原子提交 · 失败不破坏原作品", 15, amber, chinese, wi::font::WIFALIGN_RIGHT);
     } else if (comparison_active()) {
@@ -244,8 +244,10 @@ void Client::compose_bottom(HudFrame& f) {
             creation->stage == CreationStage::extrude ? L"设置厚度与物性" :
             creation->stage == CreationStage::building ? L"OCCT 构形中" : L"选择试摆轴位置";
         const wchar_t* help = creation->numeric ? L"Tab 切换字段     Enter 确认字段组     Esc 返回" :
-            creation->stage == CreationStage::sketch ? L"左键落点     E 输入坐标     Backspace 退一笔     Enter 闭合     Esc 取消" :
-            creation->stage == CreationStage::extrude ? L"按住 D 上下调厚     E 键入厚/密度     点击「生成实体」     Esc 取消" :
+            creation->stage == CreationStage::sketch ? (creation->rect_mode
+                ? L"点击两对角画矩形   R 切多边形   E 坐标   1 正视   中键平移   Esc 取消"
+                : L"左键落点   Shift 正交15°   R 两点矩形   E 坐标   Backspace 退一笔   Enter 闭合") :
+            creation->stage == CreationStage::extrude ? L"按住 D 上下调厚     E 键入厚/密度     Enter 生成实体     Esc 取消" :
             creation->stage == CreationStage::building ? L"正在执行 OCCT 建形与体积积分     Esc 取消" :
             L"点击正面或背面内部预览     E 精确输入     Enter 确认放轴     Esc 取消";
         text(24, H - 25, title, 18, mint);

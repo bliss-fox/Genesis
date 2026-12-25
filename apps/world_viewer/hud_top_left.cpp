@@ -284,9 +284,9 @@ void Client::compose_top_left(HudFrame& f) {
         const float pw = 344.f;
         const float px0 = W - pw - 22.f;
         const float py0 = 68.f;
-        const float ph = std::min(H - 134.f, ui.editing ? 540.f : 430.f);
+        const float ph = std::min(H - 134.f, ui.editing ? 560.f : 430.f);
         panel(Overlay::block, px0, py0, pw, ph, ink, 8);
-        text(px0 + 14.f, py0 + 18.f, L"自由连接管理（M2.5）", 15, mint);
+        text(px0 + 14.f, py0 + 18.f, L"自由连接管理", 15, mint);
         panel(Overlay::conn_close, px0 + pw - 62.f, py0 + 8.f, 50.f, 22.f,
               hot(px0 + pw - 62.f, py0 + 8.f, 50.f, 22.f) ? key : Color(31, 49, 64), 4);
         text(px0 + pw - 37.f, py0 + 19.f, L"收起 J", 11, muted, chinese, wi::font::WIFALIGN_CENTER);
@@ -344,8 +344,14 @@ void Client::compose_top_left(HudFrame& f) {
             }
         } else {
             // Transactional connection create / edit / reselect wizard
-            text(px0 + 14.f, cy + 8.f, ui.is_new ? L"新建连接（草稿 · Esc 取消）" : (L"修改/重选 " + wide(ui.editing_conn_id)),
-                 13, amber);
+            const std::wstring step_hint = ui.picked_overlap
+                ? L"✓ 重叠同点已锁定 · 按 Enter 立即确认"
+                : (ui.pick_target == 1
+                    ? L"① 点两件重叠处(1击) 或 先点零件 A"
+                    : (ui.pick_target == 2
+                        ? L"② 再点另一个零件 B（将自动对齐）"
+                        : (ui.is_new ? L"✓ 两点就绪 · 按 Enter 确认（可重选）" : (L"修改/重选 " + wide(ui.editing_conn_id)))));
+            text(px0 + 14.f, cy + 8.f, step_hint, 12, (ui.picked_overlap || ui.pick_target == 0) ? mint : amber);
             cy += 24.f;
             // Type buttons
             const float halfw = (pw - 30.f) * 0.5f;
@@ -398,13 +404,14 @@ void Client::compose_top_left(HudFrame& f) {
             const auto wb = have_ab ? world::local_to_world_mm(world::view_part_pose(design, ui.part_b_id), ui.local_anchor_b_mm) : XYZ{0, 0, 0};
             const double gap = have_ab ? std::hypot(wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]) : 0.0;
             text(px0 + 14.f, cy + 8.f,
-                 std::format(L"世界重合偏差：{:.4f} mm ({})", gap, gap <= 1e-3 ? L"已重合" : L"未重合"),
+                 std::format(L"世界重合偏差：{:.4f} mm ({})", gap, gap <= 1e-3 ? L"已重合" : (ui.align_part_b ? L"将平移对齐" : L"未重合")),
                  12, gap <= 1e-3 ? mint : amber, mono);
             cy += 22.f;
             panel(Overlay::conn_toggle_align_b, px0 + 12.f, cy, pw - 24.f, 26.f,
                   ui.align_part_b ? Color(42, 82, 74) : Color(31, 49, 64), 4);
             text(px0 + 20.f, cy + 13.f,
-                 ui.align_part_b ? L"[✓] 确认时平移件 B 对齐连接点 (L)" : L"[ ] 确认时平移件 B 对齐连接点 (L)",
+                 ui.align_part_b ? (L"[✓] 确认时平移 " + wide(ui.part_b_id) + L" 对齐 (L)")
+                                 : (L"[ ] 确认时平移 " + wide(ui.part_b_id) + L" 对齐 (L)"),
                  11, ui.align_part_b ? mint : muted);
             cy += 34.f;
 

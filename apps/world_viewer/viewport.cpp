@@ -1300,7 +1300,7 @@ void Viewport::camera_info(json& event) const {
         "pl_drive_toggle_cfg", "pl_drive_cycle_conn", "pl_drive_dir_pos", "pl_drive_dir_neg",
         "pl_drive_toggle_enabled", "pl_drive_toggle_cutoff", "pl_drive_edit_torque", "pl_drive_edit_cutoff",
         "pl_load_toggle_cfg", "pl_load_cycle_conn", "pl_load_toggle_enabled", "pl_load_edit_damping",
-        "pl_confirm", "pl_cancel", "pl_num_field", "pl_num_apply", "pl_num_cancel",
+        "pl_confirm", "pl_cancel", "pl_num_field", "pl_num_apply", "pl_num_cancel", "sketch_rect_toggle", "pl_pick_drive_conn", "pl_pick_load_conn",
         "sim_start", "sim_pause", "sim_stop", "sim_reset"
     };
     static_assert(std::size(names) == static_cast<size_t>(Overlay::sim_reset) + 1,

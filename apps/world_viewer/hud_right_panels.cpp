@@ -44,8 +44,12 @@ void Client::compose_right_panels(HudFrame& f) {
         cy += 30.f;
 
         if (ui.drive_configured) {
-            panel(Overlay::pl_drive_cycle_conn, px0 + 12.f, cy, pw - 24.f, 28.f, Color(31, 49, 64), 4);
-            text(px0 + 20.f, cy + 14.f, L"输入旋转副：" + wide(ui.drive_conn_id) + L"  (点击切换)", 12, white);
+            panel(Overlay::pl_drive_cycle_conn, px0 + 12.f, cy, pw - 108.f, 28.f, Color(31, 49, 64), 4);
+            text(px0 + 20.f, cy + 14.f, L"输入轴：" + wide(ui.drive_conn_id) + L"  (切换)", 12, white);
+            panel(Overlay::pl_pick_drive_conn, px0 + pw - 90.f, cy, 78.f, 28.f,
+                  ui.pick_role == 1 ? amber : Color(34, 62, 82), 4);
+            text(px0 + pw - 51.f, cy + 14.f, ui.pick_role == 1 ? L"点选中..." : L"画面点选",
+                 11, ui.pick_role == 1 ? ink : amber, chinese, wi::font::WIFALIGN_CENTER);
             cy += 34.f;
 
             panel(Overlay::pl_drive_edit_torque, px0 + 12.f, cy, halfw, 28.f, Color(32, 53, 69), 4);
@@ -92,8 +96,12 @@ void Client::compose_right_panels(HudFrame& f) {
         cy += 30.f;
 
         if (ui.load_configured) {
-            panel(Overlay::pl_load_cycle_conn, px0 + 12.f, cy, pw - 24.f, 28.f, Color(31, 49, 64), 4);
-            text(px0 + 20.f, cy + 14.f, L"输出旋转副：" + wide(ui.load_conn_id) + L"  (点击切换)", 12, white);
+            panel(Overlay::pl_load_cycle_conn, px0 + 12.f, cy, pw - 108.f, 28.f, Color(31, 49, 64), 4);
+            text(px0 + 20.f, cy + 14.f, L"输出轴：" + wide(ui.load_conn_id) + L"  (切换)", 12, white);
+            panel(Overlay::pl_pick_load_conn, px0 + pw - 90.f, cy, 78.f, 28.f,
+                  ui.pick_role == 2 ? blue : Color(34, 62, 82), 4);
+            text(px0 + pw - 51.f, cy + 14.f, ui.pick_role == 2 ? L"点选中..." : L"画面点选",
+                 11, ui.pick_role == 2 ? ink : blue, chinese, wi::font::WIFALIGN_CENTER);
             cy += 34.f;
 
             panel(Overlay::pl_load_edit_damping, px0 + 12.f, cy, halfw + 26.f, 28.f, Color(32, 53, 69), 4);

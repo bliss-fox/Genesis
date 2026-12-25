@@ -23,6 +23,10 @@ struct PowerLoadUi {
     double load_damping = 0.040;
     bool load_enabled = true;
 
+    // Direct 3D revolute picking: 0=none, 1=picking drive axis, 2=picking load axis
+    int pick_role = 0;
+    std::string hover_conn_id;
+
     // Numeric entry state: 0=none, 1=torque_nm, 2=cutoff_s, 3=damping
     int numeric_field = 0;
     std::string buffer;
