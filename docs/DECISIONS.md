@@ -165,3 +165,24 @@
      - 新增 `check_assembly_trajectory_stage2`：光滑 3D 运行执行完整 3D 半步收敛校核（3D 质心差与四元数测地角差）及能量守恒校验；含单边接触/硬限位的非光滑 VI/SMC 运行显式标明 `energy_mode = "dissipative_contact_or_limit"`，独立核验固定机架漂移、五类空间运动副残差、行程限位越界与最大接触穿透深度，绝不伪造保守能量或未检通过；
      - 仅当作品使用 Stage 2 物理特性时写出 `genesis.work` v6（单位表补充 `force: "N"` 与 `linear_damping: "N*s/m"`），读档严格校验 v6 版本纪律并拒绝未知 v7；
      - `Genesis.exe` 连接面板接入 `移动副`、`圆柱副`、`球铰` 创建/编辑与 X/Y/Z 轴向切换，并更新 `hud.cpp` 字形预热覆盖全部新增中文字符。
+
+### ADR-026
+- **标题**：Part II Stage 3 —— 现代 CAD/CAE 工作区 UI（MIT Dear ImGui Docking + ImPlot on Wicked DX12）、3D Gizmo、实时遥测曲线与彻底拆除旧 HUD / `comparison` / `assist`
+- **状态**：已实施（2026-12-25）
+- **背景**：Stage 1–2 已补齐 OCCT CAD 互通、3D 特征与 Chrono 双精度三维多体物理，但 `Genesis.exe` 仍依赖 4,300+ 行手写 Wicked 文本 HUD 与 15+ 快捷键盲记，缺少可视化属性检视器、3D 平移/旋转 Gizmo 与实时物理曲线，且按 ADR-023 冻结的 `native/world/src/comparison.cpp` 与 `apps/world_viewer` 旧单件 `comparison`/`assist` 代码仍未清除。
+- **架构选型核验（Wicked `wi::gui` vs MIT `Dear ImGui + ImPlot`）**：
+  - 核验 `build/viewer-deps/wicked/`（Wicked 0.72.156）：`wi::gui` 仅提供基础平面按钮/滑块/文本输入，无 Docking 停靠布局、无数据表格、无 3D Gizmo 绘制原语、无实时曲线组件；且 `GraphicsDevice_DX12` 为 `final` 类、内部 `device`/`GetCommandList` 为 `protected`，`scripts/build_viewer.ps1` 强制 `git diff --quiet HEAD` 禁止魔改 Wicked 源码；
+  - 选定 **MIT `Dear ImGui v1.91.9-docking` + MIT `ImPlot v0.16`**，在 `apps/world_viewer/imgui_backend.{hpp,cpp}` 中**完全基于 Wicked Engine 公开的 `wi::graphics::GraphicsDevice` API**（`CreateShader`/`CreatePipelineState`/`CreateTexture`/`CreateSampler`/`AllocateGPU`/`BindDynamicConstantBuffer`/`DrawIndexed`）和 2 个 HLSL6 着色器（`imgui_vs.hlsl`/`imgui_ps.hlsl`，使用 `-rootsig-define WICKED_ENGINE_DEFAULT_ROOTSIGNATURE` 由 Windows SDK `dxc.exe` 编译）完成渲染集成，实现**零 Wicked 源码改动、零 GPLv3 依赖、原生 Win32 中文 IME、高 DPI 锐利 TrueType 中文字体（`GetGlyphRangesChineseFull()`）、全局 Docking 停靠与实时硬件加速曲线图**。
+- **决策**：
+  1. **产品化 CAD/CAE 工程工作区（`apps/world_viewer/ui_workspace.cpp`、`ui_gizmo.cpp`、`ui_plots.cpp`）**：
+     - 全局透明中心 `ImGuiDockSpace`（`PassthruCentralNode`）叠加于实时 DX12 3D 视口之上，并自动构建默认停靠布局（顶部菜单与快捷工具栏、左侧装配大纲与同版 BOM、右侧三合一属性检视器、底部实时遥测与物理诊断）；
+     - 顶部菜单与工具栏直达：新建/打开/保存/导入 STEP/导出 CAD、一键生成方块/圆柱/腰槽参数件、2D 草图、撤销/重做、3D Gizmo 模式（平移 `W` / 旋转 `R` / 关 `Q`）、仿真运行控制（`F5`/`F6`/`F7`/`F9`）与 `3D/平面`、`碰撞开关` 一键切换；
+     - 左侧停靠窗提供 **装配大纲树**（零件/机架/五类连接副/动力弹簧传动）与 **同版 BOM 表格**（严守 `AGENTS.md` 硬红线 5：加工件与标准件分组、名称/编号/计划用量/实例数、分列种数与件数、缺项标“待确认”绝不按 0 求和、示例单列单计）；
+     - 右侧 **属性检视器** 完整打通：零件属性（名称/编号/BOM 分类、只读 OCCT 质量/质心/惯量、6-DOF 位姿、厚度/密度与材料预设、Stage 1 `+打孔/+槽切/+圆角/+倒角/撤特征`、Stage 2 碰撞代理形状与接触材料）、五类 3D 连接副与行程限位创建/删除、Stage 2 主驱动（恒转矩/推力/直流电机特性）/阻尼负载/线性与扭转弹簧/齿轮·皮带·丝杠耦合/Chrono 求解器与重力步长设置——**全部经 `world::History`（含新增 `History::prepare_set_assembly_physics` / `set_assembly_physics`）原子提交，100% 支持 `Ctrl+Z`/`Ctrl+Y` 撤销重做**；
+     - 3D 视口提供交互式 **3D 平移/旋转 Gizmo**（支持 `Shift` 1 mm / 5° 吸附、机架锁定保护，释放后经 `History` 原子提交）；
+     - 底部停靠窗通过 `ImPlot` 实时绘制 **速度/转矩或推力**、**功率与能量收支审计（动能/势能/弹性能/输入功/负载耗散/残差）**、**碰撞接触点数与最大穿透深度** 三组曲线及诚实诊断栏（无锁读取 `AssemblyTrial` 已提交快照，不干扰 Chrono 步进）；
+     - 移除旧 `ImmAssociateContext(h, nullptr)` 禁用逻辑，使 ImGui 输入框恢复完整原生 Windows 中文 IME 输入，并在物理客户区像素下使用 `ScaleAllSizes(dpi_scale)` 保持高 DPI 1:1 鼠标命中与锐利文字。
+  2. **彻底删除旧 HUD 与冻结的 `comparison` / `assist` 子系统**：
+     - 永久删除 `native/world/include/comparison.hpp`、`native/world/src/comparison.cpp` 及 `History` 中的旧单件比较接口（保留核心隔离试算机制，面向多零件的对照/AI 辅助归属 Stage 4）；
+     - 永久删除 `apps/world_viewer/` 下全部 17 个旧手写 HUD、`comparison`、`assist` 与 `pivot_layout` 文件（保留 `bom_layout.hpp` 与 `sketch_assist.hpp` 纯数学/BOM 工具）；
+     - 同步升级 `tests/test_architecture_gates.py` 门禁 2/3，持续校验旧文件清零、全中文 TrueType 字库加载、BOM 红线 5 标识、原生 Win32 IME 未被禁用及 ImGui 生命周期安全关闭。

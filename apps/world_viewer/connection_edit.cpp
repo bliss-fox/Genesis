@@ -176,7 +176,7 @@ void Client::toggle_connection_panel() {
         close_power_load_panel("switch_connection");
     }
     if (any_trial_active() || draft || creation || part_edit || active_build ||
-        camera_dragging() || comparison_active() || unsaved_prompt_active()) return;
+        camera_dragging() || unsaved_prompt_active()) return;
 
     if (conn_ui && conn_ui->panel_open) {
         close_connection_panel("toggle");
@@ -392,7 +392,7 @@ void Client::confirm_connection_edit() {
 void Client::delete_selected_connection() {
     if (!conn_ui || conn_ui->selected_conn_id.empty() || !design) return;
     if (any_trial_active() || draft || creation || part_edit || active_build ||
-        comparison_active() || unsaved_prompt_active()) return;
+        unsaved_prompt_active()) return;
     const std::string cid = conn_ui->selected_conn_id;
     world::PreparedPartCommit prepared;
     try {

@@ -1,7 +1,7 @@
 # Genesis 架构基线与诚实能力矩阵
 
-> Genesis 是一个纯 C++20 本地优先的物理创造与工程仿真平台，基于 **Open CASCADE Technology (OCCT 7.9.3)**、**Project Chrono (10.0.0)** 与 **Wicked Engine (0.72.156, DX12)** 构建。
-> 全部现役决策见 [决策录](DECISIONS.md)（特别是 [ADR-023](DECISIONS.md#adr-023)），演进规划见 [开发路线图](ROADMAP.md)。
+> Genesis 是一个纯 C++20 本地优先的物理创造与工程仿真平台，基于 **Open CASCADE Technology (OCCT 7.9.3)**、**Project Chrono (10.0.0)**、**Wicked Engine (0.72.156, DX12)** 与 **Dear ImGui (Docking) + ImPlot** 构建。
+> 全部现役决策见 [决策录](DECISIONS.md)（特别是 [ADR-023](DECISIONS.md#adr-023)–[ADR-026](DECISIONS.md#adr-026)），演进规划见 [开发路线图](ROADMAP.md)。
 
 ---
 
@@ -31,14 +31,14 @@ flowchart LR
 | `native/world/` | C++20 核心世界库（`world.dll`）、无窗口 CLI（`world_release.exe`）与 C++ 契约自测程序（`world_*_contract.exe`） |
 | `apps/world_viewer/` | Windows x64 原生 DX12 客户端（`Genesis.exe`），消费 `world.dll` 并管理交互、视口、存档与试算通道 |
 | `scripts/` | 原生依赖拉取与构建脚本（`build_world.ps1`、`build_viewer.ps1`）与纯 JSON 工具链自检（`check_env.py`） |
-| `tests/` | 极速无窗核心回归套件（14 个测试文件，186 条用例：含 CAD I/O、3D 解析特征与 Stage 2 多体物理/接触摩擦/传动解析基准 + 独立 Python 解析/RK4 参照 `world_reference.py`/`physics_reference.py` + 黄金 STEP 夹具 `fixtures/festo_eadp_assembly.step`） |
+| `tests/` | 极速无窗核心回归套件（14 个测试文件，187 条用例：含 CAD I/O、3D 解析特征、Stage 2 多体物理/接触摩擦/传动解析基准、Stage 3 原子物理历史/遥测契约与现代 UI 架构门禁 + 独立 Python 解析/RK4 参照 `world_reference.py`/`physics_reference.py` + 黄金 STEP 夹具 `fixtures/festo_eadp_assembly.step`） |
 | `docs/` | 3 份活文档：`ARCHITECTURE.md`、`ROADMAP.md`、`DECISIONS.md` |
 
 本地构建与依赖缓存（均不入 Git）：
 - `build/world/`：`world.dll`、`world_release.exe` 及 8 个 C++ 契约可执行文件
-- `build/world_viewer/`：`Genesis.exe`、随包 DLL、400 个 HLSL6 着色器、用户作品（`works/`）与会话记录（`sessions/`）
-- `build/world-deps/`：本地 OCCT 7.9.3 SDK（含已接线的 `TKDESTEP`/`TKXCAF`/`TKDEGLTF`/`TKDESTL`/`TKRWMesh`/`TKFillet` 及零 GPLv3 传递运行时 DLL）、Chrono 10.0.0、Eigen 3.4.0、nlohmann/json 3.12.0
-- `build/viewer-deps/`：Wicked Engine 0.72.156 源码/静态库与许可文件
+- `build/world_viewer/`：`Genesis.exe`、随包 DLL、400 个 Wicked HLSL6 着色器 + 2 个 ImGui HLSL6 着色器（`imgui_{vs,ps}.cso`）、MIT/LGPL/BSD 许可文件、用户作品（`works/`）与会话记录（`sessions/`）
+- `build/world-deps/`：本地 OCCT 7.9.3 SDK（含已接线的 `TKDESTEP`/`TKXCAF`/`TKDEGLTF`/`TKDESTL`/`TKRWMesh`/`TKFillet` 及零 GPLv3 传递运行时 DLL）、Chrono 10.0.0（`CH_USE_BULLET_DOUBLE=ON`）、Eigen 3.4.0、nlohmann/json 3.12.0
+- `build/viewer-deps/`：Wicked Engine 0.72.156、Dear ImGui v1.91.9-docking（MIT）与 ImPlot v0.16（MIT）源码/静态库与许可文件
 
 ---
 
@@ -47,12 +47,12 @@ flowchart LR
 | 模块 | 当前已验证的真实能力 | 明确限制与待补齐项（见 [ROADMAP.md](ROADMAP.md)） |
 | :--- | :--- | :--- |
 | **输入与严格 JSON** | RFC 8259 字节级扫描（`strict_json.cpp`），拒绝非有限/下溢数字、重复键（含 Unicode 转义）、非法 UTF-8、控制字符、过深嵌套与 64 位整数回绕 | — |
-| **几何、特征与 CAD 互通（OCCT）** | 局部/自定义工作平面（`xy`/`xz`/`yz`/任意正交基）上的多边形、解析圆、腰形槽及混合直线+圆弧草图拉伸；多边形通切（`cuts_mm`）、通孔/盲孔（`hole`）、槽切（`slot_cut`）、盲腔（`pocket`）、边圆角（`fillet`）与边倒角（`chamfer`）；6-DOF 3D 位姿（$R_z R_y R_x$）；真实工业 STEP 装配导入（保留零件名/层级/无损 B-Rep）与 STEP AP242 / glTF 2.0（`.glb`/`.gltf`）/ STL（二进制与 ASCII）导出；`BRepGProp` 精确质量/质心/惯量积分与平滑曲面网格派生 | UI 草图交互当前以直边/矩形为主，曲线草图编辑与图形化 3D Gizmo 将在 Stage 3 现代 UI 重构中全面补齐 |
-| **多零件与 BOM** | 统一多零件 `DesignState::assembly`、永久单调 `part.id` / `conn.id` 发号防复用、批量原子导入（`History::add_parts`）、机架指定、同版 BOM 按加工件/标准件分组与缺项“待确认”/示例单列单计 | 尚无嵌套子装配树与可视化属性检视器（Stage 3） |
-| **自由连接与拓扑** | 五类运动副：平面与 3D `fixed`、`revolute`、`prismatic`、`cylindrical`、`spherical`（含任意 3D 轴向与 `limits_mm`/`limits_deg` 行程硬限位）；2D 平面与 3D 6-DOF 空间无量纲雅可比 Eigen `JacobiSVD`/`ColPivHouseholderQR` 秩与冲突定位、迭代 Tarjan 环路检测；改形破坏约束时显式标 `invalid` 并阻断试算 | 图形化弹簧/传动耦合/接触材料面板将在 Stage 3 现代 UI 属性检视器中补齐 |
-| **多体正向动力学（Chrono）** | 双轨求解器：纯平面装配沿用 `SparseQR + HHT` + 精确 `t=0` 初始化；Stage 2 三维引擎（`dynamics_3d.cpp`）解除平面锁，支持双精度 Bullet（`CH_USE_BULLET_DOUBLE=ON`）碰撞与库仑静/动干摩擦、NSC（`chrono_sparse_qr`/`chrono_bb`/`chrono_psor`）与 SMC（`chrono_smc`）双接触模型、OCCT 派生碰撞体（精确 Box/Cylinder/ConvexHull/TriangleMesh）及共副窄相过滤、线性（`ChLinkTSDA`）与无跳变扭转弹簧阻尼、齿轮/同步带/丝杠传动耦合（`ChShaft` + `ChShaftsGear`）、线性推力/阻尼、直流与分段速度-转矩包络电机曲线；光滑 3D 路径执行 3D 半步收敛与能量守恒审计，接触/限位路径诚实核算穿透/限位/副残差；显式 `mode="planar"` 仍严格拦截 3D 倾角与 Z 向重力 | 尚无柔性体/FEA 变形、流体或热耦合；接触/弹簧/耦合的可视化编辑面板归属 Stage 3 |
+| **几何、特征与 CAD 互通（OCCT）** | 局部/自定义工作平面（`xy`/`xz`/`yz`/任意正交基）上的多边形、解析圆、腰形槽及混合直线+圆弧草图拉伸；多边形通切（`cuts_mm`）、通孔/盲孔（`hole`）、槽切（`slot_cut`）、盲腔（`pocket`）、边圆角（`fillet`）与边倒角（`chamfer`）；6-DOF 3D 位姿（$R_z R_y R_x$）；真实工业 STEP 装配导入（保留零件名/层级/无损 B-Rep）与 STEP AP242 / glTF 2.0（`.glb`/`.gltf`）/ STL（二进制与 ASCII）导出；`BRepGProp` 精确质量/质心/惯量积分与平滑曲面网格派生 | 客户端提供一键方块/圆柱/腰槽参数建形、2D 折线/矩形草图及右侧 3D 特征管线编辑；交互式曲线/圆弧草图约束求解留待后续按需深化 |
+| **多零件与 BOM** | 统一多零件 `DesignState::assembly`、永久单调 `part.id` / `conn.id` 发号防复用、批量原子导入（`History::add_parts`）、机架指定、左侧装配大纲树与同版 BOM 表格（严格按加工件/标准件分组、分列种数/件数、缺项“待确认”、示例单列单计） | 尚无多级嵌套子装配节点（当前为扁平多零件装配） |
+| **自由连接与拓扑** | 五类运动副：平面与 3D `fixed`、`revolute`、`prismatic`、`cylindrical`、`spherical`（含任意 3D 轴向与 `limits_mm`/`limits_deg` 行程硬限位）；2D 平面与 3D 6-DOF 空间无量纲雅可比 Eigen `JacobiSVD`/`ColPivHouseholderQR` 秩与冲突定位、迭代 Tarjan 环路检测；改形破坏约束时显式标 `invalid` 并阻断试算；客户端右侧检视器支持全部五类连接与限位可视化创建及 `History` 原子提交 | — |
+| **多体正向动力学（Chrono）** | 双轨求解器：纯平面装配沿用 `SparseQR + HHT` + 精确 `t=0` 初始化；Stage 2 三维引擎（`dynamics_3d.cpp`）解除平面锁，支持双精度 Bullet（`CH_USE_BULLET_DOUBLE=ON`）碰撞与库仑静/动干摩擦、NSC（`chrono_sparse_qr`/`chrono_bb`/`chrono_psor`）与 SMC（`chrono_smc`）双接触模型、OCCT 派生碰撞体（精确 Box/Cylinder/ConvexHull/TriangleMesh）及共副窄相过滤、线性（`ChLinkTSDA`）与无跳变扭转弹簧阻尼、齿轮/同步带/丝杠传动耦合（`ChShaft` + `ChShaftsGear`）、线性推力/阻尼、直流与分段速度-转矩包络电机曲线；支持通过 `History::set_assembly_physics` 原子配置全部物理参数并在无连接开启碰撞时直接试算；光滑 3D 路径执行 3D 半步收敛与能量守恒审计，接触/限位路径诚实核算穿透/限位/副残差；显式 `mode="planar"` 仍严格拦截 3D 倾角与 Z 向重力 | 尚无柔性体/FEA 变形、流体或热耦合 |
 | **可编辑作品存档** | `genesis.work` v1（单件）至 v6（v5 支持无损导入 B-Rep/3D 轮廓特征/工作平面/6-DOF 位姿；v6 完整承载 Stage 2 接触材质/碰撞体/新运动副/限位/弹簧/耦合/多路驱动与求解器配置）原子写盘，四重 SHA-256 指纹与严格版本/篡改拦截；离线重开从零 OCCT 重建并刷新会话 ID | 跨进程不恢复旧撤销栈（重开后新编辑可正常撤销重做） |
-| **桌面客户端（Wicked DX12）** | 原生 Win32/DX12 窗口、完整 6-DOF 3D 姿态回放、平滑曲面法向渲染、中文字形预热与 IME 隔离、`Ctrl+I` 导入 STEP、`Ctrl+E` 导出 STEP/glTF/STL、空台画件（含矩形/15°吸附）、双击/G 键原位编辑（含 Z 高度、RX/RY 倾角及 `+打孔`/`+圆角`/`+倒角`）、1 击/2 击快速建连（支持旋转/固定/移动/圆柱/球铰与 X/Y/Z 轴向切换）、3D 点选绑动力负载、实时遥测与回放控制（`F5`/`F6`/`F7`/`F9`/`Space`） | 当前仍使用手写 HUD 与大量快捷键；`native/world/src/comparison.cpp` 及 `apps/world_viewer` 旧单件 `comparison`/`assist` 接线按 [ADR-023](DECISIONS.md#adr-023) 冻结至 Stage 3 现代 UI 重构时一次性拆除 |
+| **桌面客户端（Wicked DX12 + Dear ImGui + ImPlot）** | 现代 CAD/CAE 停靠工作区（`ImGuiWickedBackend` 原生基于 Wicked `GraphicsDevice` DX12 + HLSL6 渲染，零魔改 Wicked）；完整原生 Win32 中文 IME 与高 DPI 全中文 TrueType 字体；顶部菜单与工具栏（STEP/glTF/STL 互通、一键方块/圆柱/腰槽/+草图、Gizmo 切换、运行/暂停/停止/复位、3D/平面与碰撞一键切换）；左侧装配大纲树与同版 BOM 表格；右侧三合一属性检视器（OCCT 只读物性、6-DOF 位姿、特征树、碰撞材料、五类连接与限位、驱动/负载/弹簧/传动/求解器）；3D 视口交互式平移/旋转 Gizmo（Shift 吸附）；底部 `ImPlot` 实时转速/转矩·推力/功率能量审计/接触穿透曲线与诚实诊断栏；旧手写 HUD 与冻结的 `comparison`/`assist` 代码已 100% 清除 | 尚无多视口/剖切视图与装配约束可视化拾取向导（当前连接副经检视器表单与 3D 销钉标记联动） |
 | **传感、控制与 AI** | 未进入现役多零件主路径；原生 C++ WinHTTP/DPAPI 模型配置参考归档于 `archive/ai-01-3b21333` | 传感器采样、确定性软 PLC/时序控制与多零件 AI 辅助设计归属 Stage 4 |
 
 ---
@@ -66,6 +66,8 @@ flowchart LR
 | Project Chrono 10.0.0 | 正向多体动力学与碰撞接触求解 | **BSD-3-Clause** | 动态链接 `Chrono_core.dll`（及后续碰撞模块） |
 | Eigen 3.4.0 | 线性代数、雅可比 SVD/QR 秩分析 | **MPL-2.0** | 纯头文件库 |
 | nlohmann/json 3.12.0 | JSON DOM 承载 | **MIT** | 纯头文件库 |
-| Wicked Engine 0.72.156 | Windows DX12 实时 3D 渲染与基础 UI | **MIT** | 静态库联编 + HLSL6 预编译着色器 |
+| Wicked Engine 0.72.156 | Windows DX12 实时 3D 渲染底座 | **MIT** | 静态库联编 + HLSL6 预编译着色器（零源码修改） |
+| Dear ImGui v1.91.9-docking | 现代 CAD/CAE Docking 停靠工作区与 3D 视口 Gizmo 绘制 | **MIT** | 静态库联编（`genesis_imgui`）+ 随包附带 `licenses/ImGui.txt` |
+| ImPlot v0.16 | 实时转速、转矩/推力、能量收支与接触穿透曲线绘制 | **MIT** | 静态库联编（`genesis_imgui`）+ 随包附带 `licenses/ImPlot.txt` |
 
 `tests/test_architecture_gates.py` 自动化门禁持续校验所有现役构建清单不包含任何 GPL-3.0 依赖。

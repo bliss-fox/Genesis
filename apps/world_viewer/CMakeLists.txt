@@ -5,8 +5,24 @@ set(repo "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 set(world "${repo}/build/world")
 set(deps "${repo}/build/viewer-deps")
 set(wicked "${deps}/wicked")
+set(imgui_dir "${deps}/imgui")
+set(implot_dir "${deps}/implot")
 set(out "${repo}/build/world_viewer")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${out}")
+
+# MIT Dear ImGui (docking) + MIT ImPlot compiled cleanly as an external static library.
+add_library(genesis_imgui STATIC
+    "${imgui_dir}/imgui.cpp"
+    "${imgui_dir}/imgui_draw.cpp"
+    "${imgui_dir}/imgui_tables.cpp"
+    "${imgui_dir}/imgui_widgets.cpp"
+    "${imgui_dir}/backends/imgui_impl_win32.cpp"
+    "${implot_dir}/implot.cpp"
+    "${implot_dir}/implot_items.cpp")
+target_compile_features(genesis_imgui PUBLIC cxx_std_20)
+target_compile_options(genesis_imgui PRIVATE /utf-8 /W0 /permissive-)
+target_compile_definitions(genesis_imgui PUBLIC UNICODE _UNICODE NOMINMAX)
+target_include_directories(genesis_imgui SYSTEM PUBLIC "${imgui_dir}" "${implot_dir}")
 
 file(GLOB sources CONFIGURE_DEPENDS "*.cpp")
 add_executable(Genesis WIN32 ${sources})
@@ -17,6 +33,7 @@ target_include_directories(Genesis PRIVATE "${repo}/native/world/include" "${CMA
 target_include_directories(Genesis SYSTEM PRIVATE
     "${repo}/build/world-deps/Library/include" "${wicked}/WickedEngine")
 target_link_libraries(Genesis PRIVATE
+    genesis_imgui
     "${wicked}/BUILD/x64/Release/WickedEngine_Windows.lib"
     "${world}/world.lib" delayimp winmm shell32 dxgi imm32 bcrypt comdlg32)
 target_link_options(Genesis PRIVATE /DELAYLOAD:world.dll)
@@ -60,6 +77,8 @@ file(CONFIGURE OUTPUT runtime_files.inc CONTENT "${manifest}")
 configure_file(cases/start.json "${out}/start.json" COPYONLY)
 configure_file("${wicked}/LICENSE.txt" "${out}/licenses/WickedEngine.txt" COPYONLY)
 configure_file("${wicked}/third_party_software.txt" "${out}/licenses/third_party_software.txt" COPYONLY)
+configure_file("${imgui_dir}/LICENSE.txt" "${out}/licenses/ImGui.txt" COPYONLY)
+configure_file("${implot_dir}/LICENSE" "${out}/licenses/ImPlot.txt" COPYONLY)
 configure_file("${repo}/build/world-deps/chrono-src/LICENSE" "${out}/licenses/Chrono.txt" COPYONLY)
 configure_file("${repo}/build/world-deps/eigen-3.4.0/COPYING.MPL2" "${out}/licenses/Eigen.txt" COPYONLY)
 configure_file("${deps}/info/licenses/LICENSE_LGPL_21.txt" "${out}/licenses/OCCT.txt" COPYONLY)

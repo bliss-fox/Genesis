@@ -99,8 +99,6 @@ std::string Client::design_state_name() const {
 void Client::show_notice(const std::string& text, int ms) {
     status_notice = text;
     notice_until = Clock::now() + std::chrono::milliseconds(ms);
-    layout_request = 0;
-    if (ghost) ghost->presented = false;
 }
 
 void Client::clear_notice() {
@@ -196,7 +194,6 @@ void Client::begin_sketch(bool open_numeric, bool add_to_world) {
     if (creation && creation->stage == CreationStage::building) return;
     if (connection_ui_active()) close_connection_panel("begin_sketch");
     clear_notice();
-    invalidate("sketch");
     viewport.clear_preview(graphicsDevice.get());
     creation = CreationDraft{};
     creation->stage = CreationStage::sketch;
@@ -235,7 +232,7 @@ void Client::begin_sketch(bool open_numeric, bool add_to_world) {
 
 void Client::begin_add_part(bool open_numeric) {
     if (!design || any_trial_active() || draft || camera_dragging() || part_edit ||
-        connection_editing_active() || comparison_active() || unsaved_prompt_active())
+        connection_editing_active() || unsaved_prompt_active())
         return;
     if (sample_mode) {
         show_notice("示例模式不支持添加项目零件，请先从空白试验台创作或打开作品");
@@ -250,7 +247,6 @@ void Client::begin_place_hinge(bool open_numeric) {
     if (world::view_state(design) != world::DesignState::part_only) return;
     if (creation && creation->stage == CreationStage::building) return;
     clear_notice();
-    invalidate("place_hinge");
     viewport.clear_preview(graphicsDevice.get());
     creation = CreationDraft{};
     creation->stage = CreationStage::place_hinge;
@@ -474,7 +470,7 @@ bool Client::creation_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_p
     case Overlay::confirm_hinge: creation_confirm_hinge(); return true;
     case Overlay::fit_view: viewport.fit_part(); return true;
     case Overlay::block: return true;
-    case Overlay::undo: case Overlay::redo: case Overlay::assist: case Overlay::label:
+    case Overlay::undo: case Overlay::redo: case Overlay::label:
     case Overlay::new_part: case Overlay::place_hinge:
         return true; // HUD priority: never drop a point behind a control
     default: break;

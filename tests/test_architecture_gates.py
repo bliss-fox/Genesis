@@ -1,9 +1,9 @@
 """Lightweight Genesis Architecture & Engineering Fitness Gates.
 
 Five fast, high-value invariants (<3 s, runs on both Windows and Linux CI):
-1. Zero GPL-3.0 copyleft dependencies across active manifests & build scripts.
-2. Wicked HUD CJK warmup string covers every Chinese glyph rendered in apps/world_viewer.
-3. Win32 viewer routes VK_PACKET to power_load, cleans up on shutdown, and avoids ANSI MessageBoxA.
+1. Zero GPL-3.0 copyleft dependencies across active manifests & build scripts (MIT Dear ImGui + ImPlot).
+2. Stage 3 modern UI invariants: zero legacy HUD / comparison / assist files, full CJK font loading, and BOM Hard Invariant #5.
+3. Win32 viewer wires Dear ImGui WndProc/shutdown, preserves native CJK IME, and avoids ANSI MessageBoxA.
 4. Native C++ CMake targets enable /W4 and /permissive-.
 5. scripts/check_env.py emits pure JSON on stdout with accurate genesis_native readiness fields.
 """
@@ -36,29 +36,52 @@ def test_gate_zero_gplv3_dependencies_in_manifests() -> None:
             assert bad not in lower, f"Forbidden GPL dependency {bad!r} found in {path}"
 
 
-def test_gate_hud_warmup_covers_all_ui_cjk_glyphs() -> None:
-    """hud.cpp kWarmup MUST pre-warm every CJK glyph rendered in apps/world_viewer."""
+def test_gate_stage3_modern_ui_and_legacy_removal() -> None:
+    """Stage 3 UI MUST remove legacy HUD/comparison/assist, load full CJK TrueType font, and uphold BOM Invariant #5."""
+    world_dir = REPO_ROOT / "native" / "world"
     viewer_dir = REPO_ROOT / "apps" / "world_viewer"
-    hud_src = (viewer_dir / "hud.cpp").read_text(encoding="utf-8")
-    m = re.search(r"kWarmup\s*=\s*(.*?);", hud_src, re.S)
-    assert m, "kWarmup glyph string not found in hud.cpp"
-    warmup = "".join(re.findall(r'L"([^"]*)"', m.group(1)))
-    warmup_set = set(warmup)
-    missing: dict[str, str] = {}
-    for path in sorted(
-        list(viewer_dir.glob("*.cpp")) + list(viewer_dir.glob("*.hpp")) + list(viewer_dir.glob("*.inc"))
-    ):
-        text = re.sub(r"//.*", "", path.read_text(encoding="utf-8"))
-        cjk = set(re.findall(r"[\u4e00-\u9fff]", "".join(re.findall(r'L"([^"]*)"', text))))
-        diff = sorted(cjk - warmup_set)
-        if diff:
-            missing[path.name] = "".join(diff)
-    assert not missing, f"Missing CJK glyphs in hud.cpp kWarmup: {missing}"
+
+    forbidden_paths = [
+        world_dir / "include" / "comparison.hpp",
+        world_dir / "src" / "comparison.cpp",
+        viewer_dir / "assist.hpp",
+        viewer_dir / "assist.cpp",
+        viewer_dir / "suggestions.cpp",
+        viewer_dir / "intent_model.hpp",
+        viewer_dir / "intent_weights.hpp",
+        viewer_dir / "comparison.hpp",
+        viewer_dir / "comparison.cpp",
+        viewer_dir / "comparison_layout.hpp",
+        viewer_dir / "pivot_layout.hpp",
+        viewer_dir / "hud.cpp",
+        viewer_dir / "hud_frame.hpp",
+        viewer_dir / "hud_frame_locals.inc",
+        viewer_dir / "hud_scene.cpp",
+        viewer_dir / "hud_top_left.cpp",
+        viewer_dir / "hud_right_panels.cpp",
+        viewer_dir / "hud_bottom.cpp",
+        viewer_dir / "hud_comparison.cpp",
+    ]
+    leftover = [str(p.relative_to(REPO_ROOT)) for p in forbidden_paths if p.exists()]
+    assert not leftover, f"Legacy HUD/comparison/assist files still present: {leftover}"
+
+    backend_src = (viewer_dir / "imgui_backend.cpp").read_text(encoding="utf-8")
+    assert "GetGlyphRangesChineseFull()" in backend_src, "imgui_backend.cpp must load full CJK glyphs"
+    assert "ImGuiConfigFlags_DockingEnable" in backend_src, "imgui_backend.cpp must enable Dear ImGui Docking"
+
+    workspace_src = (viewer_dir / "ui_workspace.cpp").read_text(encoding="utf-8")
+    for token in ("view_assembly_bom", "加工件", "标准件", "待确认", "示例"):
+        assert token in workspace_src, f"ui_workspace.cpp missing BOM Hard Invariant #5 marker: {token}"
 
 
-def test_gate_viewer_power_load_vk_packet_and_shutdown_wired() -> None:
-    """main.cpp MUST route VK_PACKET to power_load, close power_load on exit, and avoid ANSI MessageBoxA."""
+def test_gate_viewer_imgui_ime_and_shutdown_wired() -> None:
+    """main.cpp MUST wire Dear ImGui WndProc/IME/shutdown, keep power_load cleanup, and avoid ANSI MessageBoxA."""
     main_cpp = (REPO_ROOT / "apps" / "world_viewer" / "main.cpp").read_text(encoding="utf-8")
+    assert "ImmAssociateContext(h, nullptr)" not in main_cpp, (
+        "main.cpp must not disable native Win32 CJK IME with ImmAssociateContext(h, nullptr)"
+    )
+    assert "ui_backend.wnd_proc(" in main_cpp, "main.cpp must forward Win32 messages to ui_backend.wnd_proc"
+    assert "ui_backend.want_text_input()" in main_cpp, "main.cpp must route TranslateMessage when ImGui wants text input"
     vk_match = re.search(r"wParam\s*==\s*VK_PACKET[\s\S]{0,400}?TranslateMessage", main_cpp)
     assert vk_match, "VK_PACKET TranslateMessage guard not found in main.cpp"
     assert "power_load_numeric_active()" in vk_match.group(0), (
@@ -66,10 +89,11 @@ def test_gate_viewer_power_load_vk_packet_and_shutdown_wired() -> None:
     )
     shutdown_idx = main_cpp.find('begin_close("shutdown")')
     assert shutdown_idx >= 0
-    shutdown_block = main_cpp[shutdown_idx : shutdown_idx + 500]
+    shutdown_block = main_cpp[shutdown_idx : shutdown_idx + 700]
     assert 'close_power_load_panel("close")' in shutdown_block, (
         'close_power_load_panel("close") missing from shutdown cleanup'
     )
+    assert "ui_backend.shutdown();" in shutdown_block, "ui_backend.shutdown() missing from shutdown cleanup"
     assert "MessageBoxA(" not in main_cpp, "main.cpp must not pass UTF-8 exception text to ANSI MessageBoxA"
 
 

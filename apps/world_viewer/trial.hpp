@@ -200,6 +200,10 @@ public:
     }) {}
 
     size_t published() const { return count.load(std::memory_order_acquire); }
+    size_t total_slots() const { return slots.size(); }
+    const world::AssemblyFrame* published_frame_at(size_t idx) const {
+        return (idx < published() && idx < slots.size()) ? &slots[idx] : nullptr;
+    }
 
     void read_latest(world::AssemblyFrame& frame) {
         const auto n = published();

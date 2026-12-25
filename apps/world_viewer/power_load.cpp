@@ -60,7 +60,7 @@ void Client::toggle_power_load_panel() {
         return;
     }
     if (draft || creation || part_edit || active_build || camera_dragging() ||
-        comparison_active() || unsaved_prompt_active()) return;
+        unsaved_prompt_active()) return;
 
     if (power_load_ui && power_load_ui->panel_open) {
         close_power_load_panel("toggle");

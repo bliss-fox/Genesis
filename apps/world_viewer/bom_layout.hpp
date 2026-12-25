@@ -1,7 +1,7 @@
 #pragma once
-#include "pivot_layout.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
 #include <optional>
@@ -11,6 +11,20 @@
 #include <vector>
 
 namespace genesis::hud {
+
+struct Rect {
+    float x = 0.f;
+    float y = 0.f;
+    float w = 0.f;
+    float h = 0.f;
+    bool inside(float W, float H) const noexcept {
+        return x >= 0.f && y >= 0.f && (x + w) <= W && (y + h) <= H;
+    }
+    bool overlaps(const Rect& o) const noexcept {
+        return x < o.x + o.w && x + w > o.x && y < o.y + o.h && y + h > o.y;
+    }
+    std::array<float, 4> pixels(float s) const noexcept { return {x * s, y * s, w * s, h * s}; }
+};
 
 struct ResolvedPartBomMeta {
     std::string category = "待确认";

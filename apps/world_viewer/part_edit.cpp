@@ -117,7 +117,7 @@ void Client::begin_part_edit() {
     if (active_assembly && !active_assembly->hold_space_mode) release("formal_edit");
     if (power_load_ui_active()) close_power_load_panel("begin_part_edit");
     if (any_trial_active() || draft || creation || camera_dragging() || connection_editing_active() ||
-        comparison_active() || unsaved_prompt_active()) return;
+        unsaved_prompt_active()) return;
     if (part_edit) return;
     if (connection_ui_active()) close_connection_panel("begin_part_edit");
 
@@ -146,7 +146,6 @@ void Client::begin_part_edit() {
     const auto& pjson = *pjson_ptr;
 
     clear_notice();
-    invalidate("part_edit");
     viewport.clear_preview(graphicsDevice.get());
 
     PartEditDraft ed{};

@@ -72,6 +72,20 @@ try {
         Invoke-ViewerTool git.exe -C wicked sparse-checkout set WickedEngine
     }
     Invoke-ViewerTool git.exe -C wicked diff --quiet HEAD -- WickedEngine LICENSE.txt third_party_software.txt
+    if (!(Test-Path 'imgui/.git')) {
+        Invoke-ViewerTool git.exe -c http.version=HTTP/1.1 clone --depth 1 --branch v1.91.9-docking `
+            https://github.com/ocornut/imgui.git imgui
+    }
+    if ((Invoke-ViewerTool git.exe -C imgui rev-parse HEAD) -ne '126d004f9e1eef062bf4b044b3b2faaf58d48c51') {
+        throw 'Expected Dear ImGui v1.91.9-docking (MIT) at 126d004'
+    }
+    if (!(Test-Path 'implot/.git')) {
+        Invoke-ViewerTool git.exe -c http.version=HTTP/1.1 clone --depth 1 --branch v0.16 `
+            https://github.com/epezent/implot.git implot
+    }
+    if ((Invoke-ViewerTool git.exe -C implot rev-parse HEAD) -ne '18c72431f8265e2b0b5378a3a73d8a883b2175ff') {
+        throw 'Expected ImPlot v0.16 (MIT) at 18c7243'
+    }
     foreach ($Project in 'WickedEngine_Windows','OfflineShaderCompiler') {
         Invoke-ViewerTool $MsBuild "$Wicked\WickedEngine\$Project.vcxproj" /nologo /v:m `
             /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 "/p:WindowsTargetPlatformVersion=$ResolvedSdk" `
@@ -82,6 +96,18 @@ try {
     try {
         Invoke-ViewerTool '..\BUILD\x64\Release\OfflineShaderCompiler\OfflineShaderCompiler.exe' hlsl6 quiet
     } finally { Pop-Location }
+
+    # Compile Stage 3 Dear ImGui HLSL6 shaders using Windows SDK DXC with Wicked's default root signature.
+    $Dxc = "${env:ProgramFiles(x86)}\Windows Kits\10\bin\$ResolvedSdk\x64\dxc.exe"
+    if (-not (Test-Path -LiteralPath $Dxc)) { throw "Missing DXC shader compiler at $Dxc" }
+    $UiShaderOut = Join-Path $Repo 'build\world_viewer\shaders\hlsl6'
+    New-Item -ItemType Directory -Force -Path $UiShaderOut | Out-Null
+    Invoke-ViewerTool $Dxc -T vs_6_0 -E main -O3 -I "$Wicked\WickedEngine\shaders" `
+        -rootsig-define WICKED_ENGINE_DEFAULT_ROOTSIGNATURE `
+        -Fo "$UiShaderOut\imgui_vs.cso" "$Source\shaders\imgui_vs.hlsl"
+    Invoke-ViewerTool $Dxc -T ps_6_0 -E main -O3 -I "$Wicked\WickedEngine\shaders" `
+        -rootsig-define WICKED_ENGINE_DEFAULT_ROOTSIGNATURE `
+        -Fo "$UiShaderOut\imgui_ps.cso" "$Source\shaders\imgui_ps.hlsl"
 
     # Reuse the pinned archives acquired for the headless target.
     if (!(Test-Path 'info/licenses/LICENSE_LGPL_21.txt')) {

@@ -60,25 +60,24 @@ flowchart LR
 
 ---
 
-### Stage 3：现代 CAD/CAE 工作区 UI（下一阶段 · 彻底淘汰手写 HUD 与旧单件代码）
+### Stage 3：现代 CAD/CAE 工作区 UI（已完成 · [ADR-026](DECISIONS.md#adr-026)）
 
 **目标**：以直观、可发现的现代工程界面取代手写文本 HUD 与 15+ 快捷键盲记，同时彻底清理遗留单件子系统。
 
-- **1 天架构选型验证**
-  - 对比 **零外部依赖直接启用 Wicked `wi::gui`** vs **接入 MIT `Dear ImGui + ImPlot`（DX12 SRV + Win32 `WndProc`）**，重点核验中文 IME、高 DPI 缩放、Docking 停靠布局与实时曲线绘制能力。
-- **产品化工程工作区**
-  - 顶部工具栏：新建/导入 STEP/建形/切除/连接/驱动/仿真启停与导出；
-  - 左侧装配大纲树与同版 BOM 面板（严格延续加工件/标准件分组计数、未知项“待确认”、示例单列规则）；
-  - 右侧属性检视器：选中零件、运动副、接触材料或驱动后可视化实时编辑参数；
-  - 3D 视口平移/旋转 Gizmo 与实时转速/转矩/功率/能量曲线图。
-- **一次性彻底清除旧单件子系统**
-  - 下线全部手写 HUD，并同步删除 `native/world/src/comparison.cpp` 与 `apps/world_viewer` 中全部 `comparison` / `assist` 遗留接线（将“单件”统一为 1 件多零件世界）。
-
-**验收判据**：新用户不看快捷键手册即可完成导入/建形 → 装配连接 → 设驱动与负载 → 仿真查看曲线 → 保存重开完整流程；`comparison`/`assist` 代码清零且无窗回归全绿。
+- **架构选型与零侵入 DX12 集成**（已完成）
+  - 对比 Wicked `wi::gui` 与 **MIT `Dear ImGui v1.91.9-docking` + MIT `ImPlot v0.16`** 后选定后者；
+  - 通过 `apps/world_viewer/imgui_backend.{hpp,cpp}` 直接消费 Wicked 公开 `GraphicsDevice` API 与 2 个 DXC 编译的 HLSL6 着色器（`imgui_{vs,ps}.cso`），实现零 Wicked 源码改动、高 DPI 锐利全中文 TrueType 字体、原生 Win32 中文 IME、全局透明中心 DockSpace 与硬件加速实时曲线图。
+- **产品化工程工作区**（已完成）
+  - 顶部菜单与工具栏：新建/打开/保存/导入 STEP/导出 CAD、一键生成方块/圆柱/腰槽参数件、2D 草图、撤销/重做、3D Gizmo（平移/旋转/关）、仿真启停复位与 3D/平面、碰撞一键切换；
+  - 左侧停靠窗：装配大纲树 + 同版 BOM 表格（严格守住加工件/标准件分组、名称/编号/计划用量/实例数、种数/件数汇总、未知项“待确认”与示例单列单计）；
+  - 右侧属性检视器：三选项卡可视化实时编辑零件属性/OCCT 物性/3D 特征/碰撞材质、五类 3D 连接副与行程限位、Stage 2 驱动/负载/弹簧/齿轮·皮带·丝杠耦合与 Chrono 求解器配置（全部经 `world::History` 原子提交）；
+  - 3D 视口交互式平移/旋转 Gizmo（`Shift` 1 mm / 5° 吸附）+ 底部 `ImPlot` 实时转速/转矩·推力/功率与能量收支/接触穿透曲线及诚实诊断栏。
+- **彻底清除旧手写 HUD 与遗留单件子系统**（已完成）
+  - 永久删除 `native/world/include/comparison.hpp`、`native/world/src/comparison.cpp` 与 `apps/world_viewer/` 下全部 17 个旧手写 HUD、`comparison`、`assist` 与 `pivot_layout` 文件，更新 `tests/test_architecture_gates.py` 永久锁死旧残留回流。
 
 ---
 
-### Stage 4：传感器、虚拟控制与多零件 AI 辅助设计
+### Stage 4：传感器、虚拟控制与多零件 AI 辅助设计（下一阶段）
 
 **目标**：从单台机械扩展到带感知与时序控制的自动化工位，并接入面向真实多零件装配的现代 AI 辅助。
 

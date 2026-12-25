@@ -209,8 +209,6 @@ public:
         zoom = b.zoom;
         look();
     }
-    void frame_comparison_safe(float norm_cx, float norm_cy, float norm_w, float norm_h,
-                               const std::vector<XYZ>& extra_pivots_mm);
     void orbit(float dx, float dy);
     void pan(float dx, float dy);
     void dolly(float delta);

@@ -110,7 +110,7 @@ bool Client::save_work_to_path(const fs::path& path) {
         release("save_work");
     }
     if (any_trial_active() || draft || creation || part_edit || active_build ||
-        connection_editing_active() || power_load_ui_active() || comparison_active()) {
+        connection_editing_active() || power_load_ui_active()) {
         show_notice("请先确认或取消当前编辑/试动后再保存");
         return false;
     }
@@ -207,7 +207,7 @@ bool Client::save_work(HWND h, bool save_as) {
         release("save_work");
     }
     if (any_trial_active() || draft || creation || part_edit || active_build ||
-        connection_editing_active() || power_load_ui_active() || comparison_active()) {
+        connection_editing_active() || power_load_ui_active()) {
         show_notice("请先确认或取消当前编辑/试动后再保存");
         return false;
     }
@@ -267,9 +267,7 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
             return false;
         }
 
-        // Revoke all old trials, suggestions, comparisons, and drafts before activating loaded work.
-        close_comparison("open_work");
-        invalidate("open_work");
+        // Revoke all old trials and drafts before activating loaded work.
         cancel_edit(main_hwnd, "open_work");
         cancel_creation("open_work");
         cancel_part_edit("open_work");
@@ -300,7 +298,8 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
     part_raw_inputs.clear();
     part_thickness_sources.clear();
     last_click_part_id.clear();
-    bom_scroll_offset = 0.f;
+    telemetry.clear();
+    gizmo.reset_drag();
 
     const auto dstate = world::view_state(design);
     if (!loaded.meta.provenance_json.empty()) {
@@ -441,7 +440,7 @@ bool Client::open_work_dialog(HWND h) {
         release("open_work");
     }
     if (any_trial_active() || draft || creation || part_edit || active_build ||
-        connection_editing_active() || power_load_ui_active() || comparison_active()) {
+        connection_editing_active() || power_load_ui_active()) {
         show_notice("请先确认或取消当前编辑/试动后再打开作品");
         return false;
     }
@@ -470,7 +469,7 @@ bool Client::import_step_dialog(HWND h) {
         release("import_step");
     }
     if (any_trial_active() || draft || creation || part_edit || active_build ||
-        connection_editing_active() || power_load_ui_active() || comparison_active() || unsaved_prompt_active()) {
+        connection_editing_active() || power_load_ui_active() || unsaved_prompt_active()) {
         show_notice("请先确认或取消当前编辑/试动后再导入 STEP");
         return false;
     }
@@ -496,7 +495,7 @@ bool Client::import_step_dialog(HWND h) {
         const auto added_ids = history.add_parts(design, part_designs);
         design = history.current();
         sample_mode = false;
-        invalidate("step_import");
+        telemetry.clear();
         if (!added_ids.empty()) {
             active_part_id = added_ids.front();
             viewport.selected = active_part_id;
@@ -525,7 +524,7 @@ bool Client::export_cad_dialog(HWND h) {
         return false;
     }
     if (any_trial_active() || draft || creation || part_edit || active_build ||
-        connection_editing_active() || power_load_ui_active() || comparison_active() || unsaved_prompt_active()) {
+        connection_editing_active() || power_load_ui_active() || unsaved_prompt_active()) {
         show_notice("请先确认或取消当前编辑/试动后再导出 CAD");
         return false;
     }
@@ -596,7 +595,7 @@ void Client::request_guarded_action(HWND h, GuardAction action, const char* trig
     if (closing_state) return;
     if (action != GuardAction::close_window && !unsaved_guard.active() && !unsaved_guard.saving) {
         if (any_trial_active() || draft || creation || part_edit || active_build ||
-            connection_editing_active() || comparison_active()) {
+            connection_editing_active()) {
             if (action == GuardAction::open_work)
                 show_notice("请先确认或取消当前编辑/试动后再打开作品");
             return;
@@ -745,7 +744,7 @@ void Client::duplicate_selected_part() {
     }
     if (active_assembly && !active_assembly->hold_space_mode) release("formal_edit");
     if (any_trial_active() || draft || creation || part_edit || active_build || camera_dragging() ||
-        connection_editing_active() || power_load_ui_active() || comparison_active() || unsaved_prompt_active()) return;
+        connection_editing_active() || power_load_ui_active() || unsaved_prompt_active()) return;
     const std::string src_id = resolved_active_part_id();
     if (src_id.empty()) return;
 
@@ -808,7 +807,7 @@ void Client::delete_selected_part() {
     }
     if (active_assembly && !active_assembly->hold_space_mode) release("formal_edit");
     if (any_trial_active() || draft || creation || part_edit || active_build || camera_dragging() ||
-        connection_editing_active() || power_load_ui_active() || comparison_active() || unsaved_prompt_active()) return;
+        connection_editing_active() || power_load_ui_active() || unsaved_prompt_active()) return;
     const std::string target_id = resolved_active_part_id();
     if (target_id.empty()) return;
 
@@ -852,7 +851,7 @@ void Client::toggle_selected_frame() {
     }
     if (active_assembly && !active_assembly->hold_space_mode) release("formal_edit");
     if (any_trial_active() || draft || creation || part_edit || active_build || camera_dragging() ||
-        connection_editing_active() || power_load_ui_active() || comparison_active() || unsaved_prompt_active()) return;
+        connection_editing_active() || power_load_ui_active() || unsaved_prompt_active()) return;
     const std::string target_id = resolved_active_part_id();
     if (target_id.empty()) return;
 

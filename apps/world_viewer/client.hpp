@@ -1,19 +1,18 @@
 #pragma once
 #include "viewport.hpp"
-#include "assist.hpp"
-#include "pivot_layout.hpp"
 #include "bom_layout.hpp"
 #include "creation.hpp"
-#include "comparison.hpp"
 #include "part_edit.hpp"
 #include "connection_edit.hpp"
 #include "power_load.hpp"
 #include "event_journal.hpp"
+#include "imgui_backend.hpp"
+#include "ui_gizmo.hpp"
+#include "ui_plots.hpp"
 #include <map>
 #include <unordered_map>
 
 namespace genesis {
-struct HudFrame;
 
 // Only an accepted history operation changes a View. A drag owns its plane,
 // initial ray hit and offset until release. Numeric entry reuses that draft.
@@ -28,16 +27,8 @@ struct Edit {
     bool composing{};
     std::array<bool, 2> unconfirmed{};
     double path_mm{};
-    int preference{};
     Clock::time_point moved{};
-    int readout_side = -1;
     uint64_t received_moves{};
-};
-
-struct Ghost {
-    XYZ point;
-    std::string id;
-    bool presented{};
 };
 
 class Client final : public wi::Application {
@@ -54,7 +45,12 @@ class Client final : public wi::Application {
     std::optional<ConnectionUi> conn_ui;
     std::optional<PowerLoadUi> power_load_ui;
     UnsavedGuard unsaved_guard;
-    std::unique_ptr<ComparisonUi> comparison;
+    ui::ImGuiWickedBackend ui_backend;
+    ui::GizmoState gizmo;
+    ui::TelemetrySeries telemetry;
+    bool dock_layout_built = false;
+    int inspector_tab = 0; // 0=Part, 1=Connections, 2=Physics
+    std::string ui_selected_conn_id;
     std::unique_ptr<BuildJob> active_build;
     std::vector<std::unique_ptr<BuildJob>> retired_builds;
     std::optional<PendingPickableTiming> pending_pickable;
@@ -64,8 +60,6 @@ class Client final : public wi::Application {
     std::string work_id;
     std::string active_part_id;
     bool bom_panel_open = true;
-    float bom_scroll_offset = 0.f;
-    hud::BomPanelLayout bom_layout{};
     fs::path exe_dir;
     fs::path current_work_path;
     std::optional<std::string> saved_design_fingerprint;
@@ -73,9 +67,8 @@ class Client final : public wi::Application {
     HWND main_hwnd = nullptr;
     int build_serial = 0, completed_builds = 0;
     int test_build_delay_ms = 0;
-    bool test_hold_first_build = false, test_hold_first_reply = false, test_hold_first_result = false;
+    bool test_hold_first_build = false, test_hold_first_result = false;
     bool build_held = false;
-    std::optional<assist::Reply> held_reply;
     bool test_build_fail_once = false, test_build_fail = false;
     int test_gpu_prep_fail_at = 0, test_publish_abort_at = 0;
     int test_build_fail_at = 0, test_gpu_partial_fail_at = 0;
@@ -86,26 +79,8 @@ class Client final : public wi::Application {
     bool hinge_outside_part = false;
     std::string status_notice;
     Clock::time_point notice_until{};
-    hud::Rect hinge_readout_rect{};
-    std::unique_ptr<assist::Dispatcher> inference;
-    std::string assist_mode = "model", enabled_mode;
-    bool test_drag{}, answered{};
-    int request_serial{};
-    assist::Ticket request;
-    std::optional<Ghost> ghost;
-    hud::Layout layout;
-    int layout_request{};
-    double layout_ms{};
-    bool acceptable() const;
-    void update_assist();
-    void invalidate(const char* reason);
-    void toggle_assist();
-    void present_assist(Clock::time_point presented);
+    bool test_drag{};
     void preview(XYZ point, Clock::time_point input, bool injected = false);
-    bool eligible() const;
-    json binding(const assist::Context& context, int id) const;
-    bool current_request() const;
-    assist::Context context() const;
     std::string edit_error;
     int edit_serial = 0, preview_serial = 0, delay_result_ms = 0;
     bool grabbed = false;
@@ -135,7 +110,6 @@ class Client final : public wi::Application {
     std::string last_click_part_id;
     Clock::time_point last_click_time{};
     POINT last_click_pos{-999, -999};
-    int chinese = 0, mono = 0, bold = 0;
     std::string state, diagnostic, evaluation, trajectory;
     std::string outcome, physics_status, drive_status, drive_behavior;
     std::optional<json> last_energy_budget;
@@ -168,7 +142,7 @@ class Client final : public wi::Application {
     void edit_char(wchar_t c, unsigned count = 1);
     void input_key(HWND h, WPARAM key, LPARAM flags);
     bool parse_entry(bool confirming = false);
-    void apply_edit(HWND h, bool accept = false);
+    void apply_edit(HWND h);
     void navigate(bool undo);
     bool publish_geometry(const world::PreparedPartCommit& prepared, const char* action,
                           BuildJob* job, double& gpu_upload_ms);
@@ -203,25 +177,16 @@ class Client final : public wi::Application {
     bool creation_key_down(HWND h, WPARAM key, bool repeat);
     void creation_key_up(HWND h, WPARAM key);
     void creation_composition(bool start);
-    // M2.2-AI Stage 1 manual comparison & isolated trials (apps/world_viewer/comparison.cpp)
-    bool comparison_active() const;
-    bool comparison_numeric_active() const;
-    json formal_state_snapshot() const;
-    void begin_comparison();
-    void comparison_frame_viewport();
-    void invalidate_comparison(const char* reason);
-    void close_comparison(const char* reason);
-    void poll_comparison(bool closing);
-    void comparison_export_evidence();
-    void comparison_open_numeric(int slot_idx, int field);
-    bool comparison_parse_entry(bool confirming = false);
-    void comparison_edit_char(wchar_t c, unsigned count = 1);
-    void comparison_composition(bool start);
-    void comparison_confirm_numeric();
-    void comparison_start_trials(bool retry_only = false);
-    void comparison_pointer_move(POINT pos, Clock::time_point input);
-    bool comparison_pointer_down(HWND h, POINT pos, Overlay hit, Clock::time_point input);
-    bool comparison_key_down(HWND h, WPARAM key, bool repeat);
+    // Stage 3 productized CAD/CAE workspace helpers (apps/world_viewer/ui_workspace.cpp)
+    void add_quick_primitive(const char* kind);
+    bool apply_part_json_edit(const json& updated_part_doc, const char* action, bool allow_invalidate_conns = true);
+    bool apply_assembly_physics_patch(const json& patch, const char* action);
+    void build_default_dock_layout(ImGuiID dockspace_id);
+    void draw_menu_and_toolbar();
+    void draw_left_outline_and_bom();
+    void draw_right_inspector();
+    void draw_sketch_overlay();
+    void draw_unsaved_modal();
     // M2.3 part edit, pose, temporary pin reference, work save/open & unsaved guard
     bool part_edit_active() const;
     bool part_edit_numeric_active() const;
@@ -318,13 +283,7 @@ class Client final : public wi::Application {
     bool notice_active() const;
     std::string design_state_name() const;
     float ui_scale() const;
-    void font_setup();
     void Compose(wi::graphics::CommandList cmd) override;
-    void compose_scene(HudFrame& f);
-    void compose_top_left(HudFrame& f);
-    void compose_right_panels(HudFrame& f);
-    void compose_comparison(HudFrame& f);
-    void compose_bottom(HudFrame& f);
 public:
     int run(HINSTANCE instance);
     LRESULT message(HWND h, UINT m, WPARAM w, LPARAM p);
