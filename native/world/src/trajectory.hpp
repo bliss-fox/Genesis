@@ -21,4 +21,16 @@ nlohmann::json check_assembly_trajectory(
     const nlohmann::json& limits,
     std::stop_token stop);
 
+nlohmann::json check_assembly_trajectory_stage2(
+    const std::vector<AssemblyBodyInput>& bodies,
+    const std::vector<Connection>& connections,
+    const std::optional<DriveSpec>& drive,
+    const std::optional<LoadSpec>& load,
+    const TopologyReport& topology,
+    const Simulation& simulation,
+    const Stage2AssemblyOptions& options,
+    const std::vector<AssemblySnapshot>& frames,
+    const nlohmann::json& limits,
+    std::stop_token stop);
+
 }  // namespace world

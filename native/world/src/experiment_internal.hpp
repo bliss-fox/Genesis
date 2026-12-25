@@ -33,6 +33,7 @@ namespace world {
 struct CompiledPart {
     Part part;
     MassProperties props{};
+    Mesh raw_mesh{};
     nlohmann::json part_json;
     nlohmann::json geometry; // core geometry object (without "part_id")
     nlohmann::json mesh;     // {"part_id", "vertices_mm", "indices", "geometry_key"}
@@ -49,6 +50,12 @@ struct PreparedView {
     std::vector<Connection> connections;
     std::optional<DriveSpec> drive;
     std::optional<LoadSpec> load;
+    std::vector<DriveSpec> extra_drives;
+    std::vector<LoadSpec> extra_loads;
+    std::vector<SpringSpec> springs;
+    std::vector<CouplingSpec> couplings;
+    ContactsConfig contacts{};
+    std::string design_mode; // "", "planar", "3d"
     TopologyReport topology{};
     std::set<std::string> issued_part_ids;
     std::set<std::string> issued_connection_ids;
@@ -145,13 +152,30 @@ LoadSpec parse_load_json(const json& doc,
                          bool strict_archive = false);
 void validate_assembly_target_json(const json& target);
 json evaluate_assembly_target_readonly(const json& target, const json& traj);
+ContactMaterial parse_contact_material(const json& doc);
+ContactsConfig parse_contacts_config(const json& doc);
+std::vector<SpringSpec> parse_springs_array(const json& arr, const std::vector<Part>& parts,
+                                            const std::vector<Connection>& conns);
+std::vector<CouplingSpec> parse_couplings_array(const json& arr, const std::vector<Connection>& conns);
+bool assembly_uses_stage2_physics(const std::vector<Part>& parts,
+                                  const std::vector<Connection>& conns,
+                                  const std::optional<DriveSpec>& drive,
+                                  const std::optional<LoadSpec>& load,
+                                  const std::vector<DriveSpec>& extra_drives,
+                                  const std::vector<LoadSpec>& extra_loads,
+                                  const std::vector<SpringSpec>& springs,
+                                  const std::vector<CouplingSpec>& couplings,
+                                  const ContactsConfig& contacts,
+                                  const std::string& design_mode,
+                                  const Simulation* sim = nullptr);
 Connection parse_connection_json(
     const json& c,
     const std::unordered_map<std::string, const Part*>& part_map,
     bool allow_auto_rel_rot,
     const std::string* forced_id = nullptr,
     bool strict_archive = false,
-    std::optional<std::size_t> array_index = std::nullopt);
+    std::optional<std::size_t> array_index = std::nullopt,
+    bool allow_3d_axis = false);
 std::string format_conflict_list(const std::vector<std::string>& ids);
 TopologyReport validate_connections_and_topology(
     const std::vector<Part>& parts,
@@ -162,7 +186,8 @@ std::vector<Connection> parse_connections_array(
     const json& arr,
     const std::vector<Part>& parts,
     bool allow_auto_rel_rot,
-    bool strict_archive = false);
+    bool strict_archive = false,
+    bool allow_3d_axis = false);
 void reconcile_connections_for_candidate_poses(
     const std::vector<Part>& candidate_parts,
     const std::vector<MassProperties>& candidate_props,
@@ -212,6 +237,12 @@ struct History::State {
         std::vector<Connection> connections;
         std::optional<DriveSpec> drive;
         std::optional<LoadSpec> load;
+        std::vector<DriveSpec> extra_drives;
+        std::vector<LoadSpec> extra_loads;
+        std::vector<SpringSpec> springs;
+        std::vector<CouplingSpec> couplings;
+        ContactsConfig contacts{};
+        std::string design_mode;
         std::size_t geometry_revision = 0;
     };
 
@@ -245,6 +276,12 @@ struct History::State {
         current_entry.connections = current->connections;
         current_entry.drive = current->drive;
         current_entry.load = current->load;
+        current_entry.extra_drives = current->extra_drives;
+        current_entry.extra_loads = current->extra_loads;
+        current_entry.springs = current->springs;
+        current_entry.couplings = current->couplings;
+        current_entry.contacts = current->contacts;
+        current_entry.design_mode = current->design_mode;
         issued_part_ids = current->issued_part_ids;
         issued_connection_ids = current->issued_connection_ids;
         archive_origin = current->archive_origin;
@@ -289,6 +326,12 @@ struct History::State {
         view->connections = entry.connections;
         view->drive = entry.drive;
         view->load = entry.load;
+        view->extra_drives = entry.extra_drives;
+        view->extra_loads = entry.extra_loads;
+        view->springs = entry.springs;
+        view->couplings = entry.couplings;
+        view->contacts = entry.contacts;
+        view->design_mode = entry.design_mode;
         view->issued_part_ids = issued_ids;
         for (const auto& cp : entry.parts) view->issued_part_ids.insert(cp->part.id);
         view->issued_connection_ids = issued_conn_ids;

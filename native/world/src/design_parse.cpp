@@ -200,7 +200,8 @@ FeatureSpec parse_feature(const json& feat_obj) {
 Part parse_part(const json& p) {
     fields(p, {"id", "outline_mm", "cuts_mm", "thickness_mm", "density_kg_m3", "density_source", "pose",
                "name", "part_number", "category", "bom_id", "definition_id", "is_example", "copied_from_id",
-               "profile", "workplane", "features", "brep_data", "source_format", "source_file"});
+               "profile", "workplane", "features", "brep_data", "source_format", "source_file",
+               "contact_material", "collision_shape"});
     Part part{};
     part.id = text(p, "id");
     part.density_kg_m3 = number(p.at("density_kg_m3"), "density_kg_m3");
@@ -264,6 +265,17 @@ Part parse_part(const json& p) {
         if (!p.at("is_example").is_boolean())
             throw std::invalid_argument("part.is_example must be a boolean");
         part.is_example = p.at("is_example").get<bool>();
+    }
+    if (p.contains("contact_material") && !p.at("contact_material").is_null()) {
+        part.contact_material = parse_contact_material(p.at("contact_material"));
+    }
+    if (p.contains("collision_shape") && !p.at("collision_shape").is_null()) {
+        const std::string cs = text(p, "collision_shape");
+        if (cs != "auto" && cs != "box" && cs != "cylinder" &&
+            cs != "convex_hull" && cs != "mesh" && cs != "none") {
+            throw std::invalid_argument("unsupported part.collision_shape: " + cs);
+        }
+        part.collision_shape = cs;
     }
     return part;
 }
@@ -329,10 +341,27 @@ Hinge parse_hinge(const json& h, const Part& part, const Vec3& origin_mm) {
 }
 
 Simulation parse_simulation(const json& s) {
-    fields(s, {"solver", "gravity_m_s2", "step_us", "steps"});
-    if (text(s, "solver") != "chrono_sparse_qr") throw std::invalid_argument("unavailable solver");
-    return {coordinates<3>(s.at("gravity_m_s2"), "gravity_m_s2"),
-            1000LL * count(s, "step_us", 1'000'000), count(s, "steps", 100'000)};
+    fields(s, {"solver", "gravity_m_s2", "step_us", "steps", "solver_max_iters", "solver_tolerance"});
+    const std::string solver = text(s, "solver");
+    if (solver != "chrono_sparse_qr" && solver != "chrono_psor" &&
+        solver != "chrono_bb" && solver != "chrono_smc") {
+        throw std::invalid_argument("unavailable solver");
+    }
+    Simulation sim{};
+    sim.gravity_m_s2 = coordinates<3>(s.at("gravity_m_s2"), "gravity_m_s2");
+    sim.step_ns = 1000LL * count(s, "step_us", 1'000'000);
+    sim.steps = count(s, "steps", 100'000);
+    sim.solver = solver;
+    if (s.contains("solver_max_iters") && !s.at("solver_max_iters").is_null()) {
+        sim.solver_max_iters = count(s, "solver_max_iters", 20'000);
+    }
+    if (s.contains("solver_tolerance") && !s.at("solver_tolerance").is_null()) {
+        sim.solver_tolerance = number(s.at("solver_tolerance"), "solver_tolerance");
+        if (sim.solver_tolerance <= 0.0 || sim.solver_tolerance > 1.0) {
+            throw std::invalid_argument("solver_tolerance must be in (0, 1]");
+        }
+    }
+    return sim;
 }
 
 std::string fingerprint(const json& obj) {
@@ -455,9 +484,19 @@ json exact_json_number(double x) {
 }
 
 json connection_to_json(const Connection& c) {
+    auto type_str = [](ConnectionType t) -> const char* {
+        switch (t) {
+            case ConnectionType::fixed: return "fixed";
+            case ConnectionType::revolute: return "revolute";
+            case ConnectionType::prismatic: return "prismatic";
+            case ConnectionType::cylindrical: return "cylindrical";
+            case ConnectionType::spherical: return "spherical";
+        }
+        return "revolute";
+    };
     json out{
         {"id", c.id},
-        {"type", c.type == ConnectionType::fixed ? "fixed" : "revolute"},
+        {"type", type_str(c.type)},
         {"part_a_id", c.part_a_id},
         {"part_b_id", c.part_b_id},
         {"local_anchor_a_mm", {exact_json_number(c.local_anchor_a_mm[0]),
@@ -468,12 +507,19 @@ json connection_to_json(const Connection& c) {
                                exact_json_number(c.local_anchor_b_mm[2])}},
         {"status", c.status == ConnectionStatus::valid ? "valid" : "invalid"}
     };
-    if (c.type == ConnectionType::revolute) {
+    if (c.type == ConnectionType::revolute || c.type == ConnectionType::prismatic ||
+        c.type == ConnectionType::cylindrical) {
         out["axis"] = {exact_json_number(c.axis[0]),
                        exact_json_number(c.axis[1]),
                        exact_json_number(c.axis[2])};
-    } else {
+    } else if (c.type == ConnectionType::fixed) {
         out["relative_rotation_deg"] = exact_json_number(c.relative_rotation_deg);
+    }
+    if (c.limits_mm.has_value()) {
+        out["limits_mm"] = {exact_json_number((*c.limits_mm)[0]), exact_json_number((*c.limits_mm)[1])};
+    }
+    if (c.limits_deg.has_value()) {
+        out["limits_deg"] = {exact_json_number((*c.limits_deg)[0]), exact_json_number((*c.limits_deg)[1])};
     }
     if (c.status == ConnectionStatus::invalid) {
         out["invalid_reason"] = c.invalid_reason;
@@ -496,6 +542,9 @@ json topology_to_json(const TopologyReport& t) {
         {"invalid_connection_count", t.invalid_connection_count},
         {"fixed_count", t.fixed_count},
         {"revolute_count", t.revolute_count},
+        {"prismatic_count", t.prismatic_count},
+        {"cylindrical_count", t.cylindrical_count},
+        {"spherical_count", t.spherical_count},
         {"planar_coordinates", t.planar_coordinates},
         {"constraint_equations", t.constraint_equations},
         {"gruebler_dof", t.gruebler_dof},
@@ -512,13 +561,260 @@ json topology_to_json(const TopologyReport& t) {
     };
 }
 
+ContactMaterial parse_contact_material(const json& doc) {
+    if (!doc.is_object()) {
+        throw std::invalid_argument("contact_material must be a JSON object");
+    }
+    fields(doc, {"static_friction", "sliding_friction", "restitution", "compliance", "source"});
+    ContactMaterial mat{};
+    mat.source = text(doc, "source");
+    if (!doc.contains("static_friction")) {
+        throw std::invalid_argument("contact_material requires static_friction");
+    }
+    mat.static_friction = number(doc.at("static_friction"), "contact_material.static_friction");
+    if (mat.static_friction < 0.0 || mat.static_friction > 10.0) {
+        throw std::invalid_argument("contact_material.static_friction must be in [0, 10]");
+    }
+    if (doc.contains("sliding_friction") && !doc.at("sliding_friction").is_null()) {
+        mat.sliding_friction = number(doc.at("sliding_friction"), "contact_material.sliding_friction");
+        if (mat.sliding_friction < 0.0 || mat.sliding_friction > 10.0) {
+            throw std::invalid_argument("contact_material.sliding_friction must be in [0, 10]");
+        }
+    } else {
+        mat.sliding_friction = mat.static_friction;
+    }
+    if (doc.contains("restitution") && !doc.at("restitution").is_null()) {
+        mat.restitution = number(doc.at("restitution"), "contact_material.restitution");
+        if (mat.restitution < 0.0 || mat.restitution > 1.0) {
+            throw std::invalid_argument("contact_material.restitution must be in [0, 1]");
+        }
+    }
+    if (doc.contains("compliance") && !doc.at("compliance").is_null()) {
+        mat.compliance = number(doc.at("compliance"), "contact_material.compliance");
+        if (mat.compliance < 0.0 || mat.compliance > 1.0) {
+            throw std::invalid_argument("contact_material.compliance must be in [0, 1]");
+        }
+    }
+    return mat;
+}
+
+ContactsConfig parse_contacts_config(const json& doc) {
+    if (!doc.is_object()) {
+        throw std::invalid_argument("design.contacts must be a JSON object");
+    }
+    fields(doc, {"enabled", "default_material", "margin_mm"});
+    if (!doc.contains("enabled") || !doc.at("enabled").is_boolean()) {
+        throw std::invalid_argument("design.contacts.enabled must be a boolean");
+    }
+    ContactsConfig cfg{};
+    cfg.enabled = doc.at("enabled").get<bool>();
+    if (doc.contains("default_material") && !doc.at("default_material").is_null()) {
+        cfg.default_material = parse_contact_material(doc.at("default_material"));
+    }
+    if (doc.contains("margin_mm") && !doc.at("margin_mm").is_null()) {
+        cfg.margin_mm = number(doc.at("margin_mm"), "contacts.margin_mm");
+        if (cfg.margin_mm < 1e-4 || cfg.margin_mm > 10.0) {
+            throw std::invalid_argument("contacts.margin_mm must be in [1e-4, 10]");
+        }
+    }
+    return cfg;
+}
+
+std::vector<SpringSpec> parse_springs_array(const json& arr, const std::vector<Part>& parts,
+                                            const std::vector<Connection>& conns) {
+    if (!arr.is_array()) {
+        throw std::invalid_argument("design.springs must be an array");
+    }
+    std::set<std::string> part_ids;
+    for (const auto& p : parts) part_ids.insert(p.id);
+    std::set<std::string> seen_ids;
+    std::vector<SpringSpec> out;
+    out.reserve(arr.size());
+    for (std::size_t i = 0; i < arr.size(); ++i) {
+        const auto& item = arr.at(i);
+        if (!item.is_object()) throw std::invalid_argument("spring entry must be a JSON object");
+        fields(item, {"id", "type", "part_a_id", "part_b_id", "local_anchor_a_mm", "local_anchor_b_mm",
+                      "connection_id", "stiffness", "damping", "rest_length_mm", "rest_angle_deg", "preload"});
+        SpringSpec sp{};
+        sp.id = text(item, "id");
+        if (!seen_ids.insert(sp.id).second) {
+            throw std::invalid_argument("duplicate spring id: " + sp.id);
+        }
+        sp.type = text(item, "type");
+        if (!item.contains("stiffness")) {
+            throw std::invalid_argument("spring " + sp.id + " requires stiffness");
+        }
+        sp.stiffness = number(item.at("stiffness"), "spring.stiffness");
+        if (sp.stiffness < 0.0) throw std::invalid_argument("spring.stiffness must be non-negative");
+        if (item.contains("damping") && !item.at("damping").is_null()) {
+            sp.damping = number(item.at("damping"), "spring.damping");
+            if (sp.damping < 0.0) throw std::invalid_argument("spring.damping must be non-negative");
+        }
+        if (item.contains("preload") && !item.at("preload").is_null()) {
+            sp.preload = number(item.at("preload"), "spring.preload");
+        }
+        if (sp.type == "linear") {
+            if (item.contains("connection_id") || item.contains("rest_angle_deg")) {
+                throw std::invalid_argument("linear spring " + sp.id + " cannot set connection_id or rest_angle_deg");
+            }
+            sp.part_a_id = text(item, "part_a_id");
+            sp.part_b_id = text(item, "part_b_id");
+            if (!part_ids.contains(sp.part_a_id) || !part_ids.contains(sp.part_b_id)) {
+                throw std::invalid_argument("linear spring " + sp.id + " references unknown part");
+            }
+            if (sp.part_a_id == sp.part_b_id) {
+                throw std::invalid_argument("linear spring " + sp.id + " cannot connect a part to itself");
+            }
+            sp.local_anchor_a_mm = coordinates<3>(item.at("local_anchor_a_mm"), "spring.local_anchor_a_mm");
+            sp.local_anchor_b_mm = coordinates<3>(item.at("local_anchor_b_mm"), "spring.local_anchor_b_mm");
+            if (item.contains("rest_length_mm") && !item.at("rest_length_mm").is_null()) {
+                const double rl = number(item.at("rest_length_mm"), "spring.rest_length_mm");
+                if (rl < 0.0) throw std::invalid_argument("spring.rest_length_mm must be non-negative");
+                sp.rest_length_mm = rl;
+            }
+        } else if (sp.type == "torsional") {
+            if (item.contains("part_a_id") || item.contains("part_b_id") ||
+                item.contains("local_anchor_a_mm") || item.contains("local_anchor_b_mm") ||
+                item.contains("rest_length_mm")) {
+                throw std::invalid_argument("torsional spring " + sp.id + " cannot set linear anchor fields");
+            }
+            sp.connection_id = text(item, "connection_id");
+            const Connection* c = find_conn_in_list(conns, sp.connection_id);
+            if (!c) throw std::invalid_argument("torsional spring " + sp.id + " references unknown connection");
+            if (c->type != ConnectionType::revolute && c->type != ConnectionType::cylindrical) {
+                throw std::invalid_argument("torsional spring " + sp.id + " requires revolute or cylindrical connection");
+            }
+            if (item.contains("rest_angle_deg") && !item.at("rest_angle_deg").is_null()) {
+                sp.rest_angle_deg = number(item.at("rest_angle_deg"), "spring.rest_angle_deg");
+            }
+        } else {
+            throw std::invalid_argument("unsupported spring.type: " + sp.type);
+        }
+        out.push_back(std::move(sp));
+    }
+    return out;
+}
+
+std::vector<CouplingSpec> parse_couplings_array(const json& arr, const std::vector<Connection>& conns) {
+    if (!arr.is_array()) {
+        throw std::invalid_argument("design.couplings must be an array");
+    }
+    std::set<std::string> seen_ids;
+    std::vector<CouplingSpec> out;
+    out.reserve(arr.size());
+    for (std::size_t i = 0; i < arr.size(); ++i) {
+        const auto& item = arr.at(i);
+        if (!item.is_object()) throw std::invalid_argument("coupling entry must be a JSON object");
+        fields(item, {"id", "type", "connection_a_id", "connection_b_id", "ratio",
+                      "lead_mm_per_rev", "radius_a_mm", "radius_b_mm", "crossed"});
+        CouplingSpec cp{};
+        cp.id = text(item, "id");
+        if (!seen_ids.insert(cp.id).second) {
+            throw std::invalid_argument("duplicate coupling id: " + cp.id);
+        }
+        cp.type = text(item, "type");
+        cp.connection_a_id = text(item, "connection_a_id");
+        cp.connection_b_id = text(item, "connection_b_id");
+        if (cp.connection_a_id == cp.connection_b_id) {
+            throw std::invalid_argument("coupling " + cp.id + " cannot self-couple the same connection");
+        }
+        const Connection* ca = find_conn_in_list(conns, cp.connection_a_id);
+        const Connection* cb = find_conn_in_list(conns, cp.connection_b_id);
+        if (!ca || !cb) {
+            throw std::invalid_argument("coupling " + cp.id + " references unknown connection");
+        }
+        if (cp.type == "gear") {
+            if ((ca->type != ConnectionType::revolute && ca->type != ConnectionType::cylindrical) ||
+                (cb->type != ConnectionType::revolute && cb->type != ConnectionType::cylindrical)) {
+                throw std::invalid_argument("gear coupling " + cp.id + " requires rotary connections");
+            }
+            if (!item.contains("ratio")) throw std::invalid_argument("gear coupling requires ratio");
+            cp.ratio = number(item.at("ratio"), "coupling.ratio");
+            if (std::abs(cp.ratio) < 1e-9) throw std::invalid_argument("gear coupling ratio cannot be zero");
+        } else if (cp.type == "belt") {
+            if ((ca->type != ConnectionType::revolute && ca->type != ConnectionType::cylindrical) ||
+                (cb->type != ConnectionType::revolute && cb->type != ConnectionType::cylindrical)) {
+                throw std::invalid_argument("belt coupling " + cp.id + " requires rotary connections");
+            }
+            if (item.contains("crossed") && !item.at("crossed").is_null()) {
+                if (!item.at("crossed").is_boolean()) throw std::invalid_argument("belt coupling crossed must be boolean");
+                cp.crossed = item.at("crossed").get<bool>();
+            }
+            const bool has_radii = item.contains("radius_a_mm") && item.contains("radius_b_mm") &&
+                                   !item.at("radius_a_mm").is_null() && !item.at("radius_b_mm").is_null();
+            if (has_radii) {
+                cp.radius_a_mm = number(item.at("radius_a_mm"), "coupling.radius_a_mm");
+                cp.radius_b_mm = number(item.at("radius_b_mm"), "coupling.radius_b_mm");
+                if (cp.radius_a_mm <= 0.0 || cp.radius_b_mm <= 0.0) {
+                    throw std::invalid_argument("belt coupling radii must be positive");
+                }
+                cp.ratio = (cp.crossed ? -1.0 : 1.0) * (cp.radius_a_mm / cp.radius_b_mm);
+            } else if (item.contains("ratio")) {
+                cp.ratio = number(item.at("ratio"), "coupling.ratio");
+                if (std::abs(cp.ratio) < 1e-9) throw std::invalid_argument("belt coupling ratio cannot be zero");
+            } else {
+                throw std::invalid_argument("belt coupling requires radius_a_mm & radius_b_mm or ratio");
+            }
+        } else if (cp.type == "screw") {
+            if (ca->type != ConnectionType::revolute && ca->type != ConnectionType::cylindrical) {
+                throw std::invalid_argument("screw coupling connection_a_id must be revolute or cylindrical");
+            }
+            if (cb->type != ConnectionType::prismatic && cb->type != ConnectionType::cylindrical) {
+                throw std::invalid_argument("screw coupling connection_b_id must be prismatic or cylindrical");
+            }
+            if (!item.contains("lead_mm_per_rev")) {
+                throw std::invalid_argument("screw coupling requires lead_mm_per_rev");
+            }
+            cp.lead_mm_per_rev = number(item.at("lead_mm_per_rev"), "coupling.lead_mm_per_rev");
+            if (std::abs(cp.lead_mm_per_rev) < 1e-9) {
+                throw std::invalid_argument("screw coupling lead_mm_per_rev cannot be zero");
+            }
+        } else {
+            throw std::invalid_argument("unsupported coupling.type: " + cp.type);
+        }
+        out.push_back(std::move(cp));
+    }
+    return out;
+}
+
+bool assembly_uses_stage2_physics(const std::vector<Part>& parts,
+                                  const std::vector<Connection>& conns,
+                                  const std::optional<DriveSpec>& drive,
+                                  const std::optional<LoadSpec>& load,
+                                  const std::vector<DriveSpec>& extra_drives,
+                                  const std::vector<LoadSpec>& extra_loads,
+                                  const std::vector<SpringSpec>& springs,
+                                  const std::vector<CouplingSpec>& couplings,
+                                  const ContactsConfig& contacts,
+                                  const std::string& design_mode,
+                                  const Simulation* sim) {
+    if (design_mode == "3d") return true;
+    if (contacts.enabled || contacts.default_material.has_value()) return true;
+    if (!springs.empty() || !couplings.empty() || !extra_drives.empty() || !extra_loads.empty()) return true;
+    if (sim && !sim->solver.empty() && sim->solver != "chrono_sparse_qr") return true;
+    for (const auto& p : parts) {
+        if (part_uses_stage2_v6(p)) return true;
+    }
+    for (const auto& c : conns) {
+        if (c.type != ConnectionType::fixed && c.type != ConnectionType::revolute) return true;
+        if (c.limits_mm.has_value() || c.limits_deg.has_value()) return true;
+        if (c.type == ConnectionType::revolute) {
+            if (std::abs(c.axis[0]) > 1e-12 || std::abs(c.axis[1]) > 1e-12) return true;
+        }
+    }
+    if (drive.has_value() && (drive_is_linear(*drive) || drive_has_speed_curve(*drive))) return true;
+    if (load.has_value() && load->damping_n_s_per_m.has_value()) return true;
+    return false;
+}
+
 Connection parse_connection_json(
     const json& c,
     const std::unordered_map<std::string, const Part*>& part_map,
     bool allow_auto_rel_rot,
     const std::string* forced_id,
     bool strict_archive,
-    std::optional<std::size_t> array_index) {
+    std::optional<std::size_t> array_index,
+    bool allow_3d_axis) {
     auto format_loc = [&](const std::string& cid_hint,
                           const std::string& pa_hint = {},
                           const std::string& pb_hint = {}) -> std::string {
@@ -547,7 +843,8 @@ Connection parse_connection_json(
     try {
         fields(c, {"id", "type", "part_a_id", "part_b_id",
                    "local_anchor_a_mm", "local_anchor_b_mm",
-                   "axis", "relative_rotation_deg", "status", "invalid_reason"});
+                   "axis", "relative_rotation_deg", "limits_mm", "limits_deg",
+                   "status", "invalid_reason"});
     } catch (const std::exception& ex) {
         throw std::invalid_argument(loc_early + " 包含非法字段：" + ex.what());
     }
@@ -577,8 +874,15 @@ Connection parse_connection_json(
         conn.type = ConnectionType::fixed;
     } else if (type_s == "revolute") {
         conn.type = ConnectionType::revolute;
+    } else if (type_s == "prismatic") {
+        conn.type = ConnectionType::prismatic;
+    } else if (type_s == "cylindrical") {
+        conn.type = ConnectionType::cylindrical;
+    } else if (type_s == "spherical") {
+        conn.type = ConnectionType::spherical;
     } else {
-        throw std::invalid_argument(loc + " 不支持的连接类型：" + type_s + "（仅支持 fixed / revolute）");
+        throw std::invalid_argument(loc + " 不支持的连接类型：" + type_s +
+                                    "（仅支持 fixed / revolute / prismatic / cylindrical / spherical）");
     }
 
     try {
@@ -627,6 +931,9 @@ Connection parse_connection_json(
         if (c.contains("relative_rotation_deg")) {
             throw std::invalid_argument(loc_full + "（旋转副）不支持 relative_rotation_deg 字段");
         }
+        if (c.contains("limits_mm") && !c.at("limits_mm").is_null()) {
+            throw std::invalid_argument(loc_full + "（旋转副）不支持 limits_mm 字段");
+        }
         if (c.contains("axis")) {
             try {
                 conn.axis = coordinates<3>(c.at("axis"), "axis");
@@ -639,18 +946,56 @@ Connection parse_connection_json(
             conn.axis = {0.0, 0.0, 1.0};
         }
         const double norm = std::hypot(conn.axis[0], conn.axis[1], conn.axis[2]);
-        const bool is_unit_z = std::abs(norm - 1.0) <= 1e-12 &&
-                               std::abs(conn.axis[0]) <= 1e-12 &&
-                               std::abs(conn.axis[1]) <= 1e-12 &&
-                               std::abs(std::abs(conn.axis[2]) - 1.0) <= 1e-12;
-        if (!is_unit_z) {
-            throw std::invalid_argument(
-                loc_full + "（旋转副）的转轴非法：M2.5 平面机构仅支持单位 Z 轴 [0,0,1] 或 [0,0,-1]");
+        if (!allow_3d_axis) {
+            const bool is_unit_z = std::abs(norm - 1.0) <= 1e-12 &&
+                                   std::abs(conn.axis[0]) <= 1e-12 &&
+                                   std::abs(conn.axis[1]) <= 1e-12 &&
+                                   std::abs(std::abs(conn.axis[2]) - 1.0) <= 1e-12;
+            if (!is_unit_z) {
+                throw std::invalid_argument(
+                    loc_full + "（旋转副）的转轴非法：M2.5 平面机构仅支持单位 Z 轴 [0,0,1] 或 [0,0,-1]");
+            }
+            conn.axis = {0.0, 0.0, conn.axis[2] >= 0.0 ? 1.0 : -1.0};
+        } else {
+            if (!std::isfinite(norm) || norm <= 1e-12) {
+                throw std::invalid_argument(loc_full + "（旋转副）转轴 axis 不能为零向量");
+            }
+            conn.axis = {conn.axis[0] / norm, conn.axis[1] / norm, conn.axis[2] / norm};
         }
-        conn.axis = {0.0, 0.0, conn.axis[2] >= 0.0 ? 1.0 : -1.0};
-    } else {
+    } else if (conn.type == ConnectionType::prismatic || conn.type == ConnectionType::cylindrical) {
+        if (c.contains("relative_rotation_deg")) {
+            throw std::invalid_argument(loc_full + " 不支持 relative_rotation_deg 字段");
+        }
+        if (conn.type == ConnectionType::prismatic && c.contains("limits_deg") && !c.at("limits_deg").is_null()) {
+            throw std::invalid_argument(loc_full + "（移动副）不支持 limits_deg 字段");
+        }
         if (c.contains("axis")) {
-            throw std::invalid_argument(loc_full + "（固定连接）不支持 axis 字段");
+            try {
+                conn.axis = coordinates<3>(c.at("axis"), "axis");
+            } catch (const std::exception& ex) {
+                throw std::invalid_argument(loc_full + " 轴向 axis 非法：" + ex.what());
+            }
+        } else if (strict_archive) {
+            throw std::invalid_argument(loc_full + " 缺少必填字段 axis");
+        } else {
+            conn.axis = (conn.type == ConnectionType::prismatic) ? Vec3{1.0, 0.0, 0.0} : Vec3{0.0, 0.0, 1.0};
+        }
+        const double norm = std::hypot(conn.axis[0], conn.axis[1], conn.axis[2]);
+        if (!std::isfinite(norm) || norm <= 1e-12) {
+            throw std::invalid_argument(loc_full + " 轴向 axis 不能为零向量");
+        }
+        conn.axis = {conn.axis[0] / norm, conn.axis[1] / norm, conn.axis[2] / norm};
+    } else if (conn.type == ConnectionType::spherical) {
+        if (c.contains("axis") || c.contains("relative_rotation_deg") ||
+            (c.contains("limits_mm") && !c.at("limits_mm").is_null()) ||
+            (c.contains("limits_deg") && !c.at("limits_deg").is_null())) {
+            throw std::invalid_argument(loc_full + "（球铰）不支持 axis / relative_rotation_deg / limits 字段");
+        }
+    } else {
+        if (c.contains("axis") ||
+            (c.contains("limits_mm") && !c.at("limits_mm").is_null()) ||
+            (c.contains("limits_deg") && !c.at("limits_deg").is_null())) {
+            throw std::invalid_argument(loc_full + "（固定连接）不支持 axis 或 limits 字段");
         }
         if (c.contains("relative_rotation_deg")) {
             conn.relative_rotation_deg = number(c.at("relative_rotation_deg"), "relative_rotation_deg");
@@ -662,6 +1007,21 @@ Connection parse_connection_json(
         } else {
             throw std::invalid_argument(loc_full + "（固定连接）缺少必填字段 relative_rotation_deg");
         }
+    }
+
+    if (c.contains("limits_mm") && !c.at("limits_mm").is_null()) {
+        auto lim = coordinates<2>(c.at("limits_mm"), "limits_mm");
+        if (lim[0] >= lim[1]) {
+            throw std::invalid_argument(loc_full + " limits_mm 必须满足 min < max");
+        }
+        conn.limits_mm = lim;
+    }
+    if (c.contains("limits_deg") && !c.at("limits_deg").is_null()) {
+        auto lim = coordinates<2>(c.at("limits_deg"), "limits_deg");
+        if (lim[0] >= lim[1]) {
+            throw std::invalid_argument(loc_full + " limits_deg 必须满足 min < max");
+        }
+        conn.limits_deg = lim;
     }
 
     const std::string geom_reason = check_connection_geometry_reason(conn, pa, pb);
@@ -701,7 +1061,16 @@ TopologyReport validate_connections_and_topology(
     const std::vector<Connection>& conns) {
     std::set<std::string> seen_ids;
     std::map<std::pair<std::string, std::string>, std::string> seen_pairs;
+    bool is_planar_only = true;
+    for (const auto& p : parts) {
+        if (part_is_nonplanar_3d(p)) is_planar_only = false;
+    }
     for (const auto& c : conns) {
+        if (c.type != ConnectionType::fixed && c.type != ConnectionType::revolute) is_planar_only = false;
+        if (c.type == ConnectionType::revolute &&
+            (std::abs(c.axis[0]) > 1e-12 || std::abs(c.axis[1]) > 1e-12)) {
+            is_planar_only = false;
+        }
         if (!seen_ids.insert(c.id).second) {
             throw std::invalid_argument("装配中存在重复的连接 ID：" + c.id);
         }
@@ -716,13 +1085,14 @@ TopologyReport validate_connections_and_topology(
         }
     }
     auto topo = analyze_assembly_topology(parts, props, frame_part_id, conns);
-    if (topo.redundant_constraints > 0) {
+    const bool allow_spatial_loop_redundancy = !is_planar_only && topo.has_closed_loop;
+    if (!allow_spatial_loop_redundancy && topo.redundant_constraints > 0) {
         throw std::invalid_argument(std::format(
             "检测到矛盾/过约束或奇异锁死（约束方程数 {}，有效秩 {}，冗余数 {}；涉及连接：{}）",
             topo.constraint_equations, topo.jacobian_rank, topo.redundant_constraints,
             format_conflict_list(topo.conflicting_connection_ids)));
     }
-    if (topo.constraint_equations > 0 &&
+    if (!allow_spatial_loop_redundancy && topo.constraint_equations > 0 &&
         (!std::isfinite(topo.condition_number) || topo.condition_number > connection_max_condition_number)) {
         throw std::invalid_argument(std::format(
             "检测到奇异构型或近锁死约束（条件数 {:.3e} > {:.1e}；涉及连接：{}）",
@@ -736,7 +1106,8 @@ std::vector<Connection> parse_connections_array(
     const json& arr,
     const std::vector<Part>& parts,
     bool allow_auto_rel_rot,
-    bool strict_archive) {
+    bool strict_archive,
+    bool allow_3d_axis) {
     if (!arr.is_array()) {
         throw std::invalid_argument("design.connections 必须为数组");
     }
@@ -746,7 +1117,7 @@ std::vector<Connection> parse_connections_array(
     std::vector<Connection> out;
     out.reserve(arr.size());
     for (std::size_t i = 0; i < arr.size(); ++i) {
-        out.push_back(parse_connection_json(arr.at(i), part_map, allow_auto_rel_rot, nullptr, strict_archive, i));
+        out.push_back(parse_connection_json(arr.at(i), part_map, allow_auto_rel_rot, nullptr, strict_archive, i, allow_3d_axis));
     }
     return out;
 }

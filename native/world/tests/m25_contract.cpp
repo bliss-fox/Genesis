@@ -286,7 +286,7 @@ json op_p1_invalid_and_contradictory_suite() {
                                        {"local_anchor_a_mm", {20, 20, 0}}, {"local_anchor_b_mm", {20, 20, 0}}});
     });
     const bool unknown_type = expect_throw([&] {
-        h.add_connection(h.current(), {{"type", "prismatic"}, {"part_a_id", "part-01"}, {"part_b_id", "part-02"},
+        h.add_connection(h.current(), {{"type", "unsupported_joint"}, {"part_a_id", "part-01"}, {"part_b_id", "part-02"},
                                        {"local_anchor_a_mm", {20, 20, 0}}, {"local_anchor_b_mm", {10, 10, 0}}});
     });
     const bool oblique_axis = expect_throw([&] {

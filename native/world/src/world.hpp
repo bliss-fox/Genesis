@@ -138,6 +138,14 @@ struct ProfileSpec {
     std::vector<SketchSegment> segments;
 };
 
+struct ContactMaterial {
+    double static_friction = 0.3;
+    double sliding_friction = 0.25;
+    double restitution = 0.0;
+    double compliance = 0.0;
+    std::string source;
+};
+
 struct FeatureSpec {
     std::string type; // "hole", "slot_cut", "pocket", "fillet", "chamfer"
     std::array<double, 2> center_mm{0.0, 0.0};
@@ -176,6 +184,9 @@ struct Part {
     std::optional<std::string> brep_data;     // Base64-encoded lossless OCCT ASCII B-Rep
     std::optional<std::string> source_format; // e.g. "step"
     std::optional<std::string> source_file;
+    // Stage 2: Bullet contact material & OCCT-derived collision shape mode.
+    std::optional<ContactMaterial> contact_material;
+    std::string collision_shape = "auto"; // "auto", "box", "cylinder", "convex_hull", "mesh", "none"
 };
 
 inline bool part_uses_stage1_v5(const Part& p) {
@@ -194,6 +205,10 @@ inline bool part_is_nonplanar_3d(const Part& p) {
     return false;
 }
 
+inline bool part_uses_stage2_v6(const Part& p) {
+    return p.contact_material.has_value() || (!p.collision_shape.empty() && p.collision_shape != "auto");
+}
+
 constexpr std::size_t max_outline_vertices = 4096;
 constexpr double min_edge_length_mm = 1e-6;
 constexpr double min_thickness_mm = 1e-6;
@@ -202,10 +217,12 @@ constexpr double connection_fixed_angle_tol_deg = 1e-4;
 constexpr double connection_midplane_tol_mm = 1e-5;
 constexpr double connection_max_condition_number = 1e8;
 constexpr double max_drive_torque_nm = 1e6;
+constexpr double max_drive_force_n = 1e7;
 constexpr double max_load_damping_nm_s_per_rad = 1e6;
+constexpr double max_load_damping_n_s_per_m = 1e7;
 constexpr double max_cutoff_time_s = 1e6;
 
-enum class ConnectionType { fixed, revolute };
+enum class ConnectionType { fixed, revolute, prismatic, cylindrical, spherical };
 enum class ConnectionStatus { valid, invalid };
 
 struct Connection {
@@ -217,14 +234,53 @@ struct Connection {
     Vec3 local_anchor_b_mm{0.0, 0.0, 0.0};
     Vec3 axis{0.0, 0.0, 1.0};
     double relative_rotation_deg = 0.0;
+    std::optional<std::array<double, 2>> limits_mm;
+    std::optional<std::array<double, 2>> limits_deg;
     ConnectionStatus status = ConnectionStatus::valid;
     std::string invalid_reason;
+};
+
+struct SpringSpec {
+    std::string id;
+    std::string type; // "linear" or "torsional"
+    std::string part_a_id;
+    std::string part_b_id;
+    Vec3 local_anchor_a_mm{0.0, 0.0, 0.0};
+    Vec3 local_anchor_b_mm{0.0, 0.0, 0.0};
+    std::string connection_id;
+    double stiffness = 0.0;
+    double damping = 0.0;
+    std::optional<double> rest_length_mm;
+    double rest_angle_deg = 0.0;
+    double preload = 0.0;
+};
+
+struct CouplingSpec {
+    std::string id;
+    std::string type; // "gear", "belt", "screw"
+    std::string connection_a_id;
+    std::string connection_b_id;
+    double ratio = 1.0;
+    double lead_mm_per_rev = 0.0;
+    double radius_a_mm = 0.0;
+    double radius_b_mm = 0.0;
+    bool crossed = false;
+};
+
+struct ContactsConfig {
+    bool enabled = false;
+    std::optional<ContactMaterial> default_material;
+    double margin_mm = 0.05;
 };
 
 struct DriveSpec {
     std::string connection_id;
     double torque_nm = 0.0;
-    int direction = 1; // +1 or -1 along connection axis (part_a -> part_b)
+    std::optional<double> force_n;
+    std::optional<double> stall_torque_nm;
+    std::optional<double> no_load_rpm;
+    std::vector<std::array<double, 2>> torque_curve;
+    int direction = 1;
     bool enabled = true;
     std::optional<double> cutoff_time_s;
 };
@@ -232,8 +288,49 @@ struct DriveSpec {
 struct LoadSpec {
     std::string connection_id;
     double damping_nm_s_per_rad = 0.0;
+    std::optional<double> damping_n_s_per_m;
     bool enabled = true;
 };
+
+inline bool drive_is_linear(const DriveSpec& d) {
+    return d.force_n.has_value();
+}
+
+inline bool drive_has_speed_curve(const DriveSpec& d) {
+    return !d.torque_curve.empty() || (d.stall_torque_nm.has_value() && d.no_load_rpm.has_value());
+}
+
+inline double eval_drive_envelope_torque_nm(const DriveSpec& d, double time_s, double omega_rel_rad_s) {
+    if (!d.enabled) return 0.0;
+    if (d.cutoff_time_s.has_value() && time_s >= *d.cutoff_time_s) return 0.0;
+    const double signed_rpm = (omega_rel_rad_s * (30.0 / std::numbers::pi)) * static_cast<double>(d.direction);
+    if (!d.torque_curve.empty()) {
+        if (signed_rpm <= d.torque_curve.front()[0])
+            return static_cast<double>(d.direction) * d.torque_curve.front()[1];
+        if (signed_rpm >= d.torque_curve.back()[0])
+            return static_cast<double>(d.direction) * d.torque_curve.back()[1];
+        for (std::size_t i = 0; i + 1 < d.torque_curve.size(); ++i) {
+            const double r0 = d.torque_curve[i][0], t0 = d.torque_curve[i][1];
+            const double r1 = d.torque_curve[i + 1][0], t1 = d.torque_curve[i + 1][1];
+            if (signed_rpm >= r0 && signed_rpm <= r1) {
+                const double u = (r1 > r0) ? (signed_rpm - r0) / (r1 - r0) : 0.0;
+                return static_cast<double>(d.direction) * (t0 + u * (t1 - t0));
+            }
+        }
+        return 0.0;
+    }
+    if (d.stall_torque_nm.has_value() && d.no_load_rpm.has_value()) {
+        const double frac = std::max(0.0, 1.0 - std::max(0.0, signed_rpm) / (*d.no_load_rpm));
+        return static_cast<double>(d.direction) * (*d.stall_torque_nm) * frac;
+    }
+    return static_cast<double>(d.direction) * d.torque_nm;
+}
+
+inline double eval_drive_force_n(const DriveSpec& d, double time_s) {
+    if (!d.enabled || !d.force_n.has_value()) return 0.0;
+    if (d.cutoff_time_s.has_value() && time_s >= *d.cutoff_time_s) return 0.0;
+    return static_cast<double>(d.direction) * (*d.force_n);
+}
 
 // Shared piecewise-at-cutoff input drive work integration (used identically by
 // dynamics.cpp live snapshots and trajectory.cpp independent audit).
@@ -269,9 +366,15 @@ struct JointPowerSnapshot {
     double omega_rad_s = 0.0;
     double rpm = 0.0;
     double actual_torque_nm = 0.0;
+    double displacement_mm = 0.0;
+    double linear_velocity_m_s = 0.0;
+    double actual_force_n = 0.0;
+    bool is_linear = false;
     double power_w = 0.0;
     double cumulative_work_j = 0.0;
 };
+
+struct Mesh;
 
 struct MassProperties {
     double volume_mm3;
@@ -288,6 +391,7 @@ struct AssemblyBodyInput {
     Part part;
     MassProperties props{};
     bool fixed = false;
+    const Mesh* collision_mesh = nullptr;
 };
 
 struct AssemblyBodySnapshot {
@@ -305,7 +409,10 @@ struct AssemblySnapshot {
     std::optional<JointPowerSnapshot> load;
     double kinetic_energy_j = 0.0;
     double potential_energy_j = 0.0;
+    double spring_energy_j = 0.0;
     double energy_residual_j = 0.0;
+    std::size_t contact_count = 0;
+    double max_penetration_mm = 0.0;
 };
 
 struct TopologyReport {
@@ -316,6 +423,9 @@ struct TopologyReport {
     std::size_t invalid_connection_count = 0;
     std::size_t fixed_count = 0;
     std::size_t revolute_count = 0;
+    std::size_t prismatic_count = 0;
+    std::size_t cylindrical_count = 0;
+    std::size_t spherical_count = 0;
     int planar_coordinates = 0;
     int constraint_equations = 0;
     int gruebler_dof = 0;
@@ -342,6 +452,20 @@ struct Simulation {
     Vec3 gravity_m_s2;
     std::int64_t step_ns;
     int steps;
+    std::string solver = "chrono_sparse_qr";
+    int solver_max_iters = 300;
+    double solver_tolerance = 1e-12;
+};
+
+struct Stage2AssemblyOptions {
+    bool mode_3d = false;
+    ContactsConfig contacts{};
+    std::vector<SpringSpec> springs;
+    std::vector<CouplingSpec> couplings;
+    std::vector<DriveSpec> extra_drives;
+    std::vector<LoadSpec> extra_loads;
+    std::string solver_used;
+    bool has_contacts_or_limits = false;
 };
 
 struct Snapshot {
@@ -394,6 +518,17 @@ void release_assembly(
     const std::optional<DriveSpec>& drive,
     const std::optional<LoadSpec>& load,
     const Simulation& simulation,
+    std::vector<AssemblySnapshot>& snapshots,
+    std::stop_token stop,
+    const std::function<void(const AssemblySnapshot&)>& on_step = {});
+
+void release_assembly_3d(
+    const std::vector<AssemblyBodyInput>& bodies,
+    const std::vector<Connection>& connections,
+    const std::optional<DriveSpec>& drive,
+    const std::optional<LoadSpec>& load,
+    const Simulation& simulation,
+    Stage2AssemblyOptions& options,
     std::vector<AssemblySnapshot>& snapshots,
     std::stop_token stop,
     const std::function<void(const AssemblySnapshot&)>& on_step = {});

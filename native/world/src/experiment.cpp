@@ -125,7 +125,7 @@ json run_experiment(const View& view, const Publish& publish, std::stop_token st
 
 namespace {
 
-json serialize_assembly_snapshot(const AssemblySnapshot& s) {
+json serialize_assembly_snapshot(const AssemblySnapshot& s, bool stage2 = false) {
     json bodies = json::object();
     for (const auto& b : s.bodies) {
         bodies[b.part_id] = {
@@ -140,7 +140,7 @@ json serialize_assembly_snapshot(const AssemblySnapshot& s) {
         {"bodies", std::move(bodies)}
     };
     if (s.drive.has_value()) {
-        out["drive"] = {
+        json d{
             {"connection_id", s.drive->connection_id},
             {"angle_deg", s.drive->angle_deg},
             {"omega_rad_s", s.drive->omega_rad_s},
@@ -149,9 +149,16 @@ json serialize_assembly_snapshot(const AssemblySnapshot& s) {
             {"power_w", s.drive->power_w},
             {"cumulative_work_j", s.drive->cumulative_work_j}
         };
+        if (stage2) {
+            d["displacement_mm"] = s.drive->displacement_mm;
+            d["linear_velocity_m_s"] = s.drive->linear_velocity_m_s;
+            d["actual_force_n"] = s.drive->actual_force_n;
+            d["is_linear"] = s.drive->is_linear;
+        }
+        out["drive"] = std::move(d);
     }
     if (s.load.has_value()) {
-        out["load"] = {
+        json l{
             {"connection_id", s.load->connection_id},
             {"angle_deg", s.load->angle_deg},
             {"omega_rad_s", s.load->omega_rad_s},
@@ -160,14 +167,31 @@ json serialize_assembly_snapshot(const AssemblySnapshot& s) {
             {"power_w", s.load->power_w},
             {"cumulative_work_j", s.load->cumulative_work_j}
         };
+        if (stage2) {
+            l["displacement_mm"] = s.load->displacement_mm;
+            l["linear_velocity_m_s"] = s.load->linear_velocity_m_s;
+            l["actual_force_n"] = s.load->actual_force_n;
+            l["is_linear"] = s.load->is_linear;
+        }
+        out["load"] = std::move(l);
     }
-    if (s.drive.has_value() || s.load.has_value()) {
-        out["energy"] = {
+    if (s.drive.has_value() || s.load.has_value() || stage2) {
+        json en{
             {"kinetic_j", s.kinetic_energy_j},
             {"potential_j", s.potential_energy_j},
             {"input_work_j", s.drive.has_value() ? s.drive->cumulative_work_j : 0.0},
             {"load_work_j", s.load.has_value() ? s.load->cumulative_work_j : 0.0},
             {"residual_j", s.energy_residual_j}
+        };
+        if (stage2) {
+            en["spring_j"] = s.spring_energy_j;
+        }
+        out["energy"] = std::move(en);
+    }
+    if (stage2 && s.contact_count > 0) {
+        out["contacts"] = {
+            {"count", s.contact_count},
+            {"max_penetration_mm", s.max_penetration_mm}
         };
     }
     return out;
@@ -184,10 +208,6 @@ json run_assembly_impl(
     try {
         fields(input, {"design", "simulation", "observation_hz", "trajectory_limits", "assembly_limits", "target"});
         const auto simulation = parse_simulation(input.at("simulation"));
-        if (simulation.gravity_m_s2[2] != 0.0) {
-            throw std::invalid_argument(
-                "平面多体动力学不支持非零 Z 方向重力分量（gravity_m_s2[2] != 0），禁止静默忽略");
-        }
         if (input.contains("observation_hz")) {
             const int hz = count(input, "observation_hz", 1'000'000);
             observation_count(simulation.step_ns * simulation.steps, hz);
@@ -207,28 +227,49 @@ json run_assembly_impl(
         }
 
         const auto& design = input.at("design");
-        fields(design, {"parts", "frame_part_id", "bom", "connections", "drive", "load"});
+        fields(design, {"parts", "frame_part_id", "bom", "connections", "drive", "load",
+                        "drives", "loads", "springs", "couplings", "contacts", "mode"});
         if (!design.contains("parts") || !design.at("parts").is_array() || design.at("parts").empty()) {
             throw std::invalid_argument("多体装配试动缺少非空 design.parts");
         }
 
         std::vector<Part> parsed_parts;
         std::vector<MassProperties> parsed_props;
+        std::vector<std::shared_ptr<const CompiledPart>> compiled_refs;
         std::string frame_id;
         std::vector<Connection> conns;
         std::optional<DriveSpec> drive_spec;
         std::optional<LoadSpec> load_spec;
+        std::vector<DriveSpec> extra_drives;
+        std::vector<LoadSpec> extra_loads;
+        std::vector<SpringSpec> springs;
+        std::vector<CouplingSpec> couplings;
+        ContactsConfig contacts{};
+        std::string design_mode;
 
         if (view) {
             if (view->state != DesignState::assembly) {
                 throw std::invalid_argument("run_assembly_experiment 仅支持 assembly 视图");
             }
             extract_parts_and_props(view->parts, parsed_parts, parsed_props);
+            compiled_refs = view->parts;
             frame_id = view->frame_part_id;
             conns = view->connections;
             drive_spec = view->drive;
             load_spec = view->load;
+            extra_drives = view->extra_drives;
+            extra_loads = view->extra_loads;
+            springs = view->springs;
+            couplings = view->couplings;
+            contacts = view->contacts;
+            design_mode = view->design_mode;
         } else {
+            if (design.contains("mode") && !design.at("mode").is_null()) {
+                design_mode = text(design, "mode");
+                if (design_mode != "planar" && design_mode != "3d") {
+                    throw std::invalid_argument("unsupported design.mode: " + design_mode);
+                }
+            }
             std::set<std::string> seen_ids;
             for (const auto& pjson : design.at("parts")) {
                 const auto cp = compile_part_artifact(pjson, 1, nullptr);
@@ -237,6 +278,7 @@ json run_assembly_impl(
                 }
                 parsed_parts.push_back(cp->part);
                 parsed_props.push_back(cp->props);
+                compiled_refs.push_back(cp);
             }
             std::optional<BomSpec> bom;
             if (design.contains("bom") && !design.at("bom").is_null())
@@ -248,7 +290,9 @@ json run_assembly_impl(
                     throw std::invalid_argument("illegal frame_part_id: " + frame_id);
             }
             if (design.contains("connections") && !design.at("connections").is_null()) {
-                conns = parse_connections_array(design.at("connections"), parsed_parts, /*allow_auto_rel_rot=*/true);
+                conns = parse_connections_array(
+                    design.at("connections"), parsed_parts, /*allow_auto_rel_rot=*/true,
+                    /*strict_archive=*/false, /*allow_3d_axis=*/(design_mode == "3d"));
             }
             if (design.contains("drive") && !design.at("drive").is_null()) {
                 drive_spec = parse_drive_json(design.at("drive"), conns, /*require_valid_conn=*/true);
@@ -256,21 +300,52 @@ json run_assembly_impl(
             if (design.contains("load") && !design.at("load").is_null()) {
                 load_spec = parse_load_json(design.at("load"), conns, /*require_valid_conn=*/true);
             }
+            if (design.contains("drives") && !design.at("drives").is_null()) {
+                if (!design.at("drives").is_array()) throw std::invalid_argument("design.drives must be an array");
+                for (const auto& d : design.at("drives")) {
+                    extra_drives.push_back(parse_drive_json(d, conns, /*require_valid_conn=*/true));
+                }
+            }
+            if (design.contains("loads") && !design.at("loads").is_null()) {
+                if (!design.at("loads").is_array()) throw std::invalid_argument("design.loads must be an array");
+                for (const auto& l : design.at("loads")) {
+                    extra_loads.push_back(parse_load_json(l, conns, /*require_valid_conn=*/true));
+                }
+            }
+            if (design.contains("springs") && !design.at("springs").is_null()) {
+                springs = parse_springs_array(design.at("springs"), parsed_parts, conns);
+            }
+            if (design.contains("couplings") && !design.at("couplings").is_null()) {
+                couplings = parse_couplings_array(design.at("couplings"), conns);
+            }
+            if (design.contains("contacts") && !design.at("contacts").is_null()) {
+                contacts = parse_contacts_config(design.at("contacts"));
+            }
         }
 
-        for (const auto& part : parsed_parts) {
-            if (part_is_nonplanar_3d(part)) {
+        const bool use_stage2 = assembly_uses_stage2_physics(
+            parsed_parts, conns, drive_spec, load_spec, extra_drives, extra_loads,
+            springs, couplings, contacts, design_mode, &simulation);
+
+        if (!use_stage2 || design_mode == "planar") {
+            if (simulation.gravity_m_s2[2] != 0.0) {
                 throw std::invalid_argument(
-                    "planar Chrono dynamics does not support 3D out-of-plane part pose or tilted workplane (" +
-                    part.id + "); 3D unconstrained dynamics is scheduled for Stage 2");
+                    "平面多体动力学不支持非零 Z 方向重力分量（gravity_m_s2[2] != 0），禁止静默忽略");
+            }
+            for (const auto& part : parsed_parts) {
+                if (part_is_nonplanar_3d(part)) {
+                    throw std::invalid_argument(
+                        "planar Chrono dynamics does not support 3D out-of-plane part pose or tilted workplane (" +
+                        part.id + "); set design.mode='3d' to run full 6-DOF 3D dynamics");
+                }
             }
         }
         if (frame_id.empty()) {
             throw std::invalid_argument(
                 "多体连接试动必须先指定一个固定机架零件（frame_part_id 不能为空或 null；请先指定机架后再试动）");
         }
-        if (conns.empty()) {
-            throw std::invalid_argument("多体连接试动需要至少一条有效连接（请先建立固定连接或旋转副）");
+        if (conns.empty() && !contacts.enabled) {
+            throw std::invalid_argument("多体连接试动需要至少一条有效连接（或启用 contacts 碰撞接触）");
         }
         std::vector<std::string> invalid_ids;
         for (const auto& c : conns) {
@@ -280,16 +355,18 @@ json run_assembly_impl(
             throw std::invalid_argument(
                 "存在失效连接（" + format_conflict_list(invalid_ids) + "），必须先重选连接点或删除后再试动");
         }
-        if (drive_spec.has_value()) {
-            const Connection* dc = find_conn_in_list(conns, drive_spec->connection_id);
-            if (!dc || dc->type != ConnectionType::revolute || dc->status != ConnectionStatus::valid) {
-                throw std::invalid_argument("输入驱动轴引用无效或已失效的连接：" + drive_spec->connection_id);
+        if (!use_stage2) {
+            if (drive_spec.has_value()) {
+                const Connection* dc = find_conn_in_list(conns, drive_spec->connection_id);
+                if (!dc || dc->type != ConnectionType::revolute || dc->status != ConnectionStatus::valid) {
+                    throw std::invalid_argument("输入驱动轴引用无效或已失效的连接：" + drive_spec->connection_id);
+                }
             }
-        }
-        if (load_spec.has_value()) {
-            const Connection* lc = find_conn_in_list(conns, load_spec->connection_id);
-            if (!lc || lc->type != ConnectionType::revolute || lc->status != ConnectionStatus::valid) {
-                throw std::invalid_argument("输出阻尼负载轴引用无效或已失效的连接：" + load_spec->connection_id);
+            if (load_spec.has_value()) {
+                const Connection* lc = find_conn_in_list(conns, load_spec->connection_id);
+                if (!lc || lc->type != ConnectionType::revolute || lc->status != ConnectionStatus::valid) {
+                    throw std::invalid_argument("输出阻尼负载轴引用无效或已失效的连接：" + load_spec->connection_id);
+                }
             }
         }
 
@@ -299,7 +376,8 @@ json run_assembly_impl(
         std::vector<AssemblyBodyInput> body_inputs;
         body_inputs.reserve(parsed_parts.size());
         for (std::size_t i = 0; i < parsed_parts.size(); ++i) {
-            body_inputs.push_back({parsed_parts[i], parsed_props[i], parsed_parts[i].id == frame_id});
+            const Mesh* mesh_ptr = (i < compiled_refs.size() && compiled_refs[i]) ? &compiled_refs[i]->raw_mesh : nullptr;
+            body_inputs.push_back({parsed_parts[i], parsed_props[i], parsed_parts[i].id == frame_id, mesh_ptr});
         }
 
         const auto& config = input.at("simulation");
@@ -308,7 +386,7 @@ json run_assembly_impl(
             {"design_fingerprint", fingerprint(design)},
             {"simulation_fingerprint", fingerprint(config)},
             {"experiment_fingerprint", fingerprint(input)},
-            {"frame", "world_xy_midplane_z0"},
+            {"frame", use_stage2 ? "world_3d" : "world_xy_midplane_z0"},
             {"clock", {{"requested_step_us", config.at("step_us")},
                        {"actual_step_us", simulation.step_ns / 1000}}},
             {"backend", {{"name", "Project Chrono"}, {"version", CHRONO_VERSION},
@@ -318,55 +396,74 @@ json run_assembly_impl(
         if (drive_spec.has_value()) record["drive"] = drive_to_json(*drive_spec);
         if (load_spec.has_value()) record["load"] = load_to_json(*load_spec);
 
+        Stage2AssemblyOptions s2_opts{};
+        s2_opts.mode_3d = (design_mode == "3d");
+        s2_opts.contacts = contacts;
+        s2_opts.springs = springs;
+        s2_opts.couplings = couplings;
+        s2_opts.extra_drives = extra_drives;
+        s2_opts.extra_loads = extra_loads;
+
         std::vector<AssemblySnapshot> snapshots;
-        try {
-            // Note: target_spec is NEVER passed into release_assembly (compile-time P3 isolation).
-            release_assembly(body_inputs, conns, drive_spec, load_spec, simulation, snapshots, stop,
-                             [&](const AssemblySnapshot& s) {
-                if (publish) {
-                    AssemblyFrame frame{};
-                    frame.time_ns = s.time_ns;
-                    frame.bodies.reserve(s.bodies.size());
-                    for (const auto& b : s.bodies) {
-                        frame.bodies.push_back({b.part_id, b.com_m, b.rotation_wxyz});
-                    }
-                    if (s.drive.has_value()) {
-                        frame.has_drive = true;
-                        frame.drive = {s.drive->connection_id, s.drive->angle_deg, s.drive->omega_rad_s,
-                                       s.drive->rpm, s.drive->actual_torque_nm, s.drive->power_w,
-                                       s.drive->cumulative_work_j};
-                    }
-                    if (s.load.has_value()) {
-                        frame.has_load = true;
-                        frame.load = {s.load->connection_id, s.load->angle_deg, s.load->omega_rad_s,
-                                      s.load->rpm, s.load->actual_torque_nm, s.load->power_w,
-                                      s.load->cumulative_work_j};
-                    }
-                    frame.kinetic_energy_j = s.kinetic_energy_j;
-                    frame.potential_energy_j = s.potential_energy_j;
-                    frame.energy_residual_j = s.energy_residual_j;
-                    if (!publish(frame)) throw Cancelled{};
+        auto publish_cb = [&](const AssemblySnapshot& s) {
+            if (publish) {
+                AssemblyFrame frame{};
+                frame.time_ns = s.time_ns;
+                frame.bodies.reserve(s.bodies.size());
+                for (const auto& b : s.bodies) {
+                    frame.bodies.push_back({b.part_id, b.com_m, b.rotation_wxyz});
                 }
-            });
+                if (s.drive.has_value()) {
+                    frame.has_drive = true;
+                    frame.drive = {s.drive->connection_id, s.drive->angle_deg, s.drive->omega_rad_s,
+                                   s.drive->rpm, s.drive->actual_torque_nm, s.drive->power_w,
+                                   s.drive->cumulative_work_j};
+                }
+                if (s.load.has_value()) {
+                    frame.has_load = true;
+                    frame.load = {s.load->connection_id, s.load->angle_deg, s.load->omega_rad_s,
+                                  s.load->rpm, s.load->actual_torque_nm, s.load->power_w,
+                                  s.load->cumulative_work_j};
+                }
+                frame.kinetic_energy_j = s.kinetic_energy_j;
+                frame.potential_energy_j = s.potential_energy_j;
+                frame.energy_residual_j = s.energy_residual_j;
+                if (!publish(frame)) throw Cancelled{};
+            }
+        };
+
+        try {
+            if (use_stage2) {
+                release_assembly_3d(body_inputs, conns, drive_spec, load_spec, simulation, s2_opts, snapshots, stop, publish_cb);
+                record["backend"]["solver"] = s2_opts.solver_used;
+                record["backend"]["integrator"] =
+                    (s2_opts.solver_used == "chrono_sparse_qr") ? "HHT" : "EULER_IMPLICIT_LINEARIZED";
+            } else {
+                // Note: target_spec is NEVER passed into release_assembly (compile-time P3 isolation).
+                release_assembly(body_inputs, conns, drive_spec, load_spec, simulation, snapshots, stop, publish_cb);
+            }
             if (stop.stop_requested()) throw Cancelled{};
         } catch (const std::exception& ex) {
             if (!dynamic_cast<const Cancelled*>(&ex)) {
                 solver_failed = true;
             }
             record["status"] = "computation_failed";
-            for (const auto& s : snapshots) record["snapshots"].push_back(serialize_assembly_snapshot(s));
-            if (!snapshots.empty()) record["last_valid_snapshot"] = serialize_assembly_snapshot(snapshots.back());
+            for (const auto& s : snapshots) record["snapshots"].push_back(serialize_assembly_snapshot(s, use_stage2));
+            if (!snapshots.empty()) record["last_valid_snapshot"] = serialize_assembly_snapshot(snapshots.back(), use_stage2);
             report["records"].push_back(std::move(record));
             throw;
         }
 
-        for (const auto& s : snapshots) record["snapshots"].push_back(serialize_assembly_snapshot(s));
+        for (const auto& s : snapshots) record["snapshots"].push_back(serialize_assembly_snapshot(s, use_stage2));
         record["clock"]["end_us"] = snapshots.back().time_ns / 1000.0;
         record["status"] = "completed";
         report["records"].push_back(std::move(record));
 
-        json traj = check_assembly_trajectory(
-            body_inputs, conns, drive_spec, load_spec, topology, simulation, snapshots, limits, stop);
+        json traj = use_stage2
+            ? check_assembly_trajectory_stage2(
+                  body_inputs, conns, drive_spec, load_spec, topology, simulation, s2_opts, snapshots, limits, stop)
+            : check_assembly_trajectory(
+                  body_inputs, conns, drive_spec, load_spec, topology, simulation, snapshots, limits, stop);
         if (stop.stop_requested()) throw Cancelled{};
         traj["revision"] = revision;
 

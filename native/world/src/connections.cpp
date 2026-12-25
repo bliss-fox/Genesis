@@ -19,6 +19,20 @@ bool finite_vec3(const Vec3& v) {
     return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
 }
 
+void orthonormal_basis_from_unit(const Eigen::Vector3d& u, Eigen::Vector3d& e1, Eigen::Vector3d& e2) {
+    const Eigen::Vector3d h = (std::abs(u.x()) < 0.9) ? Eigen::Vector3d(1.0, 0.0, 0.0) : Eigen::Vector3d(0.0, 1.0, 0.0);
+    e2 = u.cross(h).normalized();
+    e1 = e2.cross(u).normalized();
+}
+
+Eigen::Matrix3d skew3(const Eigen::Vector3d& v) {
+    Eigen::Matrix3d S;
+    S << 0.0, -v.z(), v.y(),
+         v.z(), 0.0, -v.x(),
+        -v.y(), v.x(), 0.0;
+    return S;
+}
+
 }  // namespace
 
 std::string check_connection_geometry_reason(const Connection& conn, const Part& part_a, const Part& part_b) {
@@ -28,35 +42,66 @@ std::string check_connection_geometry_reason(const Connection& conn, const Part&
     if (!finite_vec3(conn.local_anchor_b_mm)) {
         return std::format("连接 {} 在零件 {} 上的局部连接点包含非有限数值", conn.id, part_b.id);
     }
-    if (std::abs(conn.local_anchor_a_mm[2]) > connection_midplane_tol_mm) {
-        return std::format("连接 {} 在零件 {} 上的局部连接点偏离中面 z=0（|z|={:.6f} mm > {:.1e} mm）",
-                           conn.id, part_a.id, std::abs(conn.local_anchor_a_mm[2]), connection_midplane_tol_mm);
+    const bool is_planar_legacy =
+        (conn.type == ConnectionType::fixed || conn.type == ConnectionType::revolute) &&
+        !(conn.type == ConnectionType::revolute &&
+          (std::abs(conn.axis[0]) > 1e-12 || std::abs(conn.axis[1]) > 1e-12)) &&
+        !part_is_nonplanar_3d(part_a) && !part_is_nonplanar_3d(part_b) &&
+        !part_a.brep_data.has_value() && !part_b.brep_data.has_value();
+
+    if (is_planar_legacy) {
+        if (std::abs(conn.local_anchor_a_mm[2]) > connection_midplane_tol_mm) {
+            return std::format("连接 {} 在零件 {} 上的局部连接点偏离中面 z=0（|z|={:.6f} mm > {:.1e} mm）",
+                               conn.id, part_a.id, std::abs(conn.local_anchor_a_mm[2]), connection_midplane_tol_mm);
+        }
+        if (std::abs(conn.local_anchor_b_mm[2]) > connection_midplane_tol_mm) {
+            return std::format("连接 {} 在零件 {} 上的局部连接点偏离中面 z=0（|z|={:.6f} mm > {:.1e} mm）",
+                               conn.id, part_b.id, std::abs(conn.local_anchor_b_mm[2]), connection_midplane_tol_mm);
+        }
+        if (!point_in_part_strict(part_a, conn.local_anchor_a_mm[0], conn.local_anchor_a_mm[1])) {
+            return std::format("连接 {} 在零件 {} 上的局部连接点 ({:.3f}, {:.3f}) 落在零件轮廓之外或边界上",
+                               conn.id, part_a.id, conn.local_anchor_a_mm[0], conn.local_anchor_a_mm[1]);
+        }
+        if (!point_in_part_strict(part_b, conn.local_anchor_b_mm[0], conn.local_anchor_b_mm[1])) {
+            return std::format("连接 {} 在零件 {} 上的局部连接点 ({:.3f}, {:.3f}) 落在零件轮廓之外或边界上",
+                               conn.id, part_b.id, conn.local_anchor_b_mm[0], conn.local_anchor_b_mm[1]);
+        }
     }
-    if (std::abs(conn.local_anchor_b_mm[2]) > connection_midplane_tol_mm) {
-        return std::format("连接 {} 在零件 {} 上的局部连接点偏离中面 z=0（|z|={:.6f} mm > {:.1e} mm）",
-                           conn.id, part_b.id, std::abs(conn.local_anchor_b_mm[2]), connection_midplane_tol_mm);
-    }
-    if (!point_in_part_strict(part_a, conn.local_anchor_a_mm[0], conn.local_anchor_a_mm[1])) {
-        return std::format("连接 {} 在零件 {} 上的局部连接点 ({:.3f}, {:.3f}) 落在零件轮廓之外或边界上",
-                           conn.id, part_a.id, conn.local_anchor_a_mm[0], conn.local_anchor_a_mm[1]);
-    }
-    if (!point_in_part_strict(part_b, conn.local_anchor_b_mm[0], conn.local_anchor_b_mm[1])) {
-        return std::format("连接 {} 在零件 {} 上的局部连接点 ({:.3f}, {:.3f}) 落在零件轮廓之外或边界上",
-                           conn.id, part_b.id, conn.local_anchor_b_mm[0], conn.local_anchor_b_mm[1]);
-    }
+
     const Vec3 wa = pose_local_to_world_mm(part_a.pose, conn.local_anchor_a_mm);
     const Vec3 wb = pose_local_to_world_mm(part_b.pose, conn.local_anchor_b_mm);
     if (!finite_vec3(wa) || !finite_vec3(wb)) {
         return std::format("连接 {} 的世界坐标连接点溢出", conn.id);
     }
-    const double gap_mm = std::hypot(wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]);
-    if (!std::isfinite(gap_mm) || gap_mm > connection_coincidence_tol_mm) {
-        return std::format("连接 {} 两端连接点在世界坐标下不重合（{}→({:.3f},{:.3f},{:.3f}) vs {}→({:.3f},{:.3f},{:.3f})，偏差 {:.4f} mm > {:.3f} mm）",
-                           conn.id, part_a.id, wa[0], wa[1], wa[2],
-                           part_b.id, wb[0], wb[1], wb[2],
-                           gap_mm, connection_coincidence_tol_mm);
+
+    if (conn.type == ConnectionType::prismatic || conn.type == ConnectionType::cylindrical) {
+        const Eigen::Vector3d d(wb[0] - wa[0], wb[1] - wa[1], wb[2] - wa[2]);
+        const Eigen::Vector3d u = Eigen::Vector3d(conn.axis[0], conn.axis[1], conn.axis[2]).normalized();
+        const double axial_mm = d.dot(u);
+        const double perp_mm = (d - axial_mm * u).norm();
+        if (!std::isfinite(perp_mm) || perp_mm > connection_coincidence_tol_mm) {
+            return std::format("连接 {}（滑动/圆柱副）两端锚点偏离滑移轴线（垂距 {:.4f} mm > {:.3f} mm）",
+                               conn.id, perp_mm, connection_coincidence_tol_mm);
+        }
+        if (conn.limits_mm.has_value()) {
+            const double lo = (*conn.limits_mm)[0];
+            const double hi = (*conn.limits_mm)[1];
+            if (axial_mm < lo - connection_coincidence_tol_mm || axial_mm > hi + connection_coincidence_tol_mm) {
+                return std::format("连接 {} 初始滑移位置 {:.3f} mm 超出行程限位 [{:.3f}, {:.3f}] mm",
+                                   conn.id, axial_mm, lo, hi);
+            }
+        }
+    } else {
+        const double gap_mm = std::hypot(wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]);
+        if (!std::isfinite(gap_mm) || gap_mm > connection_coincidence_tol_mm) {
+            return std::format("连接 {} 两端连接点在世界坐标下不重合（{}→({:.3f},{:.3f},{:.3f}) vs {}→({:.3f},{:.3f},{:.3f})，偏差 {:.4f} mm > {:.3f} mm）",
+                               conn.id, part_a.id, wa[0], wa[1], wa[2],
+                               part_b.id, wb[0], wb[1], wb[2],
+                               gap_mm, connection_coincidence_tol_mm);
+        }
     }
-    if (conn.type == ConnectionType::fixed) {
+
+    if (conn.type == ConnectionType::fixed && is_planar_legacy) {
         if (!std::isfinite(conn.relative_rotation_deg)) {
             return std::format("固定连接 {} 缺少有限相对转角 relative_rotation_deg", conn.id);
         }
@@ -95,8 +140,21 @@ TopologyReport analyze_assembly_topology(
             moving_slot.emplace(i, next_slot++);
         }
     }
+    bool is_planar_only = true;
+    for (const auto& p : parts) {
+        if (part_is_nonplanar_3d(p)) is_planar_only = false;
+    }
+    for (const auto& c : connections) {
+        if (c.status != ConnectionStatus::valid) continue;
+        if (c.type != ConnectionType::fixed && c.type != ConnectionType::revolute) is_planar_only = false;
+        if (c.type == ConnectionType::revolute &&
+            (std::abs(c.axis[0]) > 1e-12 || std::abs(c.axis[1]) > 1e-12)) {
+            is_planar_only = false;
+        }
+    }
+
     rep.moving_body_count = static_cast<std::size_t>(next_slot);
-    rep.planar_coordinates = 3 * next_slot;
+    rep.planar_coordinates = (is_planar_only ? 3 : 6) * next_slot;
 
     // Graph over valid connections for connected components, cyclomatic number & Tarjan bridges.
     struct AdjEdge {
@@ -113,12 +171,27 @@ TopologyReport analyze_assembly_topology(
             continue;
         }
         ++rep.valid_connection_count;
-        if (c.type == ConnectionType::fixed) {
-            ++rep.fixed_count;
-            total_rows += 3;
-        } else {
-            ++rep.revolute_count;
-            total_rows += 2;
+        switch (c.type) {
+            case ConnectionType::fixed:
+                ++rep.fixed_count;
+                total_rows += is_planar_only ? 3 : 6;
+                break;
+            case ConnectionType::revolute:
+                ++rep.revolute_count;
+                total_rows += is_planar_only ? 2 : 5;
+                break;
+            case ConnectionType::prismatic:
+                ++rep.prismatic_count;
+                total_rows += 5;
+                break;
+            case ConnectionType::cylindrical:
+                ++rep.cylindrical_count;
+                total_rows += 4;
+                break;
+            case ConnectionType::spherical:
+                ++rep.spherical_count;
+                total_rows += 3;
+                break;
         }
         valid_indices.push_back(k);
         const auto ia = part_index.at(c.part_a_id);
@@ -239,47 +312,124 @@ TopologyReport analyze_assembly_topology(
     row_owner.reserve(static_cast<std::size_t>(total_rows));
 
     int row = 0;
-    for (std::size_t k : valid_indices) {
-        const auto& c = connections[k];
-        const auto ia = part_index.at(c.part_a_id);
-        const auto ib = part_index.at(c.part_b_id);
-        const Vec3 wa = pose_local_to_world_mm(parts[ia].pose, c.local_anchor_a_mm);
-        const Vec3 wb = pose_local_to_world_mm(parts[ib].pose, c.local_anchor_b_mm);
-        const Vec3 ca = world_com_m(ia);
-        const Vec3 cb = world_com_m(ib);
-        const double rAx = wa[0] * 1e-3 - ca[0];
-        const double rAy = wa[1] * 1e-3 - ca[1];
-        const double rBx = wb[0] * 1e-3 - cb[0];
-        const double rBy = wb[1] * 1e-3 - cb[1];
+    if (is_planar_only) {
+        for (std::size_t k : valid_indices) {
+            const auto& c = connections[k];
+            const auto ia = part_index.at(c.part_a_id);
+            const auto ib = part_index.at(c.part_b_id);
+            const Vec3 wa = pose_local_to_world_mm(parts[ia].pose, c.local_anchor_a_mm);
+            const Vec3 wb = pose_local_to_world_mm(parts[ib].pose, c.local_anchor_b_mm);
+            const Vec3 ca = world_com_m(ia);
+            const Vec3 cb = world_com_m(ib);
+            const double rAx = wa[0] * 1e-3 - ca[0];
+            const double rAy = wa[1] * 1e-3 - ca[1];
+            const double rBx = wb[0] * 1e-3 - cb[0];
+            const double rBy = wb[1] * 1e-3 - cb[1];
 
-        const auto slot_a = moving_slot.find(ia);
-        const auto slot_b = moving_slot.find(ib);
+            const auto slot_a = moving_slot.find(ia);
+            const auto slot_b = moving_slot.find(ib);
 
-        // c_x = (xA + rAx) - (xB + rBx) = 0
-        // c_y = (yA + rAy) - (yB + rBy) = 0
-        if (slot_a != moving_slot.end()) {
-            const int ca0 = 3 * slot_a->second;
-            J(row, ca0 + 0) = 1.0;
-            J(row, ca0 + 2) = -rAy / l_char_m;
-            J(row + 1, ca0 + 1) = 1.0;
-            J(row + 1, ca0 + 2) = rAx / l_char_m;
-        }
-        if (slot_b != moving_slot.end()) {
-            const int cb0 = 3 * slot_b->second;
-            J(row, cb0 + 0) = -1.0;
-            J(row, cb0 + 2) = rBy / l_char_m;
-            J(row + 1, cb0 + 1) = -1.0;
-            J(row + 1, cb0 + 2) = -rBx / l_char_m;
-        }
-        row_owner.push_back(k);
-        row_owner.push_back(k);
-        row += 2;
-
-        if (c.type == ConnectionType::fixed) {
-            if (slot_a != moving_slot.end()) J(row, 3 * slot_a->second + 2) = 1.0;
-            if (slot_b != moving_slot.end()) J(row, 3 * slot_b->second + 2) = -1.0;
+            // c_x = (xA + rAx) - (xB + rBx) = 0
+            // c_y = (yA + rAy) - (yB + rBy) = 0
+            if (slot_a != moving_slot.end()) {
+                const int ca0 = 3 * slot_a->second;
+                J(row, ca0 + 0) = 1.0;
+                J(row, ca0 + 2) = -rAy / l_char_m;
+                J(row + 1, ca0 + 1) = 1.0;
+                J(row + 1, ca0 + 2) = rAx / l_char_m;
+            }
+            if (slot_b != moving_slot.end()) {
+                const int cb0 = 3 * slot_b->second;
+                J(row, cb0 + 0) = -1.0;
+                J(row, cb0 + 2) = rBy / l_char_m;
+                J(row + 1, cb0 + 1) = -1.0;
+                J(row + 1, cb0 + 2) = -rBx / l_char_m;
+            }
             row_owner.push_back(k);
-            row += 1;
+            row_owner.push_back(k);
+            row += 2;
+
+            if (c.type == ConnectionType::fixed) {
+                if (slot_a != moving_slot.end()) J(row, 3 * slot_a->second + 2) = 1.0;
+                if (slot_b != moving_slot.end()) J(row, 3 * slot_b->second + 2) = -1.0;
+                row_owner.push_back(k);
+                row += 1;
+            }
+        }
+    } else {
+        for (std::size_t k : valid_indices) {
+            const auto& c = connections[k];
+            const auto ia = part_index.at(c.part_a_id);
+            const auto ib = part_index.at(c.part_b_id);
+            const Vec3 wa = pose_local_to_world_mm(parts[ia].pose, c.local_anchor_a_mm);
+            const Vec3 wb = pose_local_to_world_mm(parts[ib].pose, c.local_anchor_b_mm);
+            const Vec3 ca = world_com_m(ia);
+            const Vec3 cb = world_com_m(ib);
+            const Eigen::Vector3d rA(wa[0] * 1e-3 - ca[0], wa[1] * 1e-3 - ca[1], wa[2] * 1e-3 - ca[2]);
+            const Eigen::Vector3d rB(wb[0] * 1e-3 - cb[0], wb[1] * 1e-3 - cb[1], wb[2] * 1e-3 - cb[2]);
+            const Eigen::Matrix3d sA = -skew3(rA) / l_char_m;
+            const Eigen::Matrix3d sB = -skew3(rB) / l_char_m;
+            const auto slot_a = moving_slot.find(ia);
+            const auto slot_b = moving_slot.find(ib);
+
+            auto add_trans_dir = [&](const Eigen::Vector3d& dir) {
+                if (slot_a != moving_slot.end()) {
+                    const int c0 = 6 * slot_a->second;
+                    J.block<1, 3>(row, c0) = dir.transpose();
+                    J.block<1, 3>(row, c0 + 3) = dir.transpose() * sA;
+                }
+                if (slot_b != moving_slot.end()) {
+                    const int c0 = 6 * slot_b->second;
+                    J.block<1, 3>(row, c0) = -dir.transpose();
+                    J.block<1, 3>(row, c0 + 3) = -dir.transpose() * sB;
+                }
+                row_owner.push_back(k);
+                ++row;
+            };
+            auto add_rot_dir = [&](const Eigen::Vector3d& dir) {
+                if (slot_a != moving_slot.end()) {
+                    J.block<1, 3>(row, 6 * slot_a->second + 3) = dir.transpose();
+                }
+                if (slot_b != moving_slot.end()) {
+                    J.block<1, 3>(row, 6 * slot_b->second + 3) = -dir.transpose();
+                }
+                row_owner.push_back(k);
+                ++row;
+            };
+
+            const Eigen::Vector3d u = Eigen::Vector3d(c.axis[0], c.axis[1], c.axis[2]).normalized();
+            Eigen::Vector3d e1, e2;
+            orthonormal_basis_from_unit(u, e1, e2);
+
+            if (c.type == ConnectionType::fixed) {
+                add_trans_dir(Eigen::Vector3d::UnitX());
+                add_trans_dir(Eigen::Vector3d::UnitY());
+                add_trans_dir(Eigen::Vector3d::UnitZ());
+                add_rot_dir(Eigen::Vector3d::UnitX());
+                add_rot_dir(Eigen::Vector3d::UnitY());
+                add_rot_dir(Eigen::Vector3d::UnitZ());
+            } else if (c.type == ConnectionType::revolute) {
+                add_trans_dir(Eigen::Vector3d::UnitX());
+                add_trans_dir(Eigen::Vector3d::UnitY());
+                add_trans_dir(Eigen::Vector3d::UnitZ());
+                add_rot_dir(e1);
+                add_rot_dir(e2);
+            } else if (c.type == ConnectionType::prismatic) {
+                add_trans_dir(e1);
+                add_trans_dir(e2);
+                add_rot_dir(Eigen::Vector3d::UnitX());
+                add_rot_dir(Eigen::Vector3d::UnitY());
+                add_rot_dir(Eigen::Vector3d::UnitZ());
+            } else if (c.type == ConnectionType::cylindrical) {
+                add_trans_dir(e1);
+                add_trans_dir(e2);
+                add_rot_dir(e1);
+                add_rot_dir(e2);
+            } else if (c.type == ConnectionType::spherical) {
+                add_trans_dir(Eigen::Vector3d::UnitX());
+                add_trans_dir(Eigen::Vector3d::UnitY());
+                add_trans_dir(Eigen::Vector3d::UnitZ());
+            }
         }
     }
 

@@ -803,4 +803,288 @@ json check_assembly_trajectory(
     return result;
 }
 
+json check_assembly_trajectory_stage2(
+    const std::vector<AssemblyBodyInput>& bodies,
+    const std::vector<Connection>& connections,
+    const std::optional<DriveSpec>& drive,
+    const std::optional<LoadSpec>& load,
+    const TopologyReport& topology,
+    const Simulation& simulation,
+    const Stage2AssemblyOptions& options,
+    const std::vector<AssemblySnapshot>& frames,
+    const json& limits,
+    std::stop_token stop) {
+    (void)topology;
+    json result{
+        {"start_us", frames.empty() ? 0.0 : frames.front().time_ns / 1000.0},
+        {"end_us", frames.empty() ? 0.0 : frames.back().time_ns / 1000.0},
+        {"steps", simulation.steps},
+        {"step_us", simulation.step_ns / 1000.0},
+        {"solver_used", options.solver_used},
+        {"mode", options.mode_3d ? "3d" : "stage2"}
+    };
+    try {
+        if (frames.size() != static_cast<std::size_t>(simulation.steps) + 1) {
+            throw std::runtime_error("Stage 2 assembly trajectory frame count mismatch");
+        }
+        std::unordered_map<std::string, std::size_t> part_idx;
+        for (std::size_t i = 0; i < bodies.size(); ++i) part_idx.emplace(bodies[i].part.id, i);
+
+        std::vector<Vector> com0_m(bodies.size());
+        for (std::size_t i = 0; i < bodies.size(); ++i) {
+            com0_m[i] = {
+                bodies[i].props.com_m[0] + bodies[i].props.origin_mm[0] * 1e-3,
+                bodies[i].props.com_m[1] + bodies[i].props.origin_mm[1] * 1e-3,
+                bodies[i].props.com_m[2] + bodies[i].props.origin_mm[2] * 1e-3
+            };
+        }
+
+        struct ConnGeom {
+            std::size_t ia = 0;
+            std::size_t ib = 0;
+            Vector ra_m;
+            Vector rb_m;
+            Vector u_a;
+            double init_axial_m = 0.0;
+        };
+        std::vector<ConnGeom> cgeoms;
+        cgeoms.reserve(connections.size());
+        for (const auto& c : connections) {
+            const auto ia = part_idx.at(c.part_a_id);
+            const auto ib = part_idx.at(c.part_b_id);
+            const Vec3 wa_mm = pose_local_to_world_mm(bodies[ia].part.pose, c.local_anchor_a_mm);
+            const Vec3 wb_mm = pose_local_to_world_mm(bodies[ib].part.pose, c.local_anchor_b_mm);
+            const Vector wa_m(wa_mm[0] * 1e-3, wa_mm[1] * 1e-3, wa_mm[2] * 1e-3);
+            const Vector wb_m(wb_mm[0] * 1e-3, wb_mm[1] * 1e-3, wb_mm[2] * 1e-3);
+            const Vector u = vector(c.axis).normalized();
+            cgeoms.push_back({ia, ib, wa_m - com0_m[ia], wb_m - com0_m[ib], u, (wb_m - wa_m).dot(u)});
+        }
+
+        AssemblyPeak frame_drift_mm;
+        AssemblyPeak joint_res_mm;
+        AssemblyPeak fixed_ang_deg;
+        AssemblyPeak limit_viol_mm;
+        AssemblyPeak limit_viol_deg;
+        AssemblyPeak penetration_mm;
+        std::size_t max_contact_count = 0;
+        double max_energy_res_j = 0.0;
+        double max_energy_scale_j = 0.0;
+        double max_kinetic_j = 0.0;
+        double max_spring_j = 0.0;
+
+        for (std::size_t k = 0; k < frames.size(); ++k) {
+            if (stop.stop_requested()) throw Cancelled{};
+            const auto& f = frames[k];
+            if (f.time_ns != static_cast<std::int64_t>(k) * simulation.step_ns) {
+                throw std::runtime_error("Stage 2 assembly trajectory timestamp mismatch");
+            }
+            if (f.bodies.size() != bodies.size()) {
+                throw std::runtime_error("Stage 2 assembly snapshot body count mismatch");
+            }
+            max_contact_count = std::max(max_contact_count, f.contact_count);
+            penetration_mm.observe(f.max_penetration_mm, f.time_ns);
+            max_energy_res_j = std::max(max_energy_res_j, std::abs(f.energy_residual_j));
+            max_kinetic_j = std::max(max_kinetic_j, std::abs(f.kinetic_energy_j));
+            max_spring_j = std::max(max_spring_j, std::abs(f.spring_energy_j));
+            max_energy_scale_j = std::max(
+                max_energy_scale_j,
+                std::abs(f.kinetic_energy_j) + std::abs(f.potential_energy_j) + std::abs(f.spring_energy_j) +
+                    (f.drive.has_value() ? std::abs(f.drive->cumulative_work_j) : 0.0) +
+                    (f.load.has_value() ? std::abs(f.load->cumulative_work_j) : 0.0));
+
+            for (std::size_t i = 0; i < bodies.size(); ++i) {
+                const auto& bs = f.bodies[i];
+                if (bodies[i].fixed) {
+                    const double d_mm = (vector(bs.com_m) - com0_m[i]).norm() * 1e3;
+                    frame_drift_mm.observe(d_mm, f.time_ns, bodies[i].part.id);
+                }
+            }
+
+            for (std::size_t ci = 0; ci < connections.size(); ++ci) {
+                const auto& c = connections[ci];
+                const auto& cg = cgeoms[ci];
+                const auto& ba = f.bodies[cg.ia];
+                const auto& bb = f.bodies[cg.ib];
+                const Eigen::Quaterniond qa(ba.rotation_wxyz[0], ba.rotation_wxyz[1],
+                                            ba.rotation_wxyz[2], ba.rotation_wxyz[3]);
+                const Eigen::Quaterniond qb(bb.rotation_wxyz[0], bb.rotation_wxyz[1],
+                                            bb.rotation_wxyz[2], bb.rotation_wxyz[3]);
+                const Vector pa = vector(ba.com_m) + qa * cg.ra_m;
+                const Vector pb = vector(bb.com_m) + qb * cg.rb_m;
+                const Vector diff = pb - pa;
+                if (c.type == ConnectionType::prismatic || c.type == ConnectionType::cylindrical) {
+                    const Vector u_w = (qa * cg.u_a).normalized();
+                    const double axial_m = diff.dot(u_w);
+                    const double perp_mm = (diff - axial_m * u_w).norm() * 1e3;
+                    joint_res_mm.observe(perp_mm, f.time_ns, c.id);
+                    if (c.limits_mm.has_value()) {
+                        const double axial_mm = axial_m * 1e3;
+                        const double viol = std::max({0.0, (*c.limits_mm)[0] - axial_mm, axial_mm - (*c.limits_mm)[1]});
+                        limit_viol_mm.observe(viol, f.time_ns, c.id);
+                    }
+                } else {
+                    joint_res_mm.observe(diff.norm() * 1e3, f.time_ns, c.id);
+                }
+                if (c.type == ConnectionType::fixed) {
+                    const Eigen::Quaterniond qrel = qa.conjugate() * qb;
+                    const double ang_deg = 2.0 * std::acos(std::clamp(std::abs(qrel.w()), 0.0, 1.0)) * 180.0 / pi;
+                    fixed_ang_deg.observe(ang_deg, f.time_ns, c.id);
+                }
+                if (c.limits_deg.has_value()) {
+                    const Eigen::Quaterniond qrel = qa.conjugate() * qb;
+                    const double sin_h = Eigen::Vector3d(qrel.x(), qrel.y(), qrel.z()).dot(cg.u_a);
+                    const double ang_deg = 2.0 * std::atan2(sin_h, qrel.w()) * 180.0 / pi;
+                    const double viol = std::max({0.0, (*c.limits_deg)[0] - ang_deg, ang_deg - (*c.limits_deg)[1]});
+                    limit_viol_deg.observe(viol, f.time_ns, c.id);
+                }
+            }
+        }
+
+        const bool non_smooth = options.has_contacts_or_limits || (options.solver_used == "chrono_smc");
+        const double lim_frame = limits.value("frame_drift_mm", 1e-6);
+        const double lim_joint = non_smooth
+            ? std::max(limits.value("joint_residual_mm", 1e-3), 0.5)
+            : limits.value("joint_residual_mm", 1e-3);
+        const double lim_fixed_ang = non_smooth
+            ? std::max(limits.value("fixed_angle_error_deg", 1e-3), 0.1)
+            : limits.value("fixed_angle_error_deg", 1e-3);
+        const double lim_pen_mm = std::max(2.0, 10.0 * options.contacts.margin_mm);
+        const double lim_travel_mm = 0.5;
+        const double lim_travel_deg = 0.5;
+        const double energy_frac = limits.value("energy_fraction", 5e-3);
+        const double lim_energy_j = std::max(1e-5, energy_frac * std::max(1e-3, max_energy_scale_j));
+
+        json violations = json::array();
+        json metrics{
+            {"frame_drift_mm", frame_drift_mm.report(lim_frame)},
+            {"joint_residual_mm", joint_res_mm.report(lim_joint)},
+            {"fixed_angle_error_deg", fixed_ang_deg.report(lim_fixed_ang)},
+            {"limit_violation_mm", limit_viol_mm.report(lim_travel_mm)},
+            {"limit_violation_deg", limit_viol_deg.report(lim_travel_deg)},
+            {"contact_penetration_mm", penetration_mm.report(lim_pen_mm)}
+        };
+        if (metrics["frame_drift_mm"]["status"] != "passed") violations.push_back("frame_drift_mm");
+        if (metrics["joint_residual_mm"]["status"] != "passed") violations.push_back("joint_residual_mm");
+        if (metrics["fixed_angle_error_deg"]["status"] != "passed") violations.push_back("fixed_angle_error_deg");
+        if (metrics["limit_violation_mm"]["status"] != "passed") violations.push_back("limit_violation_mm");
+        if (metrics["limit_violation_deg"]["status"] != "passed") violations.push_back("limit_violation_deg");
+        if (options.contacts.enabled && metrics["contact_penetration_mm"]["status"] != "passed") {
+            violations.push_back("contact_penetration_mm");
+        }
+
+        const bool check_smooth_energy = !non_smooth;
+        const bool energy_ok = !check_smooth_energy || (max_energy_res_j <= lim_energy_j);
+        if (!energy_ok) violations.push_back("energy_residual_j");
+
+        result["energy_mode"] = non_smooth ? "dissipative_contact_or_limit" : "conservative_smooth";
+        result["energy_summary"] = {
+            {"max_kinetic_j", max_kinetic_j},
+            {"max_spring_j", max_spring_j},
+            {"max_abs_residual_j", max_energy_res_j},
+            {"limit_j", lim_energy_j},
+            {"status", check_smooth_energy ? (energy_ok ? "passed" : "failed") : "reported_non_conservative"}
+        };
+        result["contact_summary"] = {
+            {"enabled", options.contacts.enabled},
+            {"max_contact_count", max_contact_count},
+            {"peak_penetration_mm", penetration_mm.error},
+            {"penetration_limit_mm", lim_pen_mm}
+        };
+        result["metrics"] = std::move(metrics);
+        result["violations"] = std::move(violations);
+        result["limits"] = limits;
+
+        const bool want_half = limits.value("verify_half_step", true);
+        const bool can_half = (simulation.step_ns >= 2) &&
+                              (static_cast<std::int64_t>(simulation.steps) * 2 <= 200000);
+        bool has_unchecked_required = false;
+        if (!want_half) {
+            const std::string skip_reason = "必需的半步收敛校核被关闭（verify_half_step=false），未检不可判通过";
+            result["half_step"] = {{"status", "not_checked"}, {"reason", skip_reason}};
+            result["convergence"] = {{"status", "not_checked"}, {"reason", skip_reason}};
+            result["unchecked_required_checks"] = json::array({"half_step", "convergence"});
+            result["diagnostic"] = skip_reason;
+            has_unchecked_required = true;
+            result["status"] = "incomplete";
+        } else if (non_smooth) {
+            result["half_step"] = {{"status", "not_applicable"},
+                                   {"reason", "non-smooth contact/limit VI solver"}};
+            result["convergence"] = {{"status", "not_applicable"},
+                                     {"reason", "non-smooth contact/limit VI solver"}};
+            result["status"] = result["violations"].empty() ? "passed" : "failed";
+        } else if (can_half) {
+            Simulation refined = simulation;
+            refined.step_ns = simulation.step_ns / 2;
+            refined.steps = simulation.steps * 2;
+            Stage2AssemblyOptions fine_opts = options;
+            std::vector<AssemblySnapshot> fine;
+            try {
+                release_assembly_3d(bodies, connections, drive, load, refined, fine_opts, fine, stop);
+            } catch (const Cancelled&) {
+                throw;
+            } catch (const std::exception& error) {
+                result["status"] = "incomplete";
+                result["computation_failed"] = true;
+                result["half_step"] = {{"status", "computation_failed"}, {"diagnostic", error.what()}};
+                result["convergence"] = {{"status", "not_checked"}};
+                result["diagnostic"] = error.what();
+                return result;
+            }
+            AssemblyPeak com_diff, ang_diff;
+            for (std::size_t k = 0; k < frames.size(); ++k) {
+                if (stop.stop_requested()) throw Cancelled{};
+                const auto& sm = frames[k];
+                const auto& sf = fine.at(k * 2);
+                for (std::size_t i = 0; i < bodies.size(); ++i) {
+                    if (bodies[i].fixed) continue;
+                    const double dc_mm = (vector(sm.bodies[i].com_m) - vector(sf.bodies[i].com_m)).norm() * 1e3;
+                    const Eigen::Quaterniond qm(sm.bodies[i].rotation_wxyz[0], sm.bodies[i].rotation_wxyz[1],
+                                                sm.bodies[i].rotation_wxyz[2], sm.bodies[i].rotation_wxyz[3]);
+                    const Eigen::Quaterniond qf(sf.bodies[i].rotation_wxyz[0], sf.bodies[i].rotation_wxyz[1],
+                                                sf.bodies[i].rotation_wxyz[2], sf.bodies[i].rotation_wxyz[3]);
+                    const double dot = std::clamp(std::abs(qm.dot(qf)), 0.0, 1.0);
+                    const double da_deg = 2.0 * std::acos(dot) * 180.0 / pi;
+                    com_diff.observe(dc_mm, sm.time_ns, bodies[i].part.id);
+                    ang_diff.observe(da_deg, sm.time_ns, bodies[i].part.id);
+                }
+            }
+            const double lim_com_diff = limits.value("half_step_com_diff_mm", 0.10);
+            const double lim_ang_diff = limits.value("half_step_angle_diff_deg", 0.10);
+            json conv{
+                {"status", "passed"},
+                {"com_diff_mm", com_diff.report(lim_com_diff)},
+                {"angle_diff_deg", ang_diff.report(lim_ang_diff)}
+            };
+            if (conv["com_diff_mm"]["status"] != "passed") {
+                conv["status"] = "failed";
+                result["violations"].push_back("convergence.com_diff_mm");
+            }
+            if (conv["angle_diff_deg"]["status"] != "passed") {
+                conv["status"] = "failed";
+                result["violations"].push_back("convergence.angle_diff_deg");
+            }
+            result["half_step"] = {{"status", "passed"}, {"steps", refined.steps}, {"step_us", refined.step_ns / 1000.0}};
+            result["convergence"] = std::move(conv);
+            result["status"] = result["violations"].empty() ? "passed" : "failed";
+        } else {
+            result["half_step"] = {{"status", "not_checked"}, {"reason", "step_ns/steps out of half-step range"}};
+            result["convergence"] = {{"status", "not_checked"}};
+            result["unchecked_required_checks"] = json::array({"half_step", "convergence"});
+            has_unchecked_required = true;
+            result["status"] = "incomplete";
+        }
+        if (!has_unchecked_required && !result["violations"].empty()) {
+            result["status"] = "failed";
+        }
+    } catch (const Cancelled&) {
+        throw;
+    } catch (const std::exception& error) {
+        result["status"] = "incomplete";
+        result["computation_failed"] = true;
+        result["limits"] = limits;
+        result["diagnostic"] = error.what();
+    }
+    return result;
+}
+
 }  // namespace world

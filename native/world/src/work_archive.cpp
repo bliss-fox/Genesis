@@ -169,6 +169,17 @@ int work_archive_format_version(const View& view) {
     if (!view) throw std::invalid_argument("missing prepared view");
     if (view->state == DesignState::empty)
         throw std::invalid_argument("空白试验台没有可保存的作品，请先创建零件");
+    std::vector<Part> parts;
+    parts.reserve(view->parts.size());
+    for (const auto& cp : view->parts) {
+        if (cp) parts.push_back(cp->part);
+    }
+    const Simulation sim = parse_simulation(view->input.at("simulation"));
+    if (assembly_uses_stage2_physics(parts, view->connections, view->drive, view->load,
+                                     view->extra_drives, view->extra_loads, view->springs,
+                                     view->couplings, view->contacts, view->design_mode, &sim)) {
+        return 6;
+    }
     for (const auto& cp : view->parts) {
         if (cp && part_uses_stage1_v5(cp->part)) return 5;
     }
@@ -240,22 +251,37 @@ json serialize_work_archive(const View& view, const std::string& work_id,
         const int fmt_ver = work_archive_format_version(view);
         const bool write_v4_or_v5 = (fmt_ver >= 4);
         const bool write_conns = (fmt_ver == 3 || fmt_ver == 4 ||
-                                  (fmt_ver == 5 && (!view->connections.empty() || !all_issued_conns.empty())));
+                                  (fmt_ver >= 5 && (!view->connections.empty() || !all_issued_conns.empty())));
         if (write_conns) {
             archive_design["connections"] = connections_to_json_array(view->connections);
         }
         if (write_v4_or_v5 && (view->drive.has_value() || view->load.has_value())) {
             attach_power_load_to_design(archive_design, view->drive, view->load);
         }
+        if (fmt_ver == 6) {
+            const auto& src_design = view->input.at("design");
+            for (const char* k : {"mode", "contacts", "springs", "couplings", "drives", "loads"}) {
+                if (src_design.contains(k) && !src_design.at(k).is_null()) {
+                    archive_design[k] = src_design.at(k);
+                }
+            }
+        }
         json integrity_obj{
             {"design_fingerprint", fingerprint(archive_design)},
             {"simulation_fingerprint", fingerprint(sim)},
             {"issued_part_ids_fingerprint", fingerprint(issued_arr)}
         };
-        json units_obj = write_v4_or_v5
-            ? json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"},
-                   {"torque", "N*m"}, {"damping", "N*m*s/rad"}, {"time", "s"}}
-            : json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"}};
+        json units_obj;
+        if (fmt_ver == 6) {
+            units_obj = json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"},
+                             {"torque", "N*m"}, {"force", "N"},
+                             {"damping", "N*m*s/rad"}, {"linear_damping", "N*s/m"}, {"time", "s"}};
+        } else if (write_v4_or_v5) {
+            units_obj = json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"},
+                             {"torque", "N*m"}, {"damping", "N*m*s/rad"}, {"time", "s"}};
+        } else {
+            units_obj = json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"}};
+        }
         json doc{
             {"format", "genesis.work"},
             {"format_version", fmt_ver},
@@ -303,11 +329,18 @@ json serialize_work_archive(const View& view, const std::string& work_id,
 
     const int single_fmt_ver = work_archive_format_version(view);
     const bool write_v3_single = (single_fmt_ver == 3 ||
-                                  (single_fmt_ver == 5 && !all_issued_conns.empty()));
-    json single_units = (single_fmt_ver == 5)
-        ? json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"},
-               {"torque", "N*m"}, {"damping", "N*m*s/rad"}, {"time", "s"}}
-        : json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"}};
+                                  (single_fmt_ver >= 5 && !all_issued_conns.empty()));
+    json single_units;
+    if (single_fmt_ver == 6) {
+        single_units = json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"},
+                            {"torque", "N*m"}, {"force", "N"},
+                            {"damping", "N*m*s/rad"}, {"linear_damping", "N*s/m"}, {"time", "s"}};
+    } else if (single_fmt_ver == 5) {
+        single_units = json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"},
+                            {"torque", "N*m"}, {"damping", "N*m*s/rad"}, {"time", "s"}};
+    } else {
+        single_units = json{{"length", "mm"}, {"angle", "deg"}, {"density", "kg/m^3"}};
+    }
     json doc{
         {"format", "genesis.work"},
         {"format_version", single_fmt_ver},
@@ -440,8 +473,8 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (!doc.contains("format_version"))
         throw std::invalid_argument("缺少或非法的存档格式版本 format_version");
     const auto fmt_ver = strict_int64(doc.at("format_version"), "format_version");
-    if (fmt_ver < 1 || fmt_ver > 5)
-        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（当前仅支持 v1 / v2 / v3 / v4 / v5）", fmt_ver));
+    if (fmt_ver < 1 || fmt_ver > 6)
+        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（当前仅支持 v1 / v2 / v3 / v4 / v5 / v6）", fmt_ver));
 
     const std::string work_id = text(doc, "work_id");
     std::string saved_session;
@@ -466,7 +499,14 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (!doc.contains("units") || !doc.at("units").is_object())
         throw std::invalid_argument("缺少单位声明 units");
     const auto& units = doc.at("units");
-    if (fmt_ver == 4 || fmt_ver == 5) {
+    if (fmt_ver == 6) {
+        fields(units, {"length", "angle", "density", "torque", "force", "damping", "linear_damping", "time"});
+        if (text(units, "length") != "mm" || text(units, "angle") != "deg" ||
+            text(units, "density") != "kg/m^3" || text(units, "torque") != "N*m" ||
+            text(units, "force") != "N" || text(units, "damping") != "N*m*s/rad" ||
+            text(units, "linear_damping") != "N*s/m" || text(units, "time") != "s")
+            throw std::invalid_argument("v6 存档单位声明不合法");
+    } else if (fmt_ver == 4 || fmt_ver == 5) {
         fields(units, {"length", "angle", "density", "torque", "damping", "time"});
         if (text(units, "length") != "mm" || text(units, "angle") != "deg" ||
             text(units, "density") != "kg/m^3" || text(units, "torque") != "N*m" ||
@@ -501,7 +541,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (doc.contains("trajectory_limits"))
         sim_wrapper["trajectory_limits"] = doc.at("trajectory_limits");
     if (doc.contains("assembly_limits")) {
-        if (fmt_ver != 3 && fmt_ver != 4 && fmt_ver != 5)
+        if (fmt_ver < 3 || fmt_ver > 6)
             throw std::invalid_argument(std::format("v{} 存档不支持 assembly_limits 字段", fmt_ver));
         sim_wrapper["assembly_limits"] = doc.at("assembly_limits");
     }
@@ -535,7 +575,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         return out_ids;
     };
 
-    if (fmt_ver == 2 || fmt_ver == 4 || ((fmt_ver == 3 || fmt_ver == 5) && dstate_str == "assembly")) {
+    if (fmt_ver == 2 || fmt_ver == 4 || ((fmt_ver == 3 || fmt_ver == 5 || fmt_ver == 6) && dstate_str == "assembly")) {
         if (dstate_str != "assembly")
             throw std::invalid_argument(std::format("v{} 存档仅支持 assembly 设计状态，收到：{}", fmt_ver, dstate_str));
         if (fmt_ver == 2) {
@@ -554,8 +594,11 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
             const bool has_l = design_doc.contains("load") && !design_doc.at("load").is_null();
             if (!has_d && !has_l)
                 throw std::invalid_argument("v4 存档必须包含非空 design.drive 或 design.load（否则请使用 v3 格式）");
-        } else {
+        } else if (fmt_ver == 5) {
             fields(design_doc, {"parts", "frame_part_id", "bom", "connections", "drive", "load"});
+        } else {
+            fields(design_doc, {"parts", "frame_part_id", "bom", "connections", "drive", "load",
+                                "drives", "loads", "springs", "couplings", "contacts", "mode"});
         }
         if (!design_doc.contains("parts") || !design_doc.at("parts").is_array() || design_doc.at("parts").empty())
             throw std::invalid_argument(std::format("v{} 存档缺少非空 design.parts 数组", fmt_ver));
@@ -573,7 +616,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
             doc, integrity, /*require_ledger=*/true);
 
         std::set<std::string> parsed_issued_conns;
-        const bool has_v5_conns = (fmt_ver == 5) &&
+        const bool has_v5_conns = (fmt_ver >= 5) &&
             (design_doc.contains("connections") || doc.contains("issued_connection_ids"));
         if (fmt_ver == 3 || fmt_ver == 4 || has_v5_conns) {
             parsed_issued_conns = parse_v3_issued_connection_ids();
@@ -633,12 +676,20 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
                 throw std::invalid_argument(std::format("v{} 存档机架引用 frame_part_id 指向不存在的零件：{}", fmt_ver, frame_id));
         }
 
+        std::string design_mode;
+        if (fmt_ver == 6 && design_doc.contains("mode") && !design_doc.at("mode").is_null()) {
+            design_mode = text(design_doc, "mode");
+            if (design_mode != "planar" && design_mode != "3d")
+                throw std::invalid_argument("v6 存档非法的 design.mode：" + design_mode);
+        }
+
         std::vector<Connection> parsed_conns;
         if (fmt_ver == 3 || fmt_ver == 4 || has_v5_conns) {
             if (!design_doc.contains("connections") || !design_doc.at("connections").is_array())
                 throw std::invalid_argument(std::format("v{} 存档缺少 design.connections 数组", fmt_ver));
             parsed_conns = parse_connections_array(
-                design_doc.at("connections"), parsed_parts, /*allow_auto_rel_rot=*/false, /*strict_archive=*/true);
+                design_doc.at("connections"), parsed_parts, /*allow_auto_rel_rot=*/false,
+                /*strict_archive=*/true, /*allow_3d_axis=*/(design_mode == "3d"));
             for (const auto& c : parsed_conns) {
                 if (!parsed_issued_conns.contains(c.id)) {
                     throw std::invalid_argument(std::format("v{} 存档 issued_connection_ids 缺少现存连接 ID：{}", fmt_ver, c.id));
@@ -652,12 +703,47 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
 
         std::optional<DriveSpec> parsed_drive;
         std::optional<LoadSpec> parsed_load;
-        if (fmt_ver == 4 || fmt_ver == 5) {
+        std::vector<DriveSpec> extra_drives;
+        std::vector<LoadSpec> extra_loads;
+        std::vector<SpringSpec> parsed_springs;
+        std::vector<CouplingSpec> parsed_couplings;
+        ContactsConfig parsed_contacts{};
+        if (fmt_ver >= 4) {
             if (design_doc.contains("drive") && !design_doc.at("drive").is_null()) {
                 parsed_drive = parse_drive_json(design_doc.at("drive"), parsed_conns, /*require_valid_conn=*/false, /*strict_archive=*/true);
             }
             if (design_doc.contains("load") && !design_doc.at("load").is_null()) {
                 parsed_load = parse_load_json(design_doc.at("load"), parsed_conns, /*require_valid_conn=*/false, /*strict_archive=*/true);
+            }
+        }
+        if (fmt_ver == 6) {
+            if (design_doc.contains("drives") && !design_doc.at("drives").is_null()) {
+                if (!design_doc.at("drives").is_array()) throw std::invalid_argument("v6 存档 design.drives 必须为数组");
+                for (const auto& d : design_doc.at("drives")) {
+                    extra_drives.push_back(parse_drive_json(d, parsed_conns, /*require_valid_conn=*/false, /*strict_archive=*/false));
+                }
+            }
+            if (design_doc.contains("loads") && !design_doc.at("loads").is_null()) {
+                if (!design_doc.at("loads").is_array()) throw std::invalid_argument("v6 存档 design.loads 必须为数组");
+                for (const auto& l : design_doc.at("loads")) {
+                    extra_loads.push_back(parse_load_json(l, parsed_conns, /*require_valid_conn=*/false, /*strict_archive=*/false));
+                }
+            }
+            if (design_doc.contains("springs") && !design_doc.at("springs").is_null()) {
+                parsed_springs = parse_springs_array(design_doc.at("springs"), parsed_parts, parsed_conns);
+            }
+            if (design_doc.contains("couplings") && !design_doc.at("couplings").is_null()) {
+                parsed_couplings = parse_couplings_array(design_doc.at("couplings"), parsed_conns);
+            }
+            if (design_doc.contains("contacts") && !design_doc.at("contacts").is_null()) {
+                parsed_contacts = parse_contacts_config(design_doc.at("contacts"));
+            }
+            const Simulation parsed_sim = parse_simulation(doc.at("simulation"));
+            if (!assembly_uses_stage2_physics(parsed_parts, parsed_conns, parsed_drive, parsed_load,
+                                              extra_drives, extra_loads, parsed_springs, parsed_couplings,
+                                              parsed_contacts, design_mode, &parsed_sim)) {
+                throw std::invalid_argument(
+                    "v6 存档须包含至少一项 Stage 2 多体物理特性（否则请使用 v1–v5 格式）");
             }
         }
 
@@ -679,6 +765,12 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         view->connections = std::move(parsed_conns);
         view->drive = std::move(parsed_drive);
         view->load = std::move(parsed_load);
+        view->extra_drives = std::move(extra_drives);
+        view->extra_loads = std::move(extra_loads);
+        view->springs = std::move(parsed_springs);
+        view->couplings = std::move(parsed_couplings);
+        view->contacts = std::move(parsed_contacts);
+        view->design_mode = std::move(design_mode);
         view->topology = topology;
         view->issued_part_ids = parsed_issued;
         view->issued_connection_ids = parsed_issued_conns;
@@ -720,7 +812,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         if (parsed_issued_conns_single.empty()) {
             throw std::invalid_argument("v3 单件存档的 issued_connection_ids 不能为空，请使用 v1 格式");
         }
-    } else if (fmt_ver == 5 && (doc.contains("issued_connection_ids") ||
+    } else if (fmt_ver >= 5 && (doc.contains("issued_connection_ids") ||
                                 integrity.contains("issued_connection_ids_fingerprint"))) {
         parsed_issued_conns_single = parse_v3_issued_connection_ids();
     }
@@ -738,6 +830,13 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (fmt_ver == 5 && !part_uses_stage1_v5(cp->part)) {
         throw std::invalid_argument(
             "v5 单件存档须包含 Stage 1 3D/CAD 特征或 6-DOF 位姿（否则请使用 v1/v3 格式）");
+    }
+    if (fmt_ver == 6 && !part_uses_stage2_v6(cp->part)) {
+        const Simulation parsed_sim = parse_simulation(doc.at("simulation"));
+        if (parsed_sim.solver == "chrono_sparse_qr") {
+            throw std::invalid_argument(
+                "v6 单件存档须包含 Stage 2 接触材质/碰撞体或非默认求解器（否则请使用 v1–v5 格式）");
+        }
     }
     if (cp->part.bom_id.has_value())
         throw std::invalid_argument(std::format("v{} 单件存档不支持悬空 bom_id", fmt_ver));

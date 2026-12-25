@@ -126,7 +126,7 @@ try {
     New-Item -ItemType Directory -Force -Path chrono-src/data | Out-Null
 
     Invoke-WorldTool cmake.exe -S chrono-src -B chrono-build -G Ninja -DCMAKE_BUILD_TYPE=Release `
-        -DBUILD_DEMOS=OFF -DBUILD_TESTING=OFF -DCH_USE_SIMD=OFF -DCH_ENABLE_OPENMP=OFF `
+        -DBUILD_DEMOS=OFF -DBUILD_TESTING=OFF -DCH_USE_SIMD=OFF -DCH_ENABLE_OPENMP=OFF -DCH_USE_BULLET_DOUBLE=ON `
         "-DEIGEN3_INCLUDE_DIR=$Deps/eigen-3.4.0"
     Invoke-WorldTool cmake.exe --build chrono-build --target Chrono_core --parallel $Jobs
 

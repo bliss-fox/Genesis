@@ -87,6 +87,7 @@ std::shared_ptr<CompiledPart> compile_part_artifact(const json& part_doc, std::s
     cp->geometry = part_geometry_core(cp->props, geom_rev);
     cp->mesh = {{"part_id", part.id}, {"vertices_mm", mesh.vertices_mm}, {"indices", mesh.indices}};
     cp->mesh["geometry_key"] = compute_part_geometry_key(part_doc, cp->geometry, cp->mesh);
+    cp->raw_mesh = std::move(mesh);
     return cp;
 }
 
@@ -373,10 +374,19 @@ View prepare_assembly_view(const json& assembly_design, CompileTimings* timings)
 View prepare_assembly_view(const json& assembly_design, const json& simulation_config,
                            CompileTimings* timings) {
     json input = normalize_sim_wrapper(simulation_config);
-    fields(assembly_design, {"parts", "frame_part_id", "bom", "connections", "drive", "load"});
+    fields(assembly_design, {"parts", "frame_part_id", "bom", "connections", "drive", "load",
+                             "drives", "loads", "springs", "couplings", "contacts", "mode"});
     if (!assembly_design.contains("parts") || !assembly_design.at("parts").is_array() ||
         assembly_design.at("parts").empty())
         throw std::invalid_argument("assembly design requires a non-empty parts array");
+
+    std::string design_mode;
+    if (assembly_design.contains("mode") && !assembly_design.at("mode").is_null()) {
+        design_mode = text(assembly_design, "mode");
+        if (design_mode != "planar" && design_mode != "3d") {
+            throw std::invalid_argument("unsupported design.mode: " + design_mode + " (expected 'planar' or '3d')");
+        }
+    }
 
     std::optional<BomSpec> bom;
     if (assembly_design.contains("bom") && !assembly_design.at("bom").is_null())
@@ -410,8 +420,11 @@ View prepare_assembly_view(const json& assembly_design, const json& simulation_c
 
     std::vector<Connection> parsed_conns;
     std::set<std::string> seen_conn_ids;
+    const bool allow_3d_axis = (design_mode == "3d");
     if (assembly_design.contains("connections") && !assembly_design.at("connections").is_null()) {
-        parsed_conns = parse_connections_array(assembly_design.at("connections"), parsed_parts, /*allow_auto_rel_rot=*/true);
+        parsed_conns = parse_connections_array(
+            assembly_design.at("connections"), parsed_parts, /*allow_auto_rel_rot=*/true,
+            /*strict_archive=*/false, allow_3d_axis);
         for (const auto& c : parsed_conns) seen_conn_ids.insert(c.id);
     }
     const auto topology = validate_connections_and_topology(parsed_parts, parsed_props, frame_id, parsed_conns);
@@ -423,6 +436,34 @@ View prepare_assembly_view(const json& assembly_design, const json& simulation_c
     std::optional<LoadSpec> parsed_load;
     if (assembly_design.contains("load") && !assembly_design.at("load").is_null()) {
         parsed_load = parse_load_json(assembly_design.at("load"), parsed_conns, /*require_valid_conn=*/false);
+    }
+    std::vector<DriveSpec> extra_drives;
+    if (assembly_design.contains("drives") && !assembly_design.at("drives").is_null()) {
+        if (!assembly_design.at("drives").is_array())
+            throw std::invalid_argument("design.drives must be an array");
+        for (const auto& d : assembly_design.at("drives")) {
+            extra_drives.push_back(parse_drive_json(d, parsed_conns, /*require_valid_conn=*/false));
+        }
+    }
+    std::vector<LoadSpec> extra_loads;
+    if (assembly_design.contains("loads") && !assembly_design.at("loads").is_null()) {
+        if (!assembly_design.at("loads").is_array())
+            throw std::invalid_argument("design.loads must be an array");
+        for (const auto& l : assembly_design.at("loads")) {
+            extra_loads.push_back(parse_load_json(l, parsed_conns, /*require_valid_conn=*/false));
+        }
+    }
+    std::vector<SpringSpec> parsed_springs;
+    if (assembly_design.contains("springs") && !assembly_design.at("springs").is_null()) {
+        parsed_springs = parse_springs_array(assembly_design.at("springs"), parsed_parts, parsed_conns);
+    }
+    std::vector<CouplingSpec> parsed_couplings;
+    if (assembly_design.contains("couplings") && !assembly_design.at("couplings").is_null()) {
+        parsed_couplings = parse_couplings_array(assembly_design.at("couplings"), parsed_conns);
+    }
+    ContactsConfig parsed_contacts{};
+    if (assembly_design.contains("contacts") && !assembly_design.at("contacts").is_null()) {
+        parsed_contacts = parse_contacts_config(assembly_design.at("contacts"));
     }
 
     json normalized_design = assembly_design;
@@ -442,6 +483,12 @@ View prepare_assembly_view(const json& assembly_design, const json& simulation_c
     view->connections = std::move(parsed_conns);
     view->drive = std::move(parsed_drive);
     view->load = std::move(parsed_load);
+    view->extra_drives = std::move(extra_drives);
+    view->extra_loads = std::move(extra_loads);
+    view->springs = std::move(parsed_springs);
+    view->couplings = std::move(parsed_couplings);
+    view->contacts = std::move(parsed_contacts);
+    view->design_mode = std::move(design_mode);
     view->topology = topology;
     view->issued_part_ids = std::move(seen_ids);
     view->issued_connection_ids = std::move(seen_conn_ids);
@@ -684,7 +731,8 @@ void validate_view(const json& input, const json& data) {
         if (data.contains("geometry") || data.contains("mesh"))
             throw std::invalid_argument("assembly view cannot expose single-part geometry or mesh");
         const auto& design = input.at("design");
-        fields(design, {"parts", "frame_part_id", "bom", "connections", "drive", "load"});
+        fields(design, {"parts", "frame_part_id", "bom", "connections", "drive", "load",
+                        "drives", "loads", "springs", "couplings", "contacts", "mode"});
         if (!design.contains("parts") || !design.at("parts").is_array() || design.at("parts").empty())
             throw std::invalid_argument("assembly design requires non-empty parts array");
         const auto& parts_arr = design.at("parts");
@@ -740,10 +788,17 @@ void validate_view(const json& input, const json& data) {
         if (design.contains("bom") && !design.at("bom").is_null())
             bom = parse_bom_spec(design.at("bom"));
         validate_parts_bom_refs(parsed_parts, bom);
+        std::string design_mode;
+        if (design.contains("mode") && !design.at("mode").is_null()) {
+            design_mode = text(design, "mode");
+            if (design_mode != "planar" && design_mode != "3d")
+                throw std::invalid_argument("unsupported design.mode: " + design_mode);
+        }
         std::vector<Connection> parsed_conns_for_view;
         if (design.contains("connections") && !design.at("connections").is_null()) {
             parsed_conns_for_view = parse_connections_array(
-                design.at("connections"), parsed_parts, /*allow_auto_rel_rot=*/false, /*strict_archive=*/true);
+                design.at("connections"), parsed_parts, /*allow_auto_rel_rot=*/false,
+                /*strict_archive=*/true, /*allow_3d_axis=*/(design_mode == "3d"));
             (void)validate_connections_and_topology(parsed_parts, parsed_props, frame_id, parsed_conns_for_view);
         }
         if (design.contains("drive") && !design.at("drive").is_null()) {
@@ -751,6 +806,27 @@ void validate_view(const json& input, const json& data) {
         }
         if (design.contains("load") && !design.at("load").is_null()) {
             (void)parse_load_json(design.at("load"), parsed_conns_for_view, /*require_valid_conn=*/false, /*strict_archive=*/true);
+        }
+        if (design.contains("drives") && !design.at("drives").is_null()) {
+            if (!design.at("drives").is_array()) throw std::invalid_argument("design.drives must be an array");
+            for (const auto& d : design.at("drives")) {
+                (void)parse_drive_json(d, parsed_conns_for_view, /*require_valid_conn=*/false, /*strict_archive=*/false);
+            }
+        }
+        if (design.contains("loads") && !design.at("loads").is_null()) {
+            if (!design.at("loads").is_array()) throw std::invalid_argument("design.loads must be an array");
+            for (const auto& l : design.at("loads")) {
+                (void)parse_load_json(l, parsed_conns_for_view, /*require_valid_conn=*/false, /*strict_archive=*/false);
+            }
+        }
+        if (design.contains("springs") && !design.at("springs").is_null()) {
+            (void)parse_springs_array(design.at("springs"), parsed_parts, parsed_conns_for_view);
+        }
+        if (design.contains("couplings") && !design.at("couplings").is_null()) {
+            (void)parse_couplings_array(design.at("couplings"), parsed_conns_for_view);
+        }
+        if (design.contains("contacts") && !design.at("contacts").is_null()) {
+            (void)parse_contacts_config(design.at("contacts"));
         }
         if (!data.contains("assembly_bom") || !data.at("assembly_bom").is_object() ||
             data.at("assembly_bom").at("design_revision") != revision ||

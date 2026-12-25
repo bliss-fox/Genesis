@@ -80,7 +80,9 @@ PreparedPartCommit History::prepare_add_connection(
     std::unordered_map<std::string, const Part*> part_map;
     for (const auto& p : parsed_parts) part_map.emplace(p.id, &p);
 
-    const Connection new_conn = parse_connection_json(conn_doc, part_map, /*allow_auto_rel_rot=*/true, &conn_id);
+    const Connection new_conn = parse_connection_json(
+        conn_doc, part_map, /*allow_auto_rel_rot=*/true, &conn_id,
+        /*strict_archive=*/false, std::nullopt, /*allow_3d_axis=*/(base->design_mode == "3d"));
     if (new_conn.status != ConnectionStatus::valid) {
         throw std::invalid_argument("新建连接必须处于有效状态");
     }
@@ -103,6 +105,12 @@ PreparedPartCommit History::prepare_add_connection(
     next.connections = std::move(next_conns);
     next.drive = state->current_entry.drive;
     next.load = state->current_entry.load;
+    next.extra_drives = state->current_entry.extra_drives;
+    next.extra_loads = state->current_entry.extra_loads;
+    next.springs = state->current_entry.springs;
+    next.couplings = state->current_entry.couplings;
+    next.contacts = state->current_entry.contacts;
+    next.design_mode = state->current_entry.design_mode;
     next.geometry_revision = max_gr;
 
     json parts_arr = json::array();
@@ -112,8 +120,9 @@ PreparedPartCommit History::prepare_add_connection(
         {"frame_part_id", next.frame_part_id.empty() ? json(nullptr) : json(next.frame_part_id)},
         {"connections", connections_to_json_array(next.connections)}
     };
-    if (state->current_entry.input.at("design").contains("bom")) {
-        next_design["bom"] = state->current_entry.input.at("design").at("bom");
+    const auto& old_d = state->current_entry.input.at("design");
+    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads"}) {
+        if (old_d.contains(k)) next_design[k] = old_d.at(k);
     }
     attach_power_load_to_design(next_design, next.drive, next.load);
     next.input["design"] = std::move(next_design);
@@ -210,18 +219,20 @@ PreparedPartCommit History::prepare_update_connection(
     std::unordered_map<std::string, const Part*> part_map;
     for (const auto& p : parsed_parts) part_map.emplace(p.id, &p);
 
-    const Connection updated = parse_connection_json(conn_doc, part_map, /*allow_auto_rel_rot=*/true, &conn_id);
+    const Connection updated = parse_connection_json(
+        conn_doc, part_map, /*allow_auto_rel_rot=*/true, &conn_id,
+        /*strict_archive=*/false, std::nullopt, /*allow_3d_axis=*/(base->design_mode == "3d"));
     if (updated.status != ConnectionStatus::valid) {
         throw std::invalid_argument("修改/重选后的连接必须有效");
     }
-    if (updated.type != ConnectionType::revolute) {
+    if (updated.type == ConnectionType::fixed || updated.type == ConnectionType::spherical) {
         if (state->current_entry.drive.has_value() && state->current_entry.drive->connection_id == conn_id) {
             throw std::invalid_argument(
-                "连接 " + conn_id + " 已被输入动力驱动引用，无法改为固定连接（请先在动力与负载面板解除或改选输入轴）");
+                "连接 " + conn_id + " 已被输入动力驱动引用，无法改为固定/球铰连接（请先在动力与负载面板解除或改选输入轴）");
         }
         if (state->current_entry.load.has_value() && state->current_entry.load->connection_id == conn_id) {
             throw std::invalid_argument(
-                "连接 " + conn_id + " 已被输出阻尼负载引用，无法改为固定连接（请先在动力与负载面板解除或改选输出轴）");
+                "连接 " + conn_id + " 已被输出阻尼负载引用，无法改为固定/球铰连接（请先在动力与负载面板解除或改选输出轴）");
         }
     }
     auto next_conns = state->current_entry.connections;
@@ -242,8 +253,9 @@ PreparedPartCommit History::prepare_update_connection(
         {"frame_part_id", state->current_entry.frame_part_id.empty() ? json(nullptr) : json(state->current_entry.frame_part_id)},
         {"connections", connections_to_json_array(next_conns)}
     };
-    if (state->current_entry.input.at("design").contains("bom")) {
-        next_design["bom"] = state->current_entry.input.at("design").at("bom");
+    const auto& old_du = state->current_entry.input.at("design");
+    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads"}) {
+        if (old_du.contains(k)) next_design[k] = old_du.at(k);
     }
     attach_power_load_to_design(next_design, state->current_entry.drive, state->current_entry.load);
     if (state->current_entry.input.at("design") == next_design) {
@@ -258,6 +270,12 @@ PreparedPartCommit History::prepare_update_connection(
     next.connections = std::move(next_conns);
     next.drive = state->current_entry.drive;
     next.load = state->current_entry.load;
+    next.extra_drives = state->current_entry.extra_drives;
+    next.extra_loads = state->current_entry.extra_loads;
+    next.springs = state->current_entry.springs;
+    next.couplings = state->current_entry.couplings;
+    next.contacts = state->current_entry.contacts;
+    next.design_mode = state->current_entry.design_mode;
     next.geometry_revision = max_gr;
     next.input["design"] = std::move(next_design);
 
@@ -304,6 +322,12 @@ PreparedPartCommit History::prepare_delete_connection(const View& base, const st
     if (state->current_entry.load.has_value() && state->current_entry.load->connection_id != conn_id) {
         next.load = state->current_entry.load;
     }
+    next.extra_drives = state->current_entry.extra_drives;
+    next.extra_loads = state->current_entry.extra_loads;
+    next.springs = state->current_entry.springs;
+    next.couplings = state->current_entry.couplings;
+    next.contacts = state->current_entry.contacts;
+    next.design_mode = state->current_entry.design_mode;
     next.geometry_revision = state->current_entry.geometry_revision;
 
     json parts_arr = json::array();
@@ -312,8 +336,9 @@ PreparedPartCommit History::prepare_delete_connection(const View& base, const st
         {"parts", std::move(parts_arr)},
         {"frame_part_id", next.frame_part_id.empty() ? json(nullptr) : json(next.frame_part_id)}
     };
-    if (state->current_entry.input.at("design").contains("bom")) {
-        next_design["bom"] = state->current_entry.input.at("design").at("bom");
+    const auto& old_dd = state->current_entry.input.at("design");
+    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads"}) {
+        if (old_dd.contains(k)) next_design[k] = old_dd.at(k);
     }
     if (!next.connections.empty()) {
         next_design["connections"] = connections_to_json_array(next.connections);
