@@ -9,7 +9,7 @@ Windows x64 原生 DX12 CAD/CAE 客户端（`Genesis.exe`），基于 **Wicked E
 & .\build\world_viewer\Genesis.exe
 ```
 
-- 无参数启动直接进入空白 CAD/CAE 停靠工作区；显式传入作品路径可离线重开 `genesis.work` v1–v6 存档：
+- 无参数启动直接进入空白 CAD/CAE 停靠工作区；显式传入作品路径可离线重开 `genesis.work` v1–v7 存档：
   ```powershell
   & .\build\world_viewer\Genesis.exe .\build\world_viewer\works\<作品>.genesis.json
   ```
@@ -25,8 +25,10 @@ Windows x64 原生 DX12 CAD/CAE 客户端（`Genesis.exe`），基于 **Wicked E
   - **零件属性**：只读 OCCT 质量/体积/质心/惯量真值、名称/编号/BOM 分类、6-DOF 位姿、厚度/密度与材料预设、Stage 1 3D 特征管线（`+通孔`/`+腰槽切除`/`+圆角`/`+倒角`/撤特征）、Stage 2 碰撞代理形状与接触材料覆写。
   - **连接副**：创建/删除五类 3D 运动副（`fixed`/`revolute`/`prismatic`/`cylindrical`/`spherical`）、X/Y/Z 轴向、`limits_mm`/`limits_deg` 行程限位与自动对齐零件 B。
   - **动力·弹簧·传动·接触**：主驱动（恒转矩 / 推力 / 直流电机特性）、阻尼负载、线性与扭转弹簧、齿轮/皮带/丝杠耦合、Chrono 求解器与重力步长配置（全部经 `world::History` 原子提交并支持 `Ctrl+Z`/`Ctrl+Y`）。
+  - **自动化·PLC（Stage 4 · [ADR-027](../../docs/DECISIONS.md#adr-027)）**：增删四类物理快照传感器（位置/限位/接近/接触力），配置固定周期 ZOH 软 PLC 状态机或一键生成往复限位模板，实时查看 PLC 步序与传感器 LED。
+  - **AI 辅助·对照（Stage 4 · [ADR-027](../../docs/DECISIONS.md#adr-027)）**：多零件确定性工程诊断、隔离副本 Chrono 实算对照与人工确认原子应用（`Ctrl+Z` 可撤销），可选配置基于原生 WinHTTP TLS + Windows Credential Manager / DPAPI 加密存储的外部 OpenAI 兼容模型。
 - **中心实时 DX12 3D 视口**：右键轨道旋转、中键平移、滚轮缩放、`1`/`Home`/`F` 视图复位适配；选中非机架零件后提供 3D 平移/旋转 Gizmo（按住 `Shift` 以 1 mm / 5° 吸附，释放即原子提交）。
-- **底部停靠窗（实时遥测与物理诊断）**：`ImPlot` 实时绘制 **转速/线速度与转矩/推力**、**功率与能量收支审计（动能/势能/弹性能/输入功/耗散/残差）**、**碰撞接触点数与最大穿透深度** 三组曲线，以及诚实物理/拓扑状态诊断栏。
+- **底部停靠窗（实时遥测与物理诊断）**：`ImPlot` 实时绘制 **转速/线速度与转矩/推力**、**功率与能量收支审计（动能/势能/弹性能/输入功/耗散/残差）**、**碰撞接触点数与最大穿透深度** 三组曲线，并实时显示 PLC 状态、传感器指示灯与诚实物理诊断栏。
 
 ## 架构状态
 

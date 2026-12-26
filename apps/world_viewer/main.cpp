@@ -1019,6 +1019,7 @@ int Client::run(HINSTANCE instance) {
     if (!ui_backend.init(h, graphicsDevice.get(), base / "shaders" / "hlsl6", canvas.GetDPIScaling())) {
         throw std::runtime_error("Failed to initialize Dear ImGui / ImPlot DX12 UI backend");
     }
+    stage4_ui.init();
     viewport.initialize(path, design, sample_mode);
     ActivatePath(&path);
     ShowWindow(h, SW_SHOWNORMAL);
@@ -1094,6 +1095,7 @@ int Client::run(HINSTANCE instance) {
     log.close();
     ready = false;
     timeEndPeriod(1);
+    stage4_ui.shutdown();
     graphicsDevice->WaitForGPU();
     ui_backend.shutdown();
     wi::jobsystem::ShutDown();

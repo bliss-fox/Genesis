@@ -9,6 +9,7 @@
 #include "imgui_backend.hpp"
 #include "ui_gizmo.hpp"
 #include "ui_plots.hpp"
+#include "ui_stage4.hpp"
 #include <map>
 #include <unordered_map>
 
@@ -48,6 +49,7 @@ class Client final : public wi::Application {
     ui::ImGuiWickedBackend ui_backend;
     ui::GizmoState gizmo;
     ui::TelemetrySeries telemetry;
+    ui::Stage4UiState stage4_ui;
     bool dock_layout_built = false;
     int inspector_tab = 0; // 0=Part, 1=Connections, 2=Physics
     std::string ui_selected_conn_id;

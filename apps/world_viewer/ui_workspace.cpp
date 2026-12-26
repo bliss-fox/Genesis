@@ -1267,6 +1267,36 @@ void Client::draw_right_inspector() {
             }
             ImGui::EndTabItem();
         }
+
+        // =========================================================================
+        // Tab 4: Stage 4 Snapshot Sensors & Deterministic Soft-PLC Controller
+        // =========================================================================
+        ImGuiTabItemFlags t3_flags = (inspector_tab == 3) ? ImGuiTabItemFlags_SetSelected : 0;
+        if (ImGui::BeginTabItem("自动化·PLC", nullptr, t3_flags)) {
+            if (ImGui::IsItemClicked()) inspector_tab = 3;
+            const bool ro = sample_mode || any_trial_active();
+            stage4_ui.draw_automation_plc_tab(
+                design, ro, assembly_frame,
+                [this](const json& patch, const char* act) {
+                    return apply_assembly_physics_patch(patch, act);
+                });
+            ImGui::EndTabItem();
+        }
+
+        // =========================================================================
+        // Tab 5: Stage 4 Multi-Part AI Advisor & Isolated Chrono Comparison
+        // =========================================================================
+        ImGuiTabItemFlags t4_flags = (inspector_tab == 4) ? ImGuiTabItemFlags_SetSelected : 0;
+        if (ImGui::BeginTabItem("AI 辅助·对照", nullptr, t4_flags)) {
+            if (ImGui::IsItemClicked()) inspector_tab = 4;
+            const bool ro = sample_mode || any_trial_active();
+            stage4_ui.draw_ai_advisor_tab(
+                design, ro,
+                [this](const json& patch, const char* act) {
+                    return apply_assembly_physics_patch(patch, act);
+                });
+            ImGui::EndTabItem();
+        }
         ImGui::EndTabBar();
     }
     ImGui::End();
@@ -1403,6 +1433,9 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         const auto topo = world::view_assembly_topology(design);
         diag.dof = topo.value("instantaneous_dof", 0);
         diag.has_closed_loop = topo.value("has_closed_loop", false);
+        diag.plc_state = assembly_frame.plc_state;
+        diag.plc_state_elapsed_s = assembly_frame.plc_state_elapsed_s;
+        diag.sensors = assembly_frame.sensors;
     }
     ui::draw_telemetry_and_diagnostics_panel(telemetry, diag);
 

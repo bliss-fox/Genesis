@@ -186,3 +186,20 @@
      - 永久删除 `native/world/include/comparison.hpp`、`native/world/src/comparison.cpp` 及 `History` 中的旧单件比较接口（保留核心隔离试算机制，面向多零件的对照/AI 辅助归属 Stage 4）；
      - 永久删除 `apps/world_viewer/` 下全部 17 个旧手写 HUD、`comparison`、`assist` 与 `pivot_layout` 文件（保留 `bom_layout.hpp` 与 `sketch_assist.hpp` 纯数学/BOM 工具）；
      - 同步升级 `tests/test_architecture_gates.py` 门禁 2/3，持续校验旧文件清零、全中文 TrueType 字库加载、BOM 红线 5 标识、原生 Win32 IME 未被禁用及 ImGui 生命周期安全关闭。
+
+### ADR-027
+- **标题**：Part II Stage 4 —— 快照驱动传感器、确定性固定周期软 PLC、`genesis.work` v7 与多零件 AI 辅助设计（含 WinHTTP + DPAPI 加密与隔离对照）
+- **状态**：已实施（2026-12-26）
+- **背景**：Stage 1–3 已建成完整的 OCCT CAD 互通、Chrono 双精度 3D 多体接触/摩擦/五类运动副引擎及 Dear ImGui + ImPlot 现代工作区。为覆盖工业自动化工位级验证，需要补齐基于已提交物理快照的传感采样、确定性软 PLC 时序控制，以及遵循“模型只排建议与语义、OCCT/Chrono 实算验证、人确认后原子提交”红线的多零件 AI 辅助设计。
+- **决策**：
+  1. **快照驱动传感器与固定周期零阶保持（ZOH）软 PLC（`native/world/src/automation.cpp`、`dynamics_3d.cpp`、`trajectory.cpp`）**：
+     - 接入四类物理传感器（`joint_position`、`limit_switch` 含滞回 `hysteresis`、`proximity` 3D 距离感应、`force_torque` 关节力/力矩与 Bullet 实测接触法向力），严格仅在每步 `DoStepDynamics(dt)` 完成后从已提交 Chrono 状态采样，绝不读取视口插值；
+     - 软 PLC 严格按整数微秒扫描周期 `scan_period_us`（须为 `simulation.step_us` 的正整数倍，否则显式报错拒绝）运行，扫描周期间执行器命令严格保持零阶保持（ZOH）；
+     - 严守红线 2：PLC 输出字段仅允许控制已配置有限力/转矩驱动的 `enabled`、`direction`（±1）与 `scale`（`[0, 1]`），解析器显式拒绝一切强制位置/速度/角度字段；
+     - 实测跑通真实 3D Bullet 摩擦“检测（`DETECT`）→ 夹持（`CLAMP`）→ 移栽（`TRANSFER`）→ 制动（`BRAKE`）→ 释放（`RELEASE`）→ 完成（`DONE`）”多工位基准，并同步通过低摩擦阴性对照证明工件完全依靠物理摩擦力搬运而非伪造运动副。
+  2. **`genesis.work` v7 向后兼容存档**：
+     - 仅当装配包含 `sensors` 或 `controller` 时写出 `format_version = 7`，旧作品继续写出 v1–v6；读取器完整兼容 v1–v7、严守指纹完整性校验并拒绝未知 v8+。
+  3. **多零件 AI 辅助诊断、隔离副本 Chrono 对照与原生 WinHTTP/DPAPI 加密**：
+     - 在 `native/world/include/ai_advisor.hpp`、`src/ai_advisor.cpp` 新增 `analyze_assembly_diagnostics` 与 `evaluate_assembly_candidates_isolated`（并开放 CLI `--analyze-assembly` / `--compare-candidates`）：所有候选补丁均在全新隔离的 `world::History` 沙盒中经 OCCT/Chrono 实算验证，绝不污染活动设计；仅当 Chrono 实算通过（`verified_by_chrono == true && outcome == "passed"`）时才可列入推荐，非法补丁诚实标为 `patch_rejected`；
+     - 从不可变归档 `archive/ai-01-3b21333` 选择性复用原生 C++ `ai_config`/`ai_secret`/`ai_provider`/`ai_http`（Windows Credential Manager + DPAPI 加密存储、Canonical 端点绑定、敏感信息脱敏、WinHTTP TLS 传输，零明文密钥落盘、零 GPLv3 依赖）；
+     - 在 `apps/world_viewer/ui_stage4.{hpp,cpp}` 接入右侧 `自动化·PLC` 与 `AI 辅助·对照` 两个现代 ImGui 选项卡，底部状态栏实时展示 PLC 步序与传感器 LED，任何候选方案均需人工点击确认后经 `History::set_assembly_physics` 原子提交并支持 `Ctrl+Z` 撤销。

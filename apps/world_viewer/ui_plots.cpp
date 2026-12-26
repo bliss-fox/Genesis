@@ -108,6 +108,19 @@ void draw_telemetry_and_diagnostics_panel(const TelemetrySeries& series, const D
         ImGui::SameLine(0.0f, 16.0f);
         ImGui::Text("游标: %.4f s · 采样点: %zu", series.cursor_time_s, series.time_s.size());
     }
+    if (!diag.plc_state.empty()) {
+        ImGui::SameLine(0.0f, 16.0f);
+        ImGui::TextColored(ImVec4(0.38f, 0.92f, 0.78f, 1.0f), "PLC: %s (%.2fs)",
+                           diag.plc_state.c_str(), diag.plc_state_elapsed_s);
+    }
+    if (!diag.sensors.empty()) {
+        for (const auto& sr : diag.sensors) {
+            ImGui::SameLine(0.0f, 10.0f);
+            ImGui::TextColored(sr.triggered ? ImVec4(0.35f, 0.95f, 0.55f, 1.0f) : ImVec4(0.65f, 0.72f, 0.78f, 1.0f),
+                               "[%s:%s %.2f%s]", sr.id.c_str(), sr.triggered ? "ON" : "OFF",
+                               sr.value, sr.unit.c_str());
+        }
+    }
     if (!diag.error.empty()) {
         ImGui::TextColored(ImVec4(1.0f, 0.42f, 0.42f, 1.0f), "错误: %s", diag.error.c_str());
     } else if (!diag.diagnostic.empty()) {

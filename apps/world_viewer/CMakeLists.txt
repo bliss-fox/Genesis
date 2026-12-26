@@ -35,8 +35,22 @@ target_include_directories(Genesis SYSTEM PRIVATE
 target_link_libraries(Genesis PRIVATE
     genesis_imgui
     "${wicked}/BUILD/x64/Release/WickedEngine_Windows.lib"
-    "${world}/world.lib" delayimp winmm shell32 dxgi imm32 bcrypt comdlg32)
+    "${world}/world.lib" delayimp winmm shell32 dxgi imm32 bcrypt comdlg32 winhttp advapi32 crypt32 ole32)
 target_link_options(Genesis PRIVATE /DELAYLOAD:world.dll)
+
+# Stage 4 headless contract verifying DPAPI/WinCred encrypted secret store, redaction,
+# canonical endpoint binding, and OpenAI Chat Completions / Responses payload parsing.
+add_executable(world_ai_security_contract
+    tests/ai_security_contract.cpp
+    ai_config.cpp
+    ai_secret.cpp
+    ai_provider.cpp)
+target_compile_features(world_ai_security_contract PRIVATE cxx_std_20)
+target_compile_options(world_ai_security_contract PRIVATE /utf-8 /W4 /permissive- /external:anglebrackets /external:W0)
+target_compile_definitions(world_ai_security_contract PRIVATE UNICODE _UNICODE NOMINMAX)
+target_include_directories(world_ai_security_contract PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(world_ai_security_contract SYSTEM PRIVATE "${repo}/build/world-deps/Library/include")
+target_link_libraries(world_ai_security_contract PRIVATE bcrypt advapi32 crypt32 winhttp)
 
 # Fail the build if an expected runtime is absent. Emit the same inventory
 # into the executable for precise diagnostics before DLL / shader loading.

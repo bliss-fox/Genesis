@@ -1,7 +1,7 @@
 # Genesis
 
 **以物理规律为基础的工程探索平台 · A physics sandbox for engineering and invention**<br>
-C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0.72.156 (DX12)
+C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0.72.156 (DX12) · Dear ImGui + ImPlot
 
 **如果一台机器没能完成你给它的任务，你愿意再看它运行一次吗？**<br>
 *If a machine failed the task you set it, would you watch it run one more time?*
@@ -25,12 +25,12 @@ flowchart LR
     W --> E["独立物理评价<br/>Energy & Trajectory"]
 ```
 
-- **世界内核 (`native/world/`)**：C++20 共享库 `world.dll` + 无窗口 CLI `world_release.exe`。管理不可变版本设计、原子事务历史、永久零件/连接编号、同版 BOM、严格 JSON 校验与 `genesis.work` v1–v4 可编辑存档。
-- **几何与物性 (OCCT 7.9.3, LGPL-2.1 动态链接)**：确定性 B-Rep 拉伸/切除、精确质量/质心/惯量张量积分与按面三角化网格。
-- **正向动力学 (Project Chrono 10.0, BSD-3)**：无冗余平面约束分解 + 固定步长隐式 HHT + 解析刚性粘性阻尼加载器 + 独立半步校核与能量收支核算（$r_E = W_{\mathrm{in}} - \Delta(T + V) - W_{\mathrm{load}}$）。
-- **原生视口 (`apps/world_viewer/`)**：Windows x64 DX12 原生客户端 `Genesis.exe`，只读消费已提交物理快照，支持空台建形、自由连接、动力负载配置、实时遥测与离线保存重开。
+- **世界内核 (`native/world/`)**：C++20 共享库 `world.dll` + 无窗口 CLI `world_release.exe`。管理不可变版本设计、原子事务历史、永久零件/连接编号、同版 BOM、严格 JSON 校验、`genesis.work` v1–v7 可编辑存档、快照传感器与确定性 ZOH 软 PLC，以及多零件隔离 Chrono 对照分析器。
+- **几何与 CAD 互通 (OCCT 7.9.3, LGPL-2.1 动态链接)**：确定性 B-Rep 拉伸/解析曲线/孔·槽·盲腔/边圆角·倒角/自定义工作平面/6-DOF 位姿、精确质量/质心/惯量张量积分，以及 STEP AP242 导入导出、glTF 2.0（`.glb`/`.gltf`）与 STL 导出。
+- **正向多体动力学 (Project Chrono 10.0, BSD-3)**：双精度 Bullet（`CH_USE_BULLET_DOUBLE=ON`）接触与库仑干摩擦（NSC + SMC）、五类空间运动副与行程硬限位、线性/扭转弹簧、齿轮/皮带/丝杠耦合、正向电机速度-转矩包络曲线、独立半步校核与能量收支核算。
+- **原生现代客户端 (`apps/world_viewer/`)**：Windows x64 DX12 原生客户端 `Genesis.exe`（Wicked Engine DX12 + MIT Dear ImGui Docking + ImPlot），内置停靠工作区、3D 平移/旋转 Gizmo、同版 BOM、实时遥测曲线、自动化·PLC 面板与 WinHTTP/DPAPI 加密多零件 AI 辅助对照。
 
-当前能力边界与四阶段演进（**CAD I/O 与 3D 建形 → 接触摩擦与新关节 → 现代 UI → 传感/控制/AI**）详见 [架构基线](docs/ARCHITECTURE.md) 与 [开发路线图](docs/ROADMAP.md)。
+四阶段路线图（**Stage 1 CAD I/O 与 3D 建形 → Stage 2 接触摩擦与新关节 → Stage 3 现代 UI → Stage 4 传感/软 PLC/多零件 AI**）已全部落地，详见 [架构基线](docs/ARCHITECTURE.md)、[开发路线图](docs/ROADMAP.md) 与 [架构决策录](docs/DECISIONS.md)。
 
 <a id="run"></a>
 
@@ -48,7 +48,7 @@ flowchart LR
 .\scripts\build_viewer.ps1
 
 # 3. 启动原生客户端
-& .\build\world_viewer\Genesis.exe --assist off
+& .\build\world_viewer\Genesis.exe
 ```
 
 **无窗口求解示例**：

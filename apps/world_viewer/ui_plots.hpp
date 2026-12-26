@@ -46,6 +46,9 @@ struct DiagnosticsBanner {
     std::string notice;
     int dof = 0;
     bool has_closed_loop = false;
+    std::string plc_state;
+    double plc_state_elapsed_s = 0.0;
+    std::vector<world::SensorFrameReading> sensors;
 };
 
 void draw_telemetry_and_diagnostics_panel(const TelemetrySeries& series, const DiagnosticsBanner& diag);

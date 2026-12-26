@@ -77,13 +77,14 @@ flowchart LR
 
 ---
 
-### Stage 4：传感器、虚拟控制与多零件 AI 辅助设计（下一阶段）
+### Stage 4：传感器、虚拟控制与多零件 AI 辅助设计（已完成 · [ADR-027](DECISIONS.md#adr-027)）
 
 **目标**：从单台机械扩展到带感知与时序控制的自动化工位，并接入面向真实多零件装配的现代 AI 辅助。
 
-- **传感器与确定性控制闭环**
-  - 在已提交的 Chrono 物理快照上采样位置、限位、接近与力/力矩传感器（严禁视图插值写入控制状态）；
-  - 接入固定扫描周期的确定性时序控制器 / 软 PLC 运行时，跑通“检测 → 夹持 → 移栽 → 释放”多工位联动（可参考只读库 `E:\project` 真实工业装配案例做场景检验）。
-- **多零件 AI 辅助设计**
-  - 选择性复用归档 Tag `archive/ai-01-3b21333` 中的原生 C++ WinHTTP/DPAPI 密钥与模型配置框架；
-  - 面向多零件装配提供参数优化建议、隔离副本对照试算与冲突/过载故障诊断，严格保持“模型只排建议与语义，OCCT/Chrono 给出确定性数值，人确认后经原子事务写入”的红线。
+- **快照传感器与确定性软 PLC 控制闭环**（已完成）
+  - 已在 `native/world/src/automation.cpp`、`dynamics_3d.cpp` 与 `trajectory.cpp` 落地四类物理快照传感器（`joint_position`、`limit_switch` 含滞回、`proximity` 3D 距离感应、`force_torque` 关节力/力矩与 Bullet 实测接触法向力），严格在每步 Chrono 求解后采样；
+  - 已实现固定扫描周期（`scan_period_us` 须为 `step_us` 正整数倍）零阶保持（ZOH）确定性软 PLC，严格仅控制有限物理力/转矩驱动（拒绝强制速度/位置字段），并在 `tests/test_stage4_automation_ai.py` 实测跑通 3D Bullet 摩擦“检测 → 夹持 → 移栽 → 制动 → 释放 → 完成”多工位联动及低摩擦阴性对照；
+  - 已升级 `genesis.work` v7 存档向后兼容支持传感器与控制器保存/重开。
+- **多零件 AI 辅助设计、隔离对照与安全加密接入**（已完成）
+  - 已在 `native/world/include/ai_advisor.hpp`、`src/ai_advisor.cpp` 实现多零件工程诊断（`analyze_assembly_diagnostics`）与严格隔离的 `world::History` 沙盒 Chrono 对照试算（`evaluate_assembly_candidates_isolated`，CLI `--analyze-assembly` / `--compare-candidates`），严守“AI/规则只给语义与补丁、OCCT/Chrono 实算全部指标、人确认后原子提交”红线；
+  - 已选择性复用 `archive/ai-01-3b21333` 原生 C++ WinHTTP TLS + Windows Credential Manager / DPAPI 加密存储（零明文密钥、端点绑定、日志脱敏），在 `Genesis.exe` 右侧停靠窗提供 `自动化·PLC` 与 `AI 辅助·对照` 现代 ImGui 选项卡，并通过 `world_ai_security_contract.exe` 自动化回归验证。
