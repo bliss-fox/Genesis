@@ -111,12 +111,22 @@ try {
 
     # Reuse the pinned archives acquired for the headless target.
     if (!(Test-Path 'info/licenses/LICENSE_LGPL_21.txt')) {
-        $OcctInfo = 'info-occt-7.9.3-novtk_h1b358ef_103.tar.zst'
+        # OCCT ships its license in the package payload, not the metadata archive.
+        $OcctPackage = 'pkg-occt-7.9.3-novtk_h1b358ef_103.tar.zst'
+        $OcctLicense = 'info/licenses/LICENSE_LGPL_21.txt'
         if (Test-Path '../world-deps/occt.conda') {
-            Invoke-ViewerTool tar.exe -xf '../world-deps/occt.conda' $OcctInfo
-            Invoke-ViewerTool tar.exe -xf $OcctInfo info/licenses/LICENSE_LGPL_21.txt
+            $TempArchiveDir = Join-Path ([IO.Path]::GetTempPath()) "genesis-occt-$([guid]::NewGuid())"
+            $TempArchive = Join-Path $TempArchiveDir $OcctPackage
+            New-Item -ItemType Directory -Path $TempArchiveDir | Out-Null
+            try {
+                Invoke-ViewerTool tar.exe -xf '../world-deps/occt.conda' -C $TempArchiveDir $OcctPackage
+                Invoke-ViewerTool tar.exe -xf $TempArchive $OcctLicense
+            } finally {
+                if (Test-Path -LiteralPath $TempArchive) { Remove-Item -LiteralPath $TempArchive }
+                Remove-Item -LiteralPath $TempArchiveDir
+            }
         } else {
-            Invoke-ViewerTool tar.exe -xf '../world-deps/pkg-occt-7.9.3-novtk_h1b358ef_103.tar.zst' info/licenses/LICENSE_LGPL_21.txt
+            Invoke-ViewerTool tar.exe -xf "../world-deps/$OcctPackage" $OcctLicense
         }
     }
     if (!(Test-Path 'info/licenses/LICENSE.MIT')) {
