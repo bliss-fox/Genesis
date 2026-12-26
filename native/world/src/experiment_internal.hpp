@@ -56,6 +56,8 @@ struct PreparedView {
     std::vector<CouplingSpec> couplings;
     ContactsConfig contacts{};
     std::string design_mode; // "", "planar", "3d"
+    std::vector<SensorSpec> sensors;
+    std::optional<ControllerSpec> controller;
     TopologyReport topology{};
     std::set<std::string> issued_part_ids;
     std::set<std::string> issued_connection_ids;
@@ -157,6 +159,16 @@ ContactsConfig parse_contacts_config(const json& doc);
 std::vector<SpringSpec> parse_springs_array(const json& arr, const std::vector<Part>& parts,
                                             const std::vector<Connection>& conns);
 std::vector<CouplingSpec> parse_couplings_array(const json& arr, const std::vector<Connection>& conns);
+std::vector<SensorSpec> parse_sensors_array(const json& arr, const std::vector<Part>& parts,
+                                            const std::vector<Connection>& conns);
+ControllerSpec parse_controller_config(const json& doc,
+                                       const std::vector<Connection>& conns,
+                                       const std::optional<DriveSpec>& primary_drive,
+                                       const std::vector<DriveSpec>& extra_drives,
+                                       const std::vector<SensorSpec>& sensors);
+void validate_controller_scan_clock(const ControllerSpec& ctrl, const Simulation& sim);
+bool assembly_uses_stage4_automation(const std::vector<SensorSpec>& sensors,
+                                     const std::optional<ControllerSpec>& controller);
 bool assembly_uses_stage2_physics(const std::vector<Part>& parts,
                                   const std::vector<Connection>& conns,
                                   const std::optional<DriveSpec>& drive,
@@ -243,6 +255,8 @@ struct History::State {
         std::vector<CouplingSpec> couplings;
         ContactsConfig contacts{};
         std::string design_mode;
+        std::vector<SensorSpec> sensors;
+        std::optional<ControllerSpec> controller;
         std::size_t geometry_revision = 0;
     };
 
@@ -282,6 +296,8 @@ struct History::State {
         current_entry.couplings = current->couplings;
         current_entry.contacts = current->contacts;
         current_entry.design_mode = current->design_mode;
+        current_entry.sensors = current->sensors;
+        current_entry.controller = current->controller;
         issued_part_ids = current->issued_part_ids;
         issued_connection_ids = current->issued_connection_ids;
         archive_origin = current->archive_origin;
@@ -332,6 +348,8 @@ struct History::State {
         view->couplings = entry.couplings;
         view->contacts = entry.contacts;
         view->design_mode = entry.design_mode;
+        view->sensors = entry.sensors;
+        view->controller = entry.controller;
         view->issued_part_ids = issued_ids;
         for (const auto& cp : entry.parts) view->issued_part_ids.insert(cp->part.id);
         view->issued_connection_ids = issued_conn_ids;

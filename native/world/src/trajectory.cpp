@@ -940,7 +940,7 @@ json check_assembly_trajectory_stage2(
             }
         }
 
-        const bool non_smooth = options.has_contacts_or_limits || (options.solver_used == "chrono_smc");
+        const bool non_smooth = options.has_contacts_or_limits || options.has_controller || (options.solver_used == "chrono_smc");
         const double lim_frame = limits.value("frame_drift_mm", 1e-6);
         const double lim_joint = non_smooth
             ? std::max(limits.value("joint_residual_mm", 1e-3), 0.5)
@@ -976,7 +976,9 @@ json check_assembly_trajectory_stage2(
         const bool energy_ok = !check_smooth_energy || (max_energy_res_j <= lim_energy_j);
         if (!energy_ok) violations.push_back("energy_residual_j");
 
-        result["energy_mode"] = non_smooth ? "dissipative_contact_or_limit" : "conservative_smooth";
+        result["energy_mode"] = options.has_controller
+            ? "switched_plc_or_contact"
+            : (non_smooth ? "dissipative_contact_or_limit" : "conservative_smooth");
         result["energy_summary"] = {
             {"max_kinetic_j", max_kinetic_j},
             {"max_spring_j", max_spring_j},
@@ -990,6 +992,39 @@ json check_assembly_trajectory_stage2(
             {"peak_penetration_mm", penetration_mm.error},
             {"penetration_limit_mm", lim_pen_mm}
         };
+        if (!options.sensors.empty() || options.controller.has_value()) {
+            json final_sensors = json::object();
+            if (!frames.empty()) {
+                for (const auto& sr : frames.back().sensors) {
+                    final_sensors[sr.id] = {
+                        {"type", sr.type},
+                        {"value", sr.value},
+                        {"unit", sr.unit},
+                        {"triggered", sr.triggered}
+                    };
+                }
+            }
+            json tr_arr = json::array();
+            for (const auto& ev : options.controller_trace) {
+                tr_arr.push_back({
+                    {"time_s", static_cast<double>(ev.time_ns) * 1e-9},
+                    {"step", ev.step},
+                    {"scan_index", ev.scan_index},
+                    {"from_state", ev.from_state},
+                    {"to_state", ev.to_state}
+                });
+            }
+            result["automation_summary"] = {
+                {"sensor_count", options.sensors.size()},
+                {"controller_enabled", options.controller.has_value()},
+                {"scan_period_us", options.controller.has_value() ? options.controller->scan_period_us : 0},
+                {"initial_state", options.controller.has_value() ? options.controller->initial_state : std::string{}},
+                {"final_state", frames.empty() ? std::string{} : frames.back().controller_state},
+                {"transition_count", options.controller_trace.size()},
+                {"transitions", std::move(tr_arr)},
+                {"final_sensors", std::move(final_sensors)}
+            };
+        }
         result["metrics"] = std::move(metrics);
         result["violations"] = std::move(violations);
         result["limits"] = limits;

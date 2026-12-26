@@ -121,7 +121,7 @@ PreparedPartCommit History::prepare_add_connection(
         {"connections", connections_to_json_array(next.connections)}
     };
     const auto& old_d = state->current_entry.input.at("design");
-    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads"}) {
+    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads", "sensors", "controller"}) {
         if (old_d.contains(k)) next_design[k] = old_d.at(k);
     }
     attach_power_load_to_design(next_design, next.drive, next.load);
@@ -254,7 +254,7 @@ PreparedPartCommit History::prepare_update_connection(
         {"connections", connections_to_json_array(next_conns)}
     };
     const auto& old_du = state->current_entry.input.at("design");
-    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads"}) {
+    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads", "sensors", "controller"}) {
         if (old_du.contains(k)) next_design[k] = old_du.at(k);
     }
     attach_power_load_to_design(next_design, state->current_entry.drive, state->current_entry.load);
@@ -337,7 +337,7 @@ PreparedPartCommit History::prepare_delete_connection(const View& base, const st
         {"frame_part_id", next.frame_part_id.empty() ? json(nullptr) : json(next.frame_part_id)}
     };
     const auto& old_dd = state->current_entry.input.at("design");
-    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads"}) {
+    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads", "sensors", "controller"}) {
         if (old_dd.contains(k)) next_design[k] = old_dd.at(k);
     }
     if (!next.connections.empty()) {
@@ -398,7 +398,7 @@ PreparedPartCommit History::prepare_set_power_load(
         {"frame_part_id", state->current_entry.frame_part_id.empty() ? json(nullptr) : json(state->current_entry.frame_part_id)}
     };
     const auto& old_dpl = state->current_entry.input.at("design");
-    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads"}) {
+    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads", "sensors", "controller"}) {
         if (old_dpl.contains(k)) next_design[k] = old_dpl.at(k);
     }
     if (!state->current_entry.connections.empty()) {
@@ -445,7 +445,8 @@ PreparedPartCommit History::prepare_set_assembly_physics(
         throw std::invalid_argument("装配物理配置仅支持装配视图");
     if (!patch.is_object() || patch.empty())
         throw std::invalid_argument("assembly physics patch must be a non-empty JSON object");
-    fields(patch, {"mode", "contacts", "springs", "couplings", "drives", "loads", "drive", "load", "simulation"});
+    fields(patch, {"mode", "contacts", "springs", "couplings", "drives", "loads", "drive", "load", "simulation",
+                   "sensors", "controller"});
 
     json next_input = state->current_entry.input;
     json next_design = next_input.at("design");
@@ -453,7 +454,7 @@ PreparedPartCommit History::prepare_set_assembly_physics(
         (void)parse_simulation(patch.at("simulation"));
         next_input["simulation"] = patch.at("simulation");
     }
-    for (const char* k : {"mode", "contacts", "springs", "couplings", "drives", "loads", "drive", "load"}) {
+    for (const char* k : {"mode", "contacts", "springs", "couplings", "drives", "loads", "drive", "load", "sensors", "controller"}) {
         if (!patch.contains(k)) continue;
         if (patch.at(k).is_null()) next_design.erase(k);
         else next_design[k] = patch.at(k);
@@ -514,6 +515,18 @@ PreparedPartCommit History::prepare_set_assembly_physics(
         next_design["loads"] = std::move(norm);
     }
 
+    std::vector<SensorSpec> next_sensors;
+    if (next_design.contains("sensors") && !next_design.at("sensors").is_null()) {
+        next_sensors = parse_sensors_array(next_design.at("sensors"), parsed_parts, state->current_entry.connections);
+    }
+    std::optional<ControllerSpec> next_controller;
+    if (next_design.contains("controller") && !next_design.at("controller").is_null()) {
+        next_controller = parse_controller_config(
+            next_design.at("controller"), state->current_entry.connections, next_drive, next_extra_drives, next_sensors);
+        const Simulation parsed_sim = parse_simulation(next_input.at("simulation"));
+        validate_controller_scan_clock(*next_controller, parsed_sim);
+    }
+
     next_input["design"] = std::move(next_design);
     if (next_input == state->current_entry.input) {
         throw std::invalid_argument("装配物理参数未发生变更");
@@ -529,6 +542,8 @@ PreparedPartCommit History::prepare_set_assembly_physics(
     next.couplings = std::move(next_couplings);
     next.contacts = std::move(next_contacts);
     next.design_mode = std::move(next_mode);
+    next.sensors = std::move(next_sensors);
+    next.controller = std::move(next_controller);
 
     auto impl = std::make_shared<PreparedPartCommit::Impl>();
     impl->owner = state;

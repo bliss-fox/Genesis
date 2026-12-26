@@ -194,6 +194,25 @@ json serialize_assembly_snapshot(const AssemblySnapshot& s, bool stage2 = false)
             {"max_penetration_mm", s.max_penetration_mm}
         };
     }
+    if (!s.sensors.empty()) {
+        json sobj = json::object();
+        for (const auto& sr : s.sensors) {
+            sobj[sr.id] = {
+                {"type", sr.type},
+                {"value", sr.value},
+                {"unit", sr.unit},
+                {"triggered", sr.triggered}
+            };
+        }
+        out["sensors"] = std::move(sobj);
+    }
+    if (!s.controller_state.empty()) {
+        out["controller"] = {
+            {"state", s.controller_state},
+            {"state_elapsed_s", s.controller_state_elapsed_s},
+            {"scan_count", s.controller_scan_count}
+        };
+    }
     return out;
 }
 
@@ -228,7 +247,8 @@ json run_assembly_impl(
 
         const auto& design = input.at("design");
         fields(design, {"parts", "frame_part_id", "bom", "connections", "drive", "load",
-                        "drives", "loads", "springs", "couplings", "contacts", "mode"});
+                        "drives", "loads", "springs", "couplings", "contacts", "mode",
+                        "sensors", "controller"});
         if (!design.contains("parts") || !design.at("parts").is_array() || design.at("parts").empty()) {
             throw std::invalid_argument("多体装配试动缺少非空 design.parts");
         }
@@ -246,6 +266,8 @@ json run_assembly_impl(
         std::vector<CouplingSpec> couplings;
         ContactsConfig contacts{};
         std::string design_mode;
+        std::vector<SensorSpec> sensors;
+        std::optional<ControllerSpec> controller;
 
         if (view) {
             if (view->state != DesignState::assembly) {
@@ -263,6 +285,8 @@ json run_assembly_impl(
             couplings = view->couplings;
             contacts = view->contacts;
             design_mode = view->design_mode;
+            sensors = view->sensors;
+            controller = view->controller;
         } else {
             if (design.contains("mode") && !design.at("mode").is_null()) {
                 design_mode = text(design, "mode");
@@ -321,11 +345,21 @@ json run_assembly_impl(
             if (design.contains("contacts") && !design.at("contacts").is_null()) {
                 contacts = parse_contacts_config(design.at("contacts"));
             }
+            if (design.contains("sensors") && !design.at("sensors").is_null()) {
+                sensors = parse_sensors_array(design.at("sensors"), parsed_parts, conns);
+            }
+            if (design.contains("controller") && !design.at("controller").is_null()) {
+                controller = parse_controller_config(design.at("controller"), conns, drive_spec, extra_drives, sensors);
+            }
+        }
+        if (controller.has_value()) {
+            validate_controller_scan_clock(*controller, simulation);
         }
 
         const bool use_stage2 = assembly_uses_stage2_physics(
             parsed_parts, conns, drive_spec, load_spec, extra_drives, extra_loads,
-            springs, couplings, contacts, design_mode, &simulation);
+            springs, couplings, contacts, design_mode, &simulation) ||
+            assembly_uses_stage4_automation(sensors, controller);
 
         if (!use_stage2 || design_mode == "planar") {
             if (simulation.gravity_m_s2[2] != 0.0) {
@@ -403,6 +437,8 @@ json run_assembly_impl(
         s2_opts.couplings = couplings;
         s2_opts.extra_drives = extra_drives;
         s2_opts.extra_loads = extra_loads;
+        s2_opts.sensors = sensors;
+        s2_opts.controller = controller;
 
         std::vector<AssemblySnapshot> snapshots;
         auto publish_cb = [&](const AssemblySnapshot& s) {
@@ -435,6 +471,12 @@ json run_assembly_impl(
                 frame.energy_residual_j = s.energy_residual_j;
                 frame.contact_count = s.contact_count;
                 frame.max_penetration_mm = s.max_penetration_mm;
+                frame.plc_state = s.controller_state;
+                frame.plc_state_elapsed_s = s.controller_state_elapsed_s;
+                frame.sensors.reserve(s.sensors.size());
+                for (const auto& sr : s.sensors) {
+                    frame.sensors.push_back({sr.id, sr.type, sr.value, sr.unit, sr.triggered});
+                }
                 if (!publish(frame)) throw Cancelled{};
             }
         };
@@ -462,6 +504,19 @@ json run_assembly_impl(
         }
 
         for (const auto& s : snapshots) record["snapshots"].push_back(serialize_assembly_snapshot(s, use_stage2));
+        if (!s2_opts.controller_trace.empty() || s2_opts.has_controller) {
+            json tr = json::array();
+            for (const auto& ev : s2_opts.controller_trace) {
+                tr.push_back({
+                    {"time_s", static_cast<double>(ev.time_ns) * 1e-9},
+                    {"step", ev.step},
+                    {"scan_index", ev.scan_index},
+                    {"from_state", ev.from_state},
+                    {"to_state", ev.to_state}
+                });
+            }
+            record["controller_trace"] = std::move(tr);
+        }
         record["clock"]["end_us"] = snapshots.back().time_ns / 1000.0;
         record["status"] = "completed";
         report["records"].push_back(std::move(record));

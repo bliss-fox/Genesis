@@ -137,22 +137,37 @@ class JoinedPairCollisionFilter final : public ChCollisionSystem::NarrowphaseCal
 
 class ContactStatsCallback final : public ChContactContainer::ReportContactCallback {
   public:
+    const std::unordered_map<const ChContactable*, std::string>* body_names = nullptr;
     std::size_t count = 0;
     double max_penetration_m = 0.0;
+    std::unordered_map<std::string, double> body_normal_force_n;
+    std::map<std::pair<std::string, std::string>, double> pair_normal_force_n;
 
     bool OnReportContact(const ChVector3d& /*pA*/,
                          const ChVector3d& /*pB*/,
                          const ChMatrix33<>& /*plane_coord*/,
                          double distance,
                          double /*eff_radius*/,
-                         const ChVector3d& /*react_forces*/,
+                         const ChVector3d& react_forces,
                          const ChVector3d& /*react_torques*/,
-                         ChContactable* /*contactobjA*/,
-                         ChContactable* /*contactobjB*/,
+                         ChContactable* contactobjA,
+                         ChContactable* contactobjB,
                          int /*constraint_offset*/) override {
         ++count;
         if (std::isfinite(distance) && distance < 0.0) {
             max_penetration_m = std::max(max_penetration_m, -distance);
+        }
+        if (body_names && std::isfinite(react_forces.x())) {
+            const double fn = std::abs(react_forces.x());
+            auto ita = body_names->find(contactobjA);
+            auto itb = body_names->find(contactobjB);
+            if (ita != body_names->end()) body_normal_force_n[ita->second] += fn;
+            if (itb != body_names->end()) body_normal_force_n[itb->second] += fn;
+            if (ita != body_names->end() && itb != body_names->end()) {
+                const auto lo = std::min(ita->second, itb->second);
+                const auto hi = std::max(ita->second, itb->second);
+                pair_normal_force_n[{lo, hi}] += fn;
+            }
         }
         return true;
     }
@@ -407,14 +422,16 @@ class RotaryJointLoad3D final : public ChLoadCustomMultiple {
                       const ChVector3d& axis_a_loc,
                       std::vector<DriveSpec> drives,
                       double damping_nm_s_per_rad,
-                      bool stiff_jacobian)
+                      bool stiff_jacobian,
+                      std::shared_ptr<PlcCommandMap> plc_cmds)
         : ChLoadCustomMultiple(body_a, body_b),
           m_body_a(std::move(body_a)),
           m_body_b(std::move(body_b)),
           m_axis_a_loc(axis_a_loc.GetNormalized()),
           m_drives(std::move(drives)),
           m_damping(damping_nm_s_per_rad),
-          m_stiff(stiff_jacobian) {}
+          m_stiff(stiff_jacobian),
+          m_plc_cmds(std::move(plc_cmds)) {}
 
     ChLoadBase* Clone() const override { return new RotaryJointLoad3D(*this); }
 
@@ -444,7 +461,7 @@ class RotaryJointLoad3D final : public ChLoadCustomMultiple {
         const double t_now = GetChTime();
         double tau_drive = 0.0;
         for (const auto& d : m_drives) {
-            tau_drive += eval_drive_envelope_torque_nm(d, t_now, w_rel);
+            tau_drive += eval_drive_effective_torque_nm(d, t_now, w_rel, m_plc_cmds.get());
         }
         const double tau_total = tau_drive - m_damping * w_rel;
         if (act_a) load_Q.segment(3, 3) = (-tau_total * m_axis_a_loc).eigen();
@@ -483,6 +500,7 @@ class RotaryJointLoad3D final : public ChLoadCustomMultiple {
     std::vector<DriveSpec> m_drives;
     double m_damping;
     bool m_stiff = false;
+    std::shared_ptr<PlcCommandMap> m_plc_cmds;
 };
 
 // 3D finite-force linear joint load (prismatic / cylindrical) plus linear viscous damper,
@@ -496,7 +514,8 @@ class LinearJointLoad3D final : public ChLoadCustomMultiple {
                       const ChVector3d& rb_loc,
                       std::vector<DriveSpec> drives,
                       double damping_n_s_per_m,
-                      bool stiff_jacobian)
+                      bool stiff_jacobian,
+                      std::shared_ptr<PlcCommandMap> plc_cmds)
         : ChLoadCustomMultiple(body_a, body_b),
           m_body_a(std::move(body_a)),
           m_body_b(std::move(body_b)),
@@ -505,7 +524,8 @@ class LinearJointLoad3D final : public ChLoadCustomMultiple {
           m_rb_loc(rb_loc),
           m_drives(std::move(drives)),
           m_damping(damping_n_s_per_m),
-          m_stiff(stiff_jacobian) {}
+          m_stiff(stiff_jacobian),
+          m_plc_cmds(std::move(plc_cmds)) {}
 
     ChLoadBase* Clone() const override { return new LinearJointLoad3D(*this); }
 
@@ -543,7 +563,7 @@ class LinearJointLoad3D final : public ChLoadCustomMultiple {
         const double t_now = GetChTime();
         double f_drive = 0.0;
         for (const auto& d : m_drives) {
-            f_drive += eval_drive_force_n(d, t_now);
+            f_drive += eval_drive_effective_force_n(d, t_now, m_plc_cmds.get());
         }
         const double f_total = f_drive - m_damping * v_rel;
         const ChVector3d f_vec = f_total * u_w;
@@ -588,6 +608,102 @@ class LinearJointLoad3D final : public ChLoadCustomMultiple {
     std::vector<DriveSpec> m_drives;
     double m_damping;
     bool m_stiff = false;
+    std::shared_ptr<PlcCommandMap> m_plc_cmds;
+};
+
+// Deterministic fixed scan-cycle Soft-PLC runtime (Zero-Order Hold between scans).
+class SoftPlcRuntime {
+  public:
+    explicit SoftPlcRuntime(const ControllerSpec& spec)
+        : m_spec(spec), m_scan_period_ns(spec.scan_period_us * 1000LL) {
+        for (std::size_t i = 0; i < m_spec.states.size(); ++i) {
+            m_state_idx.emplace(m_spec.states[i].name, i);
+        }
+        m_cur_idx = m_state_idx.at(m_spec.initial_state);
+    }
+
+    const std::string& current_state() const { return m_spec.states[m_cur_idx].name; }
+    double state_elapsed_s(std::int64_t time_ns) const { return static_cast<double>(time_ns - m_state_enter_ns) * 1e-9; }
+    std::size_t scan_count() const { return m_scan_count; }
+    std::int64_t scan_period_ns() const { return m_scan_period_ns; }
+
+    void latch_outputs(PlcCommandMap& cmds) const {
+        for (auto& [cid, cmd] : cmds) {
+            cmd.active = true;
+            cmd.enabled = false;
+            cmd.direction.reset();
+            cmd.scale = 1.0;
+        }
+        for (const auto& out : m_spec.states[m_cur_idx].outputs) {
+            auto& cmd = cmds[out.connection_id];
+            cmd.active = true;
+            cmd.enabled = out.enabled;
+            cmd.direction = out.direction;
+            cmd.scale = out.scale;
+        }
+    }
+
+    void scan(std::int64_t time_ns, int step_idx,
+              const std::vector<SensorReading>& readings,
+              PlcCommandMap& cmds,
+              std::vector<PlcTransitionEvent>& trace) {
+        ++m_scan_count;
+        std::unordered_map<std::string, const SensorReading*> by_id;
+        by_id.reserve(readings.size());
+        for (const auto& r : readings) by_id.emplace(r.id, &r);
+
+        auto eval_cond = [&](const PlcConditionSpec& c) -> bool {
+            const auto it = by_id.find(c.sensor_id);
+            if (it == by_id.end()) return false;
+            const auto& r = *it->second;
+            if (c.bool_value.has_value()) {
+                return (c.op == "eq") ? (r.triggered == *c.bool_value) : (r.triggered != *c.bool_value);
+            }
+            const double v = r.value;
+            const double target = c.num_value.value_or(0.0);
+            if (c.op == "eq") return std::abs(v - target) <= 1e-9;
+            if (c.op == "ne") return std::abs(v - target) > 1e-9;
+            if (c.op == "gt") return v > target;
+            if (c.op == "gte") return v >= target;
+            if (c.op == "lt") return v < target;
+            if (c.op == "lte") return v <= target;
+            return false;
+        };
+
+        const double dwell_s = state_elapsed_s(time_ns);
+        const auto& st = m_spec.states[m_cur_idx];
+        for (const auto& tr : st.transitions) {
+            if (dwell_s + 1e-12 < tr.min_dwell_s) continue;
+            bool ok = true;
+            for (const auto& c : tr.all) {
+                if (!eval_cond(c)) { ok = false; break; }
+            }
+            if (!ok) continue;
+            if (!tr.any.empty()) {
+                bool any_ok = false;
+                for (const auto& c : tr.any) {
+                    if (eval_cond(c)) { any_ok = true; break; }
+                }
+                if (!any_ok) continue;
+            }
+            const std::size_t next_idx = m_state_idx.at(tr.to);
+            if (next_idx != m_cur_idx) {
+                trace.push_back({time_ns, step_idx, m_scan_count, st.name, tr.to});
+                m_cur_idx = next_idx;
+                m_state_enter_ns = time_ns;
+                latch_outputs(cmds);
+            }
+            break;
+        }
+    }
+
+  private:
+    ControllerSpec m_spec;
+    std::int64_t m_scan_period_ns = 1'000'000;
+    std::unordered_map<std::string, std::size_t> m_state_idx;
+    std::size_t m_cur_idx = 0;
+    std::int64_t m_state_enter_ns = 0;
+    std::size_t m_scan_count = 0;
 };
 
 // Unwrapped torsional spring-damper load on a revolute or cylindrical joint.
@@ -881,12 +997,14 @@ void release_assembly_3d(
     std::vector<std::shared_ptr<ChBody>> ch_bodies;
     std::vector<ChVector3d> init_coms_sim;
     std::unordered_map<std::string, std::size_t> body_index;
+    std::unordered_map<const ChContactable*, std::string> contactable_to_part;
     ch_bodies.reserve(bodies.size());
     init_coms_sim.reserve(bodies.size());
 
     for (std::size_t i = 0; i < bodies.size(); ++i) {
         const auto& spec = bodies[i];
         auto body = chrono_types::make_shared<ChBody>();
+        contactable_to_part.emplace(body.get(), spec.part.id);
         const ChVector3d com_sim{
             spec.props.com_m[0] + (spec.props.origin_mm[0] - system_origin_mm[0]) * 1e-3,
             spec.props.com_m[1] + (spec.props.origin_mm[1] - system_origin_mm[1]) * 1e-3,
@@ -1203,6 +1321,19 @@ void release_assembly_3d(
         }
     }
 
+    options.has_controller = options.controller.has_value();
+    options.controller_trace.clear();
+    std::shared_ptr<PlcCommandMap> plc_cmds;
+    std::unique_ptr<SoftPlcRuntime> plc_runtime;
+    if (options.controller.has_value()) {
+        plc_cmds = std::make_shared<PlcCommandMap>();
+        for (const auto& d : all_drives) {
+            (*plc_cmds)[d.connection_id] = PlcActuatorCommand{true, false, std::nullopt, 1.0};
+        }
+        plc_runtime = std::make_unique<SoftPlcRuntime>(*options.controller);
+        plc_runtime->latch_outputs(*plc_cmds);
+    }
+
     for (auto& [cidx, act] : per_joint) {
         const auto& rt = joint_rt[cidx];
         if (bodies[rt.ia].fixed && bodies[rt.ib].fixed) {
@@ -1210,13 +1341,13 @@ void release_assembly_3d(
         }
         if (!act.rot_drives.empty() || act.rot_damping > 0.0) {
             load_container->Add(chrono_types::make_shared<RotaryJointLoad3D>(
-                ch_bodies[rt.ia], ch_bodies[rt.ib], rt.axis_a_loc, act.rot_drives, act.rot_damping, use_hht));
+                ch_bodies[rt.ia], ch_bodies[rt.ib], rt.axis_a_loc, act.rot_drives, act.rot_damping, use_hht, plc_cmds));
             has_load_container = true;
         }
         if (!act.lin_drives.empty() || act.lin_damping > 0.0) {
             load_container->Add(chrono_types::make_shared<LinearJointLoad3D>(
                 ch_bodies[rt.ia], ch_bodies[rt.ib], rt.axis_a_loc, rt.ra_loc, rt.rb_loc,
-                act.lin_drives, act.lin_damping, use_hht));
+                act.lin_drives, act.lin_damping, use_hht, plc_cmds));
             has_load_container = true;
         }
     }
@@ -1349,10 +1480,10 @@ void release_assembly_3d(
             (void)th_rad;
             (void)disp_m;
             if (drive_is_linear(d)) {
-                const double f = eval_drive_force_n(d, time_s);
+                const double f = eval_drive_effective_force_n(d, time_s, plc_cmds.get());
                 p_in_total += f * v_rel;
             } else {
-                const double tau = eval_drive_envelope_torque_nm(d, time_s, w_rel);
+                const double tau = eval_drive_effective_torque_nm(d, time_s, w_rel, plc_cmds.get());
                 p_in_total += tau * w_rel;
             }
         }
@@ -1388,10 +1519,10 @@ void release_assembly_3d(
             js.linear_velocity_m_s = v_rel;
             js.is_linear = drive_is_linear(d0);
             if (js.is_linear) {
-                js.actual_force_n = eval_drive_force_n(d0, time_s);
+                js.actual_force_n = eval_drive_effective_force_n(d0, time_s, plc_cmds.get());
                 js.power_w = js.actual_force_n * v_rel;
             } else {
-                js.actual_torque_nm = eval_drive_envelope_torque_nm(d0, time_s, w_rel);
+                js.actual_torque_nm = eval_drive_effective_torque_nm(d0, time_s, w_rel, plc_cmds.get());
                 js.power_w = js.actual_torque_nm * w_rel;
             }
             if (has_prev_step) {
@@ -1429,12 +1560,128 @@ void release_assembly_3d(
             snap.load = js;
         }
 
-        // Contact telemetry.
+        // Contact telemetry & per-part contact normal forces for Stage 4 force sensors.
+        std::shared_ptr<ContactStatsCallback> contact_cb;
         if (options.contacts.enabled && system.GetContactContainer()) {
-            auto cb = std::make_shared<ContactStatsCallback>();
-            system.GetContactContainer()->ReportAllContacts(cb);
-            snap.contact_count = cb->count;
-            snap.max_penetration_mm = cb->max_penetration_m * 1e3;
+            contact_cb = std::make_shared<ContactStatsCallback>();
+            contact_cb->body_names = &contactable_to_part;
+            system.GetContactContainer()->ReportAllContacts(contact_cb);
+            snap.contact_count = contact_cb->count;
+            snap.max_penetration_mm = contact_cb->max_penetration_m * 1e3;
+        }
+
+        // Stage 4: Sample all sensors strictly from committed post-step Chrono physics state.
+        static thread_local std::unordered_map<std::string, bool> sensor_latch;
+        if (!has_prev_step) sensor_latch.clear();
+        if (!options.sensors.empty()) {
+            snap.sensors.reserve(options.sensors.size());
+            auto part_local_point_world_mm = [&](const std::string& pid, const Vec3& loc_mm) -> ChVector3d {
+                const std::size_t idx = body_index.at(pid);
+                const auto& b = *ch_bodies[idx];
+                const Vec3 w0_mm = pose_local_to_world_mm(bodies[idx].part.pose, loc_mm);
+                const ChVector3d r_init_m(
+                    w0_mm[0] * 1e-3 - (bodies[idx].props.com_m[0] + bodies[idx].props.origin_mm[0] * 1e-3),
+                    w0_mm[1] * 1e-3 - (bodies[idx].props.com_m[1] + bodies[idx].props.origin_mm[1] * 1e-3),
+                    w0_mm[2] * 1e-3 - (bodies[idx].props.com_m[2] + bodies[idx].props.origin_mm[2] * 1e-3));
+                const ChVector3d p_m = b.GetPos() + b.GetRot().Rotate(r_init_m);
+                return ChVector3d(p_m.x() * 1e3 + system_origin_mm[0],
+                                  p_m.y() * 1e3 + system_origin_mm[1],
+                                  p_m.z() * 1e3 + system_origin_mm[2]);
+            };
+            auto eval_hyst = [&](const std::string& sid, double val, double thresh,
+                                 const std::string& trig, double hyst) -> bool {
+                const bool prev = sensor_latch[sid];
+                bool next = prev;
+                if (trig == "gte") {
+                    if (!prev && val >= thresh) next = true;
+                    else if (prev && val < thresh - hyst) next = false;
+                } else {
+                    if (!prev && val <= thresh) next = true;
+                    else if (prev && val > thresh + hyst) next = false;
+                }
+                sensor_latch[sid] = next;
+                return next;
+            };
+            for (const auto& sp : options.sensors) {
+                SensorReading sr{};
+                sr.id = sp.id;
+                sr.type = sp.type;
+                if (sp.type == "joint_position" || sp.type == "limit_switch") {
+                    const auto cidx = conn_index.at(sp.connection_id);
+                    const auto [th_rad, w_rel, disp_m, v_rel] = compute_joint_kin(cidx);
+                    (void)w_rel; (void)v_rel;
+                    const bool use_disp = (sp.metric == "displacement_mm") ||
+                                          (sp.metric == "auto" && connections[cidx].type == ConnectionType::prismatic);
+                    sr.value = use_disp ? (disp_m * 1e3) : (th_rad * kRadToDeg);
+                    sr.unit = use_disp ? "mm" : "deg";
+                    sr.triggered = (sp.type == "limit_switch")
+                        ? eval_hyst(sp.id, sr.value, sp.threshold, sp.trigger, sp.hysteresis)
+                        : false;
+                } else if (sp.type == "proximity") {
+                    const ChVector3d p_a = part_local_point_world_mm(sp.part_id, sp.local_point_mm);
+                    ChVector3d p_b;
+                    if (!sp.target_part_id.empty()) {
+                        p_b = part_local_point_world_mm(sp.target_part_id, sp.target_local_point_mm);
+                    } else {
+                        const auto& tw = *sp.target_world_mm;
+                        p_b = ChVector3d(tw[0], tw[1], tw[2]);
+                    }
+                    sr.value = (p_b - p_a).Length();
+                    sr.unit = "mm";
+                    sr.triggered = eval_hyst(sp.id, sr.value, sp.range_mm, "lte", sp.hysteresis);
+                } else if (sp.type == "force_torque") {
+                    if (!sp.connection_id.empty()) {
+                        const auto cidx = conn_index.at(sp.connection_id);
+                        const auto [th_rad, w_rel, disp_m, v_rel] = compute_joint_kin(cidx);
+                        (void)th_rad; (void)disp_m;
+                        const bool lin = (connections[cidx].type == ConnectionType::prismatic);
+                        double net = 0.0;
+                        for (const auto& d : all_drives) {
+                            if (d.connection_id != sp.connection_id) continue;
+                            net += lin ? eval_drive_effective_force_n(d, time_s, plc_cmds.get())
+                                       : eval_drive_effective_torque_nm(d, time_s, w_rel, plc_cmds.get());
+                        }
+                        for (const auto& l : all_loads) {
+                            if (!l.enabled || l.connection_id != sp.connection_id) continue;
+                            if (lin && l.damping_n_s_per_m.has_value()) net -= (*l.damping_n_s_per_m) * v_rel;
+                            else if (!lin) net -= l.damping_nm_s_per_rad * w_rel;
+                        }
+                        sr.value = std::abs(net);
+                        sr.unit = lin ? "N" : "N*m";
+                    } else {
+                        double fn = 0.0;
+                        if (contact_cb) {
+                            if (!sp.other_part_id.empty()) {
+                                const auto lo = std::min(sp.part_id, sp.other_part_id);
+                                const auto hi = std::max(sp.part_id, sp.other_part_id);
+                                if (auto it = contact_cb->pair_normal_force_n.find({lo, hi});
+                                    it != contact_cb->pair_normal_force_n.end()) {
+                                    fn = it->second;
+                                }
+                            } else if (auto it = contact_cb->body_normal_force_n.find(sp.part_id);
+                                       it != contact_cb->body_normal_force_n.end()) {
+                                fn = it->second;
+                            }
+                        }
+                        sr.value = fn;
+                        sr.unit = "N";
+                    }
+                    sr.triggered = eval_hyst(sp.id, sr.value, sp.threshold, sp.trigger, sp.hysteresis);
+                }
+                snap.sensors.push_back(std::move(sr));
+            }
+        }
+
+        // Stage 4: Execute deterministic Soft-PLC scan strictly on scan-period boundaries
+        // AFTER sensors have sampled the committed physics state. Outputs hold ZOH for the next step.
+        if (plc_runtime) {
+            if ((time_ns % plc_runtime->scan_period_ns()) == 0) {
+                const int step_idx = static_cast<int>(time_ns / simulation.step_ns);
+                plc_runtime->scan(time_ns, step_idx, snap.sensors, *plc_cmds, options.controller_trace);
+            }
+            snap.controller_state = plc_runtime->current_state();
+            snap.controller_state_elapsed_s = plc_runtime->state_elapsed_s(time_ns);
+            snap.controller_scan_count = plc_runtime->scan_count();
         }
 
         has_prev_step = true;

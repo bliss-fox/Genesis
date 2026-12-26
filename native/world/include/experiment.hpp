@@ -302,6 +302,13 @@ struct JointTelemetry {
     double actual_force_n = 0.0;
     bool is_linear = false;
 };
+struct SensorFrameReading {
+    std::string id;
+    std::string type;
+    double value = 0.0;
+    std::string unit;
+    bool triggered = false;
+};
 struct AssemblyFrame {
     std::int64_t time_ns = 0;
     std::vector<BodyFrame> bodies;
@@ -315,6 +322,9 @@ struct AssemblyFrame {
     double energy_residual_j = 0.0;
     std::size_t contact_count = 0;
     double max_penetration_mm = 0.0;
+    std::string plc_state;
+    double plc_state_elapsed_s = 0.0;
+    std::vector<SensorFrameReading> sensors;
 };
 using PublishAssembly = std::function<bool(const AssemblyFrame&)>;
 WORLD_API nlohmann::json run_assembly_experiment(

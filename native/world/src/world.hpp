@@ -332,6 +332,111 @@ inline double eval_drive_force_n(const DriveSpec& d, double time_s) {
     return static_cast<double>(d.direction) * (*d.force_n);
 }
 
+// Stage 4: Deterministic snapshot-driven sensors & fixed scan-cycle Soft-PLC controller.
+struct SensorSpec {
+    std::string id;
+    std::string type; // "joint_position", "limit_switch", "proximity", "force_torque"
+    std::string connection_id;
+    std::string part_id;
+    Vec3 local_point_mm{0.0, 0.0, 0.0};
+    std::string target_part_id;
+    Vec3 target_local_point_mm{0.0, 0.0, 0.0};
+    std::optional<Vec3> target_world_mm;
+    std::string other_part_id;
+    std::string metric = "auto"; // "auto", "displacement_mm", "angle_deg", "normal_force_n"
+    double threshold = 0.0;
+    std::string trigger = "gte"; // "gte" or "lte"
+    double hysteresis = 0.0;
+    double range_mm = 10.0;
+};
+
+struct PlcOutputSpec {
+    std::string connection_id;
+    bool enabled = true;
+    std::optional<int> direction; // optional override: +1 or -1
+    double scale = 1.0;           // finite force/torque fraction in [0.0, 1.0]
+};
+
+struct PlcConditionSpec {
+    std::string sensor_id;
+    std::string op; // "eq", "ne", "gt", "gte", "lt", "lte"
+    std::optional<bool> bool_value;
+    std::optional<double> num_value;
+};
+
+struct PlcTransitionSpec {
+    std::string to;
+    std::vector<PlcConditionSpec> all;
+    std::vector<PlcConditionSpec> any;
+    double min_dwell_s = 0.0;
+};
+
+struct PlcStateSpec {
+    std::string name;
+    std::vector<PlcOutputSpec> outputs;
+    std::vector<PlcTransitionSpec> transitions;
+};
+
+struct ControllerSpec {
+    std::int64_t scan_period_us = 1000;
+    std::string initial_state;
+    std::vector<PlcStateSpec> states;
+};
+
+struct SensorReading {
+    std::string id;
+    std::string type;
+    double value = 0.0;
+    std::string unit;
+    bool triggered = false;
+};
+
+struct PlcTransitionEvent {
+    std::int64_t time_ns = 0;
+    int step = 0;
+    std::size_t scan_index = 0;
+    std::string from_state;
+    std::string to_state;
+};
+
+struct PlcActuatorCommand {
+    bool active = false;
+    bool enabled = false;
+    std::optional<int> direction;
+    double scale = 1.0;
+};
+
+using PlcCommandMap = std::unordered_map<std::string, PlcActuatorCommand>;
+
+inline double eval_drive_effective_torque_nm(const DriveSpec& d, double time_s,
+                                             double omega_rel_rad_s,
+                                             const PlcCommandMap* plc_cmds) {
+    if (plc_cmds) {
+        if (auto it = plc_cmds->find(d.connection_id); it != plc_cmds->end() && it->second.active) {
+            if (!it->second.enabled || it->second.scale <= 0.0) return 0.0;
+            DriveSpec eff = d;
+            eff.enabled = true;
+            if (it->second.direction.has_value()) eff.direction = *it->second.direction;
+            return eval_drive_envelope_torque_nm(eff, time_s, omega_rel_rad_s) * it->second.scale;
+        }
+    }
+    return eval_drive_envelope_torque_nm(d, time_s, omega_rel_rad_s);
+}
+
+inline double eval_drive_effective_force_n(const DriveSpec& d, double time_s,
+                                           const PlcCommandMap* plc_cmds) {
+    if (plc_cmds) {
+        if (auto it = plc_cmds->find(d.connection_id); it != plc_cmds->end() && it->second.active) {
+            if (!it->second.enabled || it->second.scale <= 0.0) return 0.0;
+            DriveSpec eff = d;
+            eff.enabled = true;
+            if (it->second.direction.has_value()) eff.direction = *it->second.direction;
+            return eval_drive_force_n(eff, time_s) * it->second.scale;
+        }
+    }
+    return eval_drive_force_n(d, time_s);
+}
+
 // Shared piecewise-at-cutoff input drive work integration (used identically by
 // dynamics.cpp live snapshots and trajectory.cpp independent audit).
 // Prevents phantom work accumulation across a cutoff_time_s discontinuity while
@@ -413,6 +518,10 @@ struct AssemblySnapshot {
     double energy_residual_j = 0.0;
     std::size_t contact_count = 0;
     double max_penetration_mm = 0.0;
+    std::vector<SensorReading> sensors;
+    std::string controller_state;
+    double controller_state_elapsed_s = 0.0;
+    std::size_t controller_scan_count = 0;
 };
 
 struct TopologyReport {
@@ -464,8 +573,12 @@ struct Stage2AssemblyOptions {
     std::vector<CouplingSpec> couplings;
     std::vector<DriveSpec> extra_drives;
     std::vector<LoadSpec> extra_loads;
+    std::vector<SensorSpec> sensors;
+    std::optional<ControllerSpec> controller;
+    std::vector<PlcTransitionEvent> controller_trace;
     std::string solver_used;
     bool has_contacts_or_limits = false;
+    bool has_controller = false;
 };
 
 struct Snapshot {

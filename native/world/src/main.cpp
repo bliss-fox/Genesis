@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <io.h>
 
+#include "ai_advisor.hpp"
 #include "cad_io.hpp"
 #include "document.hpp"
 #include "experiment.hpp"
@@ -207,6 +208,53 @@ int wmain(int argc, wchar_t** argv) {
                 {"part_count", world::view_part_count(view)},
                 {"byte_size", static_cast<std::size_t>(std::filesystem::file_size(out_path))}
             };
+        } else if (cmd == L"--analyze-assembly") {
+            if (argc != 3) throw std::invalid_argument("--analyze-assembly requires <in.json | ->");
+            const std::string raw = read_input_arg(argv[2]);
+            const json parsed = world::parse_strict_json(raw);
+            world::View v;
+            const json* last_rep = nullptr;
+            if (parsed.is_object() && parsed.contains("design")) {
+                if (parsed.contains("simulation")) {
+                    json sim_cfg{{"simulation", parsed.at("simulation")}};
+                    if (parsed.contains("assembly_limits")) sim_cfg["assembly_limits"] = parsed.at("assembly_limits");
+                    v = world::prepare_assembly_view(parsed.at("design"), sim_cfg);
+                } else {
+                    v = world::prepare_assembly_view(parsed.at("design"));
+                }
+                if (parsed.contains("last_report") && parsed.at("last_report").is_object()) {
+                    last_rep = &parsed.at("last_report");
+                }
+            } else if (world::is_work_archive_json(parsed)) {
+                v = world::load_work_archive_json(parsed).view;
+            } else {
+                v = world::prepare_assembly_view(parsed);
+            }
+            result = world::analyze_assembly_diagnostics(v, last_rep);
+        } else if (cmd == L"--compare-candidates") {
+            if (argc != 3) throw std::invalid_argument("--compare-candidates requires <request.json | ->");
+            const std::string raw = read_input_arg(argv[2]);
+            const json parsed = world::parse_strict_json(raw);
+            if (!parsed.is_object() || !parsed.contains("design")) {
+                throw std::invalid_argument("--compare-candidates requires JSON with 'design'");
+            }
+            world::View v;
+            if (parsed.contains("simulation")) {
+                json sim_cfg{{"simulation", parsed.at("simulation")}};
+                if (parsed.contains("assembly_limits")) sim_cfg["assembly_limits"] = parsed.at("assembly_limits");
+                v = world::prepare_assembly_view(parsed.at("design"), sim_cfg);
+            } else {
+                v = world::prepare_assembly_view(parsed.at("design"));
+            }
+            json proposals;
+            if (parsed.contains("proposals") && parsed.at("proposals").is_array()) {
+                proposals = parsed.at("proposals");
+            } else {
+                const json* last_rep = (parsed.contains("last_report") && parsed.at("last_report").is_object())
+                    ? &parsed.at("last_report") : nullptr;
+                proposals = world::analyze_assembly_diagnostics(v, last_rep).at("proposals");
+            }
+            result = world::evaluate_assembly_candidates_isolated(v, proposals);
         } else if (cmd == L"--load-work") {
             if (argc != 3) throw std::invalid_argument("--load-work requires <work.json>");
             const auto loaded = world::load_work_archive(std::filesystem::path(argv[2]));

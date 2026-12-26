@@ -375,7 +375,8 @@ View prepare_assembly_view(const json& assembly_design, const json& simulation_c
                            CompileTimings* timings) {
     json input = normalize_sim_wrapper(simulation_config);
     fields(assembly_design, {"parts", "frame_part_id", "bom", "connections", "drive", "load",
-                             "drives", "loads", "springs", "couplings", "contacts", "mode"});
+                             "drives", "loads", "springs", "couplings", "contacts", "mode",
+                             "sensors", "controller"});
     if (!assembly_design.contains("parts") || !assembly_design.at("parts").is_array() ||
         assembly_design.at("parts").empty())
         throw std::invalid_argument("assembly design requires a non-empty parts array");
@@ -465,6 +466,17 @@ View prepare_assembly_view(const json& assembly_design, const json& simulation_c
     if (assembly_design.contains("contacts") && !assembly_design.at("contacts").is_null()) {
         parsed_contacts = parse_contacts_config(assembly_design.at("contacts"));
     }
+    std::vector<SensorSpec> parsed_sensors;
+    if (assembly_design.contains("sensors") && !assembly_design.at("sensors").is_null()) {
+        parsed_sensors = parse_sensors_array(assembly_design.at("sensors"), parsed_parts, parsed_conns);
+    }
+    std::optional<ControllerSpec> parsed_controller;
+    if (assembly_design.contains("controller") && !assembly_design.at("controller").is_null()) {
+        parsed_controller = parse_controller_config(
+            assembly_design.at("controller"), parsed_conns, parsed_drive, extra_drives, parsed_sensors);
+        const Simulation parsed_sim = parse_simulation(input.at("simulation"));
+        validate_controller_scan_clock(*parsed_controller, parsed_sim);
+    }
 
     json normalized_design = assembly_design;
     if (!normalized_design.contains("frame_part_id"))
@@ -489,6 +501,8 @@ View prepare_assembly_view(const json& assembly_design, const json& simulation_c
     view->couplings = std::move(parsed_couplings);
     view->contacts = std::move(parsed_contacts);
     view->design_mode = std::move(design_mode);
+    view->sensors = std::move(parsed_sensors);
+    view->controller = std::move(parsed_controller);
     view->topology = topology;
     view->issued_part_ids = std::move(seen_ids);
     view->issued_connection_ids = std::move(seen_conn_ids);
@@ -732,7 +746,8 @@ void validate_view(const json& input, const json& data) {
             throw std::invalid_argument("assembly view cannot expose single-part geometry or mesh");
         const auto& design = input.at("design");
         fields(design, {"parts", "frame_part_id", "bom", "connections", "drive", "load",
-                        "drives", "loads", "springs", "couplings", "contacts", "mode"});
+                        "drives", "loads", "springs", "couplings", "contacts", "mode",
+                        "sensors", "controller"});
         if (!design.contains("parts") || !design.at("parts").is_array() || design.at("parts").empty())
             throw std::invalid_argument("assembly design requires non-empty parts array");
         const auto& parts_arr = design.at("parts");
@@ -801,8 +816,10 @@ void validate_view(const json& input, const json& data) {
                 /*strict_archive=*/true, /*allow_3d_axis=*/(design_mode == "3d"));
             (void)validate_connections_and_topology(parsed_parts, parsed_props, frame_id, parsed_conns_for_view);
         }
+        std::optional<DriveSpec> view_drv;
+        std::vector<DriveSpec> view_extra_drvs;
         if (design.contains("drive") && !design.at("drive").is_null()) {
-            (void)parse_drive_json(design.at("drive"), parsed_conns_for_view, /*require_valid_conn=*/false, /*strict_archive=*/true);
+            view_drv = parse_drive_json(design.at("drive"), parsed_conns_for_view, /*require_valid_conn=*/false, /*strict_archive=*/true);
         }
         if (design.contains("load") && !design.at("load").is_null()) {
             (void)parse_load_json(design.at("load"), parsed_conns_for_view, /*require_valid_conn=*/false, /*strict_archive=*/true);
@@ -810,7 +827,7 @@ void validate_view(const json& input, const json& data) {
         if (design.contains("drives") && !design.at("drives").is_null()) {
             if (!design.at("drives").is_array()) throw std::invalid_argument("design.drives must be an array");
             for (const auto& d : design.at("drives")) {
-                (void)parse_drive_json(d, parsed_conns_for_view, /*require_valid_conn=*/false, /*strict_archive=*/false);
+                view_extra_drvs.push_back(parse_drive_json(d, parsed_conns_for_view, /*require_valid_conn=*/false, /*strict_archive=*/false));
             }
         }
         if (design.contains("loads") && !design.at("loads").is_null()) {
@@ -827,6 +844,14 @@ void validate_view(const json& input, const json& data) {
         }
         if (design.contains("contacts") && !design.at("contacts").is_null()) {
             (void)parse_contacts_config(design.at("contacts"));
+        }
+        std::vector<SensorSpec> view_sensors;
+        if (design.contains("sensors") && !design.at("sensors").is_null()) {
+            view_sensors = parse_sensors_array(design.at("sensors"), parsed_parts, parsed_conns_for_view);
+        }
+        if (design.contains("controller") && !design.at("controller").is_null()) {
+            (void)parse_controller_config(
+                design.at("controller"), parsed_conns_for_view, view_drv, view_extra_drvs, view_sensors);
         }
         if (!data.contains("assembly_bom") || !data.at("assembly_bom").is_object() ||
             data.at("assembly_bom").at("design_revision") != revision ||
