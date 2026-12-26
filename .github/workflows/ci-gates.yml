@@ -25,7 +25,8 @@ jobs:
 
   windows-native:
     runs-on: windows-2022
-    timeout-minutes: 45
+    # Chrono and Wicked Engine compile from pinned sources on a cold runner.
+    timeout-minutes: 180
     defaults:
       run:
         shell: pwsh
@@ -36,18 +37,44 @@ jobs:
           python-version: "3.12"
       - name: Install regression dependencies
         run: python -c "import pathlib, subprocess, sys, tomllib; deps = tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['dependencies']; subprocess.check_call([sys.executable, '-m', 'pip', 'install', *deps])"
-      - uses: actions/cache@v4
+      - name: Check native toolchain
+        id: native-tools
+        run: |
+          python -B scripts/check_env.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "jobs=$([Math]::Min(4, [Environment]::ProcessorCount))" >> $env:GITHUB_OUTPUT
+          "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      - name: Restore kernel dependencies
+        id: kernel-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/world-deps
+          key: genesis-kernel-windows-2022-${{ runner.arch }}-${{ steps.native-tools.outputs.image }}-${{ hashFiles('scripts/build_world.ps1') }}
+      - name: Build kernel
+        run: .\scripts\build_world.ps1 -Jobs ${{ steps.native-tools.outputs.jobs }}
+      - name: Save kernel dependencies
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/world-deps
+          key: ${{ steps.kernel-cache.outputs.cache-primary-key }}
+      - name: Restore desktop dependencies
+        id: viewer-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
-            build/world-deps
-            build/viewer-deps
+            build/viewer-deps/*
             !build/viewer-deps/cmake
-          key: native-windows-2022-v1-${{ hashFiles('scripts/build_world.ps1', 'scripts/build_viewer.ps1', 'apps/world_viewer/wicked.props', 'apps/world_viewer/checked_mesh.ps1') }}
-      - name: Check native toolchain
-        run: python -B scripts/check_env.py
-      - name: Build kernel
-        run: .\scripts\build_world.ps1 -Jobs 2
+          key: genesis-viewer-windows-2022-${{ runner.arch }}-${{ steps.native-tools.outputs.image }}-${{ hashFiles('scripts/build_world.ps1', 'scripts/build_viewer.ps1', 'apps/world_viewer/wicked.props', 'apps/world_viewer/checked_mesh.ps1') }}
       - name: Build desktop client
-        run: .\scripts\build_viewer.ps1 -SkipWorld -Jobs 2
+        run: .\scripts\build_viewer.ps1 -SkipWorld -Jobs ${{ steps.native-tools.outputs.jobs }}
+      - name: Save desktop dependencies
+        if: steps.viewer-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/viewer-deps/*
+            !build/viewer-deps/cmake
+          key: ${{ steps.viewer-cache.outputs.cache-primary-key }}
       - name: Run headless regression
         run: python -B -m pytest tests/ -q -rs -p no:cacheprovider
