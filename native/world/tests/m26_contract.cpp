@@ -759,6 +759,90 @@ json op_stage3_physics_history_atomic() {
     };
 }
 
+json op_v7_edit_and_dependency_contract(const json& input) {
+    world::History history;
+    history.reset(world::prepare_assembly_view(input.at("design"), input));
+    const auto initial = history.current();
+    const auto original = world::view_input(initial).at("design");
+    const auto run = [](const world::View& view) {
+        return world::run_assembly_experiment(view, {});
+    };
+    const auto baseline = run(initial);
+    auto automation = [](const json& rep) {
+        return rep.at("trajectory").at("automation_summary");
+    };
+
+    const auto reject_without_changes = [&](const auto& edit, std::initializer_list<const char*> text) {
+        const auto before = history.current();
+        const bool can_undo = history.can_undo(), can_redo = history.can_redo();
+        std::string diagnostic;
+        require(expect_throw(edit, &diagnostic), "referenced object deletion succeeded");
+        for (const auto* term : text) require(diagnostic.find(term) != std::string::npos, term);
+        require(history.current() == before && history.can_undo() == can_undo && history.can_redo() == can_redo,
+                "refused deletion changed history");
+    };
+    reject_without_changes([&] { history.delete_part(history.current(), "part-wp"); },
+                           {"prox-a", "force-jaw", "DETECT", "CLAMP", "TRANSFER"});
+    reject_without_changes([&] { history.delete_connection(history.current(), "conn-jaw-l"); },
+                           {"conn-jaw-l", "lim-open", "RELEASE", "DONE"});
+
+    auto part = original.at("parts").at(0);
+    part["name"] = "Renamed table";
+    history.edit_part(history.current(), part);
+    require(history.undo() && history.redo(), "rename undo/redo failed");
+    const auto current = history.current();
+    require(world::work_archive_format_version(current) == 7, "rename lost v7");
+    auto revised = world::view_input(current).at("design");
+    auto expected = original;
+    expected["parts"][0] = part;
+    require(revised == expected, "rename changed unrelated physics data");
+    require(automation(run(current)) == automation(baseline), "rename changed live PLC behavior");
+    const auto reopened = world::load_work_archive_json(world::serialize_work_archive(current, "work", "session"));
+    require(automation(run(reopened.view)) == automation(baseline), "archive did not restore PLC behavior");
+
+    auto drill = revised.at("parts").back();
+    drill["features"] = json::array({{{"type", "hole"}, {"center_mm", {0.0, 0.0}}, {"radius_mm", 2.0}}});
+    history.edit_part(history.current(), drill);
+    require(world::view_input(history.current()).at("design").at("parts").back() == drill,
+            "feature-only edit lost the drilled part");
+    require(history.undo(), "feature-only undo failed");
+
+    // Rebind by explicitly revising the dependent controller and its sensors.
+    auto sensors = original.at("sensors");
+    sensors.erase(sensors.begin(), sensors.begin() + 2);
+    auto controller = original.at("controller");
+    controller["states"][0]["transitions"][0]["all"] = json::array();
+    controller["states"][1]["transitions"][0]["all"] = json::array();
+    history.set_assembly_physics(history.current(), {{"sensors", sensors}, {"controller", controller}});
+    const auto before_delete = world::view_input(history.current()).at("design");
+    history.delete_part(history.current(), "part-wp");
+    require(!world::view_has_part_id(history.current(), "part-wp"), "explicitly detached part should delete");
+    require(history.undo() && world::view_input(history.current()).at("design") == before_delete,
+            "undo failed to restore post-detach design");
+    require(world::load_work_archive_json(world::serialize_work_archive(history.current(), "work", "session"))
+                .meta.format_version == 7, "undo state failed to reopen");
+    // Clearing the only part of a design leaves its previous experiment criteria
+    // in undo history, and a newly created single part can still be saved.
+    world::History blank;
+    auto solo = original.at("parts").at(0);
+    const json criteria{{"simulation", input.at("simulation")},
+                        {"target", {{"min_input_rotation_deg", 45.0}}},
+                        {"assembly_limits", {{"joint_residual_mm", 0.001}}}};
+    blank.reset(world::prepare_assembly_view({{"parts", json::array({solo})},
+                                               {"frame_part_id", nullptr}}, criteria));
+    blank.delete_part(blank.current(), solo.at("id").get<std::string>());
+    require(blank.undo() && world::view_input(blank.current()).contains("target") && blank.redo(),
+            "undo should restore criteria of the prior assembly");
+    solo["id"] = "new-part";
+    blank.create_part(blank.current(), solo);
+    const auto saved = world::serialize_work_archive(blank.current(), "work", "session");
+    const auto just_part = world::load_work_archive_json(saved);
+    require(!world::view_input(just_part.view).contains("target") &&
+            !world::view_input(just_part.view).contains("assembly_limits"),
+            "new single part inherited assembly-only criteria");
+    return {{"ok", true}, {"restored_controller", true}, {"guarded_deletions", 2}};
+}
+
 }  // namespace
 
 int main() {
@@ -778,6 +862,7 @@ int main() {
         else if (op == "r1_u64_direction_and_history_protection") res = op_r1_u64_direction_and_history_protection();
         else if (op == "r2_view_target_and_limits_parity") res = op_r2_view_target_and_limits_parity(payload);
         else if (op == "stage3_physics_history_atomic") res = op_stage3_physics_history_atomic();
+        else if (op == "v7_edit_and_dependency_contract") res = op_v7_edit_and_dependency_contract(payload.at("input"));
         else throw std::invalid_argument("unknown op: " + op);
         std::cout << res.dump(-1, ' ', true, json::error_handler_t::replace) << '\n';
         return 0;

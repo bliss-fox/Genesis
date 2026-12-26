@@ -15,7 +15,8 @@
 | [ADR-019](#adr-019) | 统一多零件世界模型、永久身份发号与同版 BOM 加工件/标准件分组 | 生效 |
 | [ADR-020](#adr-020) | 通用连接拓扑、雅可比 SVD/QR 秩与 Tarjan 环路诊断及固定步长 HHT | 生效 |
 | [ADR-021](#adr-021) | 有限转矩动力、刚性粘性阻尼加载器、能量收支核算与七态结论分列 | 生效 |
-| [ADR-023](#adr-023) | 单栈化深度精简、废除重审计阶段锁与四阶段完成度转型 | **最新生效（2026-12-25）** |
+| [ADR-023](#adr-023) | 单栈化深度精简、废除重审计阶段锁与四阶段完成度转型 | 生效 |
+| [ADR-028](#adr-028) | 编辑保真、双系数摩擦及试算验收 | 生效 |
 
 ---
 
@@ -203,3 +204,14 @@
      - 在 `native/world/include/ai_advisor.hpp`、`src/ai_advisor.cpp` 新增 `analyze_assembly_diagnostics` 与 `evaluate_assembly_candidates_isolated`（并开放 CLI `--analyze-assembly` / `--compare-candidates`）：所有候选补丁均在全新隔离的 `world::History` 沙盒中经 OCCT/Chrono 实算验证，绝不污染活动设计；仅当 Chrono 实算通过（`verified_by_chrono == true && outcome == "passed"`）时才可列入推荐，非法补丁诚实标为 `patch_rejected`；
      - 从不可变归档 `archive/ai-01-3b21333` 选择性复用原生 C++ `ai_config`/`ai_secret`/`ai_provider`/`ai_http`（Windows Credential Manager + DPAPI 加密存储、Canonical 端点绑定、敏感信息脱敏、WinHTTP TLS 传输，零明文密钥落盘、零 GPLv3 依赖）；
      - 在 `apps/world_viewer/ui_stage4.{hpp,cpp}` 接入右侧 `自动化·PLC` 与 `AI 辅助·对照` 两个现代 ImGui 选项卡，底部状态栏实时展示 PLC 步序与传感器 LED，任何候选方案均需人工点击确认后经 `History::set_assembly_physics` 原子提交并支持 `Ctrl+Z` 撤销。
+
+
+## ADR-028
+
+### 编辑保真、双系数摩擦及试算验收
+
+- 装配事务复制完整状态后提交所需变更，集中同步装配结构字段。被控制逻辑引用的对象在解除或重新绑定前不得删除。失败的事务不修改设计、发号历史或撤销栈。
+- Bullet 接触从材料分别合成静、动摩擦系数，取两表面各系数的较小值。接触点切向相对速度超过转换阈值时采用动摩擦。NSC 与 SMC 阈值分别为 5 和 1 mm/s。SMC 使用 Chrono 的 Hooke 罚函数和低速切向阻尼，静止保持容许验收范围内的微量蠕动。
+- SMC 以接触刚度与最小接触质量估计内部步长上限，保留用户指定的输出时间与 PLC 扫描时钟。报告内部子步和最大穿透。当超过子步预算或出现无法解释的机械能增长时，试算不得通过。试算未做接触耗散的精确能量闭合。
+- 只有未指定的公差可以使用求解路径默认值。光滑三维和接触路径都从快照读取主驱动、负载和总做功。候选对照复用目标和公差，维持总时长及重力，结果须和当前实验、修订一致方可应用。
+- `genesis.work` v8 保存已有装配目标及可选限值，并校验条件指纹。无目标且可由旧版表示的作品仍按旧版写出，读取接受 v1–v8。搬运工件到位是回归条件，产品目标字段继续采用既有类型。

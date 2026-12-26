@@ -850,8 +850,9 @@ void validate_view(const json& input, const json& data) {
             view_sensors = parse_sensors_array(design.at("sensors"), parsed_parts, parsed_conns_for_view);
         }
         if (design.contains("controller") && !design.at("controller").is_null()) {
-            (void)parse_controller_config(
+            const auto ctrl = parse_controller_config(
                 design.at("controller"), parsed_conns_for_view, view_drv, view_extra_drvs, view_sensors);
+            validate_controller_scan_clock(ctrl, parse_simulation(input.at("simulation")));
         }
         if (!data.contains("assembly_bom") || !data.at("assembly_bom").is_object() ||
             data.at("assembly_bom").at("design_revision") != revision ||

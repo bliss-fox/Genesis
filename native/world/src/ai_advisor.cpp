@@ -38,6 +38,8 @@ json extract_run_metrics(const json& rep) {
         m["outcome"] = ev.value("outcome", ev.value("status", std::string("incomplete")));
         m["physics_status"] = ev.value("physics_status", std::string("incomplete"));
         m["drive_status"] = ev.value("drive_status", std::string("not_configured"));
+        m["target_status"] = ev.value("target_status", std::string("not_checked"));
+        if (ev.contains("target_evaluation")) m["target_evaluation"] = ev.at("target_evaluation");
     }
     if (rep.contains("trajectory") && rep.at("trajectory").is_object()) {
         const auto& tr = rep.at("trajectory");
@@ -59,10 +61,14 @@ json extract_run_metrics(const json& rep) {
         if (tr.contains("energy_budget") && tr.at("energy_budget").is_object()) {
             const auto& eb = tr.at("energy_budget");
             m["input_work_j"] = eb.value("input_work_j", 0.0);
-            m["load_work_j"] = eb.value("load_work_j", 0.0);
+            m["load_work_j"] = eb.value("load_absorbed_work_j", 0.0);
             m["max_energy_residual_j"] = eb.value("max_abs_residual_j", 0.0);
         } else if (tr.contains("energy_summary") && tr.at("energy_summary").is_object()) {
-            m["max_energy_residual_j"] = tr.at("energy_summary").value("max_abs_residual_j", 0.0);
+            const auto& eb = tr.at("energy_summary");
+            m["input_work_j"] = eb.value("input_work_j", 0.0);
+            if (tr.contains("load_summary"))
+                m["load_work_j"] = tr.at("load_summary").value("absorbed_work_j", 0.0);
+            m["max_energy_residual_j"] = eb.value("max_abs_residual_j", 0.0);
         }
         if (tr.contains("automation_summary") && tr.at("automation_summary").is_object()) {
             const auto& as = tr.at("automation_summary");
@@ -223,10 +229,11 @@ json analyze_assembly_diagnostics(const View& view, const json* last_report) {
                 json{{"contacts", std::move(next_c)}});
         }
         const int cur_step_us = sim_obj.value("step_us", 1000);
-        if (cur_step_us >= 1000) {
+        const int cur_steps = sim_obj.value("steps", 1000);
+        if (cur_step_us >= 2 && cur_step_us % 2 == 0 && cur_steps <= 50000) {
             json next_sim = sim_obj;
             next_sim["step_us"] = cur_step_us / 2;
-            next_sim["steps"] = std::min(50000, sim_obj.value("steps", 1000) * 2);
+            next_sim["steps"] = cur_steps * 2;
             add_proposal(
                 "接触精度优化：步长减半至 " + std::to_string(cur_step_us / 2) + " μs",
                 "加密 Chrono 积分步长以降低高速撞击穿透深度并提升约束残差精度。",
@@ -261,6 +268,8 @@ json evaluate_assembly_candidates_isolated(const View& base_view, const json& pr
     }
 
     const std::string base_fp = base_view->data.at("design_fingerprint").get<std::string>();
+    const auto& experiment_fp = base_view->data.at("experiment_fingerprint");
+    const auto base_sim = parse_simulation(base_view->input.at("simulation"));
     const json base_rep = run_assembly_experiment(base_view, {}, stop);
     const json base_metrics = extract_run_metrics(base_rep);
 
@@ -298,6 +307,10 @@ json evaluate_assembly_candidates_isolated(const View& base_view, const json& pr
                 throw std::invalid_argument("unsupported candidate patch_kind: " + kind);
             }
             const View cand_view = sandbox.current();
+            const auto cand_sim = parse_simulation(cand_view->input.at("simulation"));
+            if (cand_sim.step_ns * cand_sim.steps != base_sim.step_ns * base_sim.steps ||
+                cand_sim.gravity_m_s2 != base_sim.gravity_m_s2)
+                throw std::invalid_argument("候选方案须保留相同的试算时长和重力，才能与基线对照");
             const json cand_rep = run_assembly_experiment(cand_view, {}, stop);
             const json cm = extract_run_metrics(cand_rep);
             entry["design_fingerprint"] = cand_view->data.at("design_fingerprint");
@@ -336,6 +349,8 @@ json evaluate_assembly_candidates_isolated(const View& base_view, const json& pr
         {"isolated", true},
         {"base_unchanged", base_unchanged},
         {"base_design_fingerprint", base_fp},
+        {"base_experiment_fingerprint", experiment_fp},
+        {"recommendation_basis", base_view->input.contains("target") ? "target_and_physics" : "physics_only"},
         {"base_metrics", base_metrics},
         {"candidates", std::move(results)},
         {"recommended_candidate_id", best_id.empty() ? json(nullptr) : json(best_id)}

@@ -38,7 +38,7 @@ flowchart LR
 
 - **STEP / glTF / STL 读写闭环**（已完成）
   - 已在 `native/world/CMakeLists.txt` 与 `apps/world_viewer/CMakeLists.txt` 链接 `TKDESTEP`、`TKXCAF`、`TKDEGLTF`、`TKDESTL`、`TKRWMesh`、`TKFillet` 并固化零 GPLv3 传递运行时 DLL；
-  - 已支持导入真实外部 STEP 单件与多件装配（保留零件名、层级、无损 B-Rep 与单位归一化，`tests/test_cad_io.py` 对 `festo_eadp_assembly.step` 12 件装配导入与 STEP AP242 往返体积/质心精度回归全绿）；
+  - 已支持导入真实外部 STEP 单件与多件装配（保留零件名、实例变换和无损 B-Rep，并归一化单位。Genesis 装配采用扁平零件列表，`tests/test_cad_io.py` 对 `festo_eadp_assembly.step` 12 件装配导入与 STEP AP242 往返体积/质心精度回归全绿）；
   - 已支持导出精确 STEP AP242、米制标准 glTF 2.0（`.glb` / `.gltf`）与二进制/ASCII STL，并接入 `Genesis.exe`（`Ctrl+I` 导入 STEP、`Ctrl+E` 导出 CAD）。
 - **3D 建形与特征补全**（已完成）
   - 已实现解析圆（`circle`）、腰形槽（`slot`）、混合直线+三点圆弧草图（`sketch`）、通孔/盲孔（`hole`）、槽切（`slot_cut`）、多边形盲腔（`pocket`）、边圆角（`fillet`）与边倒角（`chamfer`）；
@@ -53,7 +53,7 @@ flowchart LR
 - **Chrono 双精度接触与干摩擦求解路径**（已完成）
   - 已在 `scripts/build_world.ps1` 中以 `-DCH_USE_BULLET_DOUBLE=ON` 构建 `Chrono_core.dll`，在 `native/world/src/dynamics_3d.cpp` 中落地 `ChSystemNSC`（`chrono_sparse_qr`/`chrono_bb`/`chrono_psor` + `EULER_IMPLICIT_LINEARIZED`）与 `ChSystemSMC`（`chrono_smc`）双接触求解路径；
   - 已实现从 OCCT 几何确定性派生精确 Box/Cylinder/ConvexHull/TriangleMesh 碰撞体、强制 `contact_material.source` 溯源与共副窄相自碰过滤；
-  - 无窗解析基准套件 `tests/test_stage2_physics.py` 全绿验证：斜面静摩擦自锁与动摩擦加速解析解、硬挡块碰撞（NSC 与 SMC 均零穿透）、推杆摩擦推料断能减速，以及高/低摩擦双爪夹持工件抗重力举升与滑落对照。
+  - 无窗解析基准套件 `tests/test_stage2_physics.py` 全绿验证：斜面静摩擦自锁与动摩擦加速解析解、硬挡块碰撞（测量接触穿透、终点、反弹和能量变化）、推杆摩擦推料断能减速，以及高/低摩擦双爪夹持工件抗重力举升与滑落对照。
 - **核心运动副、弹簧、传动耦合、电机曲线与 3D 自由动力学**（已完成）
   - 已接入移动副（`ChLinkLockPrismatic`）、圆柱副（`ChLinkLockCylindrical`）、球副（`ChLinkLockSpherical`）、`limits_mm`/`limits_deg` 行程硬限位、线性/扭转弹簧阻尼（`ChLinkTSDA` + 无跳变 `TorsionalSpringLoad3D`）、齿轮/同步带/丝杠耦合（`ChShaft` + `ChShaftsGear`）、线性推力/阻尼与直流/分段速度-转矩包络曲线；
   - 已在 3D 模式下解除 XY 平面锁，升级 `genesis.work` v6 存档，并在 `Genesis.exe` 连接面板接入移动/圆柱/球副与 X/Y/Z 轴向切换（全量 186 条回归零失败）。
@@ -88,3 +88,11 @@ flowchart LR
 - **多零件 AI 辅助设计、隔离对照与安全加密接入**（已完成）
   - 已在 `native/world/include/ai_advisor.hpp`、`src/ai_advisor.cpp` 实现多零件工程诊断（`analyze_assembly_diagnostics`）与严格隔离的 `world::History` 沙盒 Chrono 对照试算（`evaluate_assembly_candidates_isolated`，CLI `--analyze-assembly` / `--compare-candidates`），严守“AI/规则只给语义与补丁、OCCT/Chrono 实算全部指标、人确认后原子提交”红线；
   - 已选择性复用 `archive/ai-01-3b21333` 原生 C++ WinHTTP TLS + Windows Credential Manager / DPAPI 加密存储（零明文密钥、端点绑定、日志脱敏），在 `Genesis.exe` 右侧停靠窗提供 `自动化·PLC` 与 `AI 辅助·对照` 现代 ImGui 选项卡，并通过 `world_ai_security_contract.exe` 自动化回归验证。
+
+
+### 工程可信度与验收（[ADR-028](DECISIONS.md#adr-028)）
+
+- 用搬运工位与双传感器滑台核对编辑、撤销、重做及存档后的控制逻辑。删除时报告仍在使用的传感器、运动副和 PLC 步序。
+- NSC 和 SMC 分别验证静止保持、起滑和独立动摩擦系数。SMC 硬挡块基准核对不同步长下的终点、反弹和能量变化，记录实际内部步长。
+- 按输入公差和既有目标独立判定三维试算。候选对照与直接试算使用相同目标和公差，结果绑定实验版本。
+- 搬运验收按工件实际结尾位置区分到位与未到位，两个对照都可以进入 `DONE`。桌面端和无窗路径分别验证。

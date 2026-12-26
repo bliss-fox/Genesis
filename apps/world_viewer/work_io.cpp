@@ -36,15 +36,15 @@ bool Client::unsaved_prompt_active() const {
 }
 
 bool Client::has_unsaved_changes() const {
-    const std::string dfp = design
-        ? world::view_data(design).at("design_fingerprint").get<std::string>()
+    const std::string current_experiment_fp = design
+        ? world::view_data(design).at("experiment_fingerprint").get<std::string>()
         : std::string{};
     return compute_has_unsaved_changes(
         sample_mode,
         static_cast<bool>(design),
         design && world::view_has_part(design),
-        saved_design_fingerprint,
-        dfp);
+        saved_experiment_fingerprint,
+        current_experiment_fp);
 }
 
 size_t Client::current_part_geometry_revision(const std::string& pid) const {
@@ -92,7 +92,7 @@ void Client::update_window_title() {
 
 bool Client::save_work_to_path(const fs::path& path) {
     if (!design || !world::view_has_part(design)) {
-        if (saved_design_fingerprint.has_value()) {
+        if (saved_experiment_fingerprint.has_value()) {
             edit_error = "当前不支持保存空作品：请先按 Z 撤销恢复零件，或选择放弃修改";
             show_notice(edit_error, 4000);
             record("work_save_failed", {
@@ -159,7 +159,7 @@ bool Client::save_work_to_path(const fs::path& path) {
     }
     current_work_path = path;
     sample_mode = false;
-    saved_design_fingerprint = vdata.at("design_fingerprint").get<std::string>();
+    saved_experiment_fingerprint = vdata.at("experiment_fingerprint").get<std::string>();
     edit_error.clear();
     update_window_title();
     show_notice("已保存作品：" + wide_to_utf8(path.filename().wstring()), 3000);
@@ -180,7 +180,7 @@ bool Client::save_work_to_path(const fs::path& path) {
         {"load", world::view_load(design)},
         {"revision", vdata.at("revision")},
         {"geometry_revision", is_asm ? vdata.at("geometry_revision") : vdata.at("geometry").at("revision")},
-        {"design_fingerprint", *saved_design_fingerprint}
+        {"design_fingerprint", vdata.at("design_fingerprint")}
     };
     if (!is_asm) ev["part_id"] = vdata.at("design").at("part").at("id");
     record("work_saved", std::move(ev));
@@ -189,7 +189,7 @@ bool Client::save_work_to_path(const fs::path& path) {
 
 bool Client::save_work(HWND h, bool save_as) {
     if (!design || !world::view_has_part(design)) {
-        if (saved_design_fingerprint.has_value()) {
+        if (saved_experiment_fingerprint.has_value()) {
             edit_error = "当前不支持保存空作品：请先按 Z 撤销恢复零件，或选择放弃修改";
             show_notice(edit_error, 4000);
             record("work_save_failed", {
@@ -294,7 +294,7 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
     work_id = loaded.meta.work_id;
     work_origin = loaded.meta.origin.empty() ? std::string("user_created") : loaded.meta.origin;
     current_work_path = fs::absolute(path);
-    saved_design_fingerprint = data.at("design_fingerprint").get<std::string>();
+    saved_experiment_fingerprint = data.at("experiment_fingerprint").get<std::string>();
     part_raw_inputs.clear();
     part_thickness_sources.clear();
     last_click_part_id.clear();
@@ -465,6 +465,10 @@ bool Client::open_work_dialog(HWND h) {
 }
 
 bool Client::import_step_dialog(HWND h) {
+    if (sample_mode) {
+        show_notice("请先将示例另存为作品，或新建作品后再导入 STEP。");
+        return false;
+    }
     if (active_assembly && !active_assembly->hold_space_mode) {
         release("import_step");
     }
@@ -492,15 +496,17 @@ bool Client::import_step_dialog(HWND h) {
         for (const auto& p : imp.assembly_design.at("parts")) {
             part_designs.push_back(p);
         }
-        const auto added_ids = history.add_parts(design, part_designs);
-        design = history.current();
-        sample_mode = false;
+        const auto original_count = world::view_part_count(design);
+        const auto prepared = history.prepare_add_parts(design, part_designs);
+        auto added_ids = world::view_part_ids(prepared.view());
+        added_ids.erase(added_ids.begin(), added_ids.begin() + static_cast<ptrdiff_t>(original_count));
+        double upload_ms = 0.0;
+        if (!publish_geometry(prepared, "step_import", nullptr, upload_ms)) return false;
         telemetry.clear();
         if (!added_ids.empty()) {
             active_part_id = added_ids.front();
             viewport.selected = active_part_id;
         }
-        viewport.sync_view(design, graphicsDevice.get());
         viewport.fit_part();
         edit_error.clear();
         update_window_title();
@@ -510,7 +516,7 @@ bool Client::import_step_dialog(HWND h) {
             {"total_volume_mm3", imp.total_volume_mm3},
             {"added_part_ids", added_ids}
         });
-        show_notice(std::format("已导入 STEP：{} 个零件（Ctrl+Z 可一键撤销）", imp.part_count), 4500);
+        show_notice(std::format("已导入 STEP：{} 个零件。材料待确认，物性暂按钢密度估算。", imp.part_count), 4500);
         return true;
     } catch (const std::exception& ex) {
         edit_error = std::string("导入 STEP 失败：") + ex.what();

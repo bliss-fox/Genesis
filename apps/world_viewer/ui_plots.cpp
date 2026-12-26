@@ -100,7 +100,7 @@ void draw_telemetry_and_diagnostics_panel(const TelemetrySeries& series, const D
     ImGui::TextColored(badge_col, "状态: %s", diag.state.empty() ? "就绪" : diag.state.c_str());
     if (!diag.outcome.empty()) {
         ImGui::SameLine(0.0f, 16.0f);
-        ImGui::TextColored(badge_col, "结论: %s", diag.outcome.c_str());
+        ImGui::TextColored(badge_col, "试算: %s", diag.outcome.c_str());
     }
     ImGui::SameLine(0.0f, 16.0f);
     ImGui::Text("DOF: %d (%s)", diag.dof, diag.has_closed_loop ? "闭环" : "开链");
@@ -112,6 +112,11 @@ void draw_telemetry_and_diagnostics_panel(const TelemetrySeries& series, const D
         ImGui::SameLine(0.0f, 16.0f);
         ImGui::TextColored(ImVec4(0.38f, 0.92f, 0.78f, 1.0f), "PLC: %s (%.2fs)",
                            diag.plc_state.c_str(), diag.plc_state_elapsed_s);
+    }
+    if (!diag.physics_status.empty()) {
+        const char* goal = !diag.target_configured ? "未设置" :
+            diag.target_status == "passed" ? "达标" : diag.target_status == "failed" ? "未达标" : "未检";
+        ImGui::Text("物理校核 %s  |  装配目标 %s", diag.physics_status.c_str(), goal);
     }
     if (!diag.sensors.empty()) {
         for (const auto& sr : diag.sensors) {
@@ -163,9 +168,9 @@ void draw_telemetry_and_diagnostics_panel(const TelemetrySeries& series, const D
                 ImPlot::PlotLine("重力势能 Ep (J)", series.time_s.data(), series.potential_j.data(), n);
                 ImPlot::PlotLine("弹性势能 Es (J)", series.time_s.data(), series.spring_j.data(), n);
                 if (series.has_drive)
-                    ImPlot::PlotLine("输入功 Win (J)", series.time_s.data(), series.input_work_j.data(), n);
+                    ImPlot::PlotLine("主驱动输入功 (J)", series.time_s.data(), series.input_work_j.data(), n);
                 if (series.has_load)
-                    ImPlot::PlotLine("阻尼耗散 Wload (J)", series.time_s.data(), series.load_work_j.data(), n);
+                    ImPlot::PlotLine("主负载耗散 (J)", series.time_s.data(), series.load_work_j.data(), n);
                 ImPlot::PlotLine("能量残差 (J)", series.time_s.data(), series.residual_j.data(), n);
                 double cx = series.cursor_time_s;
                 ImPlot::PlotInfLines("当前帧", &cx, 1);

@@ -297,13 +297,15 @@ json evaluate_assembly_target_readonly(const json& target, const json& traj) {
     bool all_passed = true;
     const bool has_drive_sum = traj.contains("drive_summary") && traj.at("drive_summary").is_object();
     const bool has_load_sum = traj.contains("load_summary") && traj.at("load_summary").is_object();
+    const bool has_rotary_drive = has_drive_sum && !traj.at("drive_summary").value("is_linear", false);
+    const bool has_rotary_load = has_load_sum && !traj.at("load_summary").value("is_linear", false);
 
     if (target.contains("min_output_swing_deg")) {
         const double req = target.at("min_output_swing_deg").get<double>();
-        if (!has_load_sum) {
+        if (!has_rotary_load) {
             checks["min_output_swing_deg"] = {
                 {"required", req}, {"actual", nullptr}, {"status", "failed"},
-                {"reason", "未配置输出轴阻尼负载，无法度量输出摆幅"}
+                {"reason", "缺少适用的旋转负载，无法度量输出摆幅"}
             };
             all_passed = false;
         } else {
@@ -315,10 +317,10 @@ json evaluate_assembly_target_readonly(const json& target, const json& traj) {
     }
     if (target.contains("min_output_displacement_deg")) {
         const double req = target.at("min_output_displacement_deg").get<double>();
-        if (!has_load_sum) {
+        if (!has_rotary_load) {
             checks["min_output_displacement_deg"] = {
                 {"required", req}, {"actual", nullptr}, {"status", "failed"},
-                {"reason", "未配置输出轴阻尼负载，无法度量输出角位移"}
+                {"reason", "缺少适用的旋转负载，无法度量输出角位移"}
             };
             all_passed = false;
         } else {
@@ -330,10 +332,10 @@ json evaluate_assembly_target_readonly(const json& target, const json& traj) {
     }
     if (target.contains("min_input_rotation_deg")) {
         const double req = target.at("min_input_rotation_deg").get<double>();
-        if (!has_drive_sum) {
+        if (!has_rotary_drive) {
             checks["min_input_rotation_deg"] = {
                 {"required", req}, {"actual", nullptr}, {"status", "failed"},
-                {"reason", "未配置输入轴驱动，无法度量输入正向转角"}
+                {"reason", "缺少适用的旋转驱动，无法度量输入正向转角"}
             };
             all_passed = false;
         } else {
@@ -346,10 +348,10 @@ json evaluate_assembly_target_readonly(const json& target, const json& traj) {
     if (target.contains("require_unidirectional_input")) {
         const bool req = target.at("require_unidirectional_input").get<bool>();
         if (req) {
-            if (!has_drive_sum) {
+            if (!has_rotary_drive) {
                 checks["require_unidirectional_input"] = {
                     {"required", true}, {"actual", nullptr}, {"status", "failed"},
-                    {"reason", "未配置输入轴驱动，无法核验输入单向转动"}
+                    {"reason", "缺少适用的旋转驱动，无法核验输入单向转动"}
                 };
                 all_passed = false;
             } else {

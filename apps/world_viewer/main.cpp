@@ -106,7 +106,7 @@ void Client::load_empty() {
     sample_mode = false;
     work_origin = "user_created";
     current_work_path.clear();
-    saved_design_fingerprint.reset();
+    saved_experiment_fingerprint.reset();
     part_raw_inputs.clear();
     part_thickness_sources.clear();
     telemetry.clear();
@@ -259,6 +259,7 @@ void Client::start_assembly_trial(bool hold_space) {
     physics_status.clear();
     drive_status.clear();
     drive_behavior.clear();
+    target_status.clear();
     last_energy_budget.reset();
     state = "running";
     active_assembly = std::make_unique<AssemblyTrial>(
@@ -482,6 +483,7 @@ void Client::harvest(bool closing) {
             physics_status = run.physics_status;
             drive_status = run.drive_status;
             drive_behavior = run.drive_behavior;
+            target_status = run.target_status;
             if (!run.energy_budget.empty()) last_energy_budget = run.energy_budget;
             diagnostic = run.diagnostic;
         }

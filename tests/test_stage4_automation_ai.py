@@ -388,6 +388,10 @@ def build_pick_clamp_transfer_release_cell(jaw_mu: float, clamp_force_n: float) 
 
 
 def test_stage4_industrial_pick_clamp_transfer_release_station() -> None:
+    def arrived(snapshot: dict) -> bool:
+        x, y, _ = (c * 1000.0 for c in snapshot["bodies"]["part-wp"]["com_m"])
+        return 40.0 <= x <= 65.0 and 19.0 <= y <= 21.5
+
     # 1. Positive physical case: real Bullet friction clamping transfers workpiece from X=-50 mm to Station B (X~+50 mm)
     req_ok = build_pick_clamp_transfer_release_cell(jaw_mu=0.90, clamp_force_n=18.0)
     res_ok = run_cli("--assembly", "-", stdin_json=req_ok)
@@ -398,6 +402,7 @@ def test_stage4_industrial_pick_clamp_transfer_release_station() -> None:
     assert auto["final_state"] == "DONE"
 
     snaps = res_ok["records"][0]["snapshots"]
+    assert arrived(snaps[-1])
     wp_x0_mm = snaps[0]["bodies"]["part-wp"]["com_m"][0] * 1e3
     wp_x1_mm = snaps[-1]["bodies"]["part-wp"]["com_m"][0] * 1e3
     wp_y1_mm = snaps[-1]["bodies"]["part-wp"]["com_m"][1] * 1e3
@@ -412,11 +417,39 @@ def test_stage4_industrial_pick_clamp_transfer_release_station() -> None:
     req_slip["design"]["controller"]["states"][1]["transitions"][0]["all"] = []
     res_slip = run_cli("--assembly", "-", stdin_json=req_slip)
     assert res_slip["evaluation"]["outcome"] == "passed"
+    assert res_slip["trajectory"]["automation_summary"]["final_state"] == "DONE"
+    assert not arrived(res_slip["records"][0]["snapshots"][-1])
     wp_slip_x1_mm = res_slip["records"][0]["snapshots"][-1]["bodies"]["part-wp"]["com_m"][0] * 1e3
     assert wp_slip_x1_mm < -20.0, f"Low-friction negative control should stay near Station A, got x={wp_slip_x1_mm:.2f} mm"
 
 
-def test_stage4_work_archive_v7_roundtrip_and_v8_reject(tmp_path: Path) -> None:
+def test_history_keeps_v7_live_and_blocks_dependent_deletion() -> None:
+    proc = subprocess.run(
+        [str(ROOT / "build" / "world" / "world_m26_contract.exe")],
+        input=json.dumps({"op": "v7_edit_and_dependency_contract",
+                          "input": build_pick_clamp_transfer_release_cell(0.9, 18.0)}),
+        text=True, encoding="utf-8", capture_output=True, timeout=30, check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(proc.stdout)["guarded_deletions"] == 2
+
+
+def test_transfer_station_enforces_explicit_joint_tolerance() -> None:
+    req = build_pick_clamp_transfer_release_cell(jaw_mu=0.9, clamp_force_n=18.0)
+    req["assembly_limits"] = {"joint_residual_mm": 0.001}
+    rep = run_cli("--assembly", "-", stdin_json=req)
+    metric = rep["trajectory"]["metrics"]["joint_residual_mm"]
+    assert metric["limit"] == 0.001
+    assert metric["max_error"] > metric["limit"]
+    assert rep["evaluation"]["outcome"] == "tolerance_exceeded"
+
+    req["assembly_limits"] = {"energy_fraction": 1e-12}
+    unchecked = run_cli("--assembly", "-", stdin_json=req, expect_ok=False)
+    assert unchecked["evaluation"]["outcome"] == "not_checked"
+    assert "energy_balance" in unchecked["evaluation"]["unchecked_required_checks"]
+
+
+def test_stage4_work_archive_v7_roundtrip_and_v9_reject(tmp_path: Path) -> None:
     req = build_pick_clamp_transfer_release_cell(jaw_mu=0.85, clamp_force_n=16.0)
     req["simulation"]["steps"] = 60
     in_json = tmp_path / "cell_in.json"
@@ -431,16 +464,16 @@ def test_stage4_work_archive_v7_roundtrip_and_v8_reject(tmp_path: Path) -> None:
     assert loaded["format_version"] == 7
     assert loaded["part_count"] == 5
 
-    # Tampered unknown format_version v8 MUST be rejected
+    # Tampered unknown format_version v9 MUST be rejected
     bad_doc = json.loads(work_path.read_text(encoding="utf-8"))
-    bad_doc["format_version"] = 8
-    bad_path = tmp_path / "cell_v8.genesis.json"
+    bad_doc["format_version"] = 9
+    bad_path = tmp_path / "cell_v9.genesis.json"
     bad_path.write_text(json.dumps(bad_doc), encoding="utf-8")
     err = run_cli("--load-work", str(bad_path), expect_ok=False)
-    assert "v8" in err["diagnostic"]
+    assert "v9" in err["diagnostic"]
 
 
-def test_stage4_ai_diagnostics_and_isolated_comparison() -> None:
+def test_stage4_ai_diagnostics_and_isolated_comparison(tmp_path: Path) -> None:
     # Underpowered arm lifting against gravity: torque=0.01 N*m is too weak; 2.6x or stronger passes!
     arm_design = {
         "mode": "3d",
@@ -499,6 +532,41 @@ def test_stage4_ai_diagnostics_and_isolated_comparison() -> None:
     assert by_id["cand-strong"]["metrics"]["outcome"] == "passed"
     assert by_id["cand-illegal-kinematic"]["status"] == "patch_rejected"
     assert by_id["cand-illegal-kinematic"]["metrics"]["verified_by_chrono"] is False
+
+    weak = {"id": "weak", "patch_kind": "assembly_physics",
+            "patch": {"drive": dict(arm_design["drive"], torque_nm=0.06)}}
+    short = {"id": "short", "patch_kind": "assembly_physics",
+             "patch": {"simulation": dict(sim, steps=sim["steps"] // 2)}}
+    target = {"min_input_rotation_deg": 45.0}
+    tested = run_cli("--compare-candidates", "-", stdin_json={
+        "design": arm_design, "simulation": sim, "target": target,
+        "assembly_limits": {"joint_residual_mm": 0.001},
+        "proposals": [weak, proposals[0], short],
+    })
+    weak_result, strong_result, short_result = tested["candidates"]
+    assert weak_result["metrics"]["target_status"] == "failed"
+    assert strong_result["metrics"]["target_status"] == "passed"
+    assert short_result["status"] == "patch_rejected"
+    assert tested["recommended_candidate_id"] == "cand-strong"
+    assert tested["recommendation_basis"] == "target_and_physics"
+    invalid = run_cli("--compare-candidates", "-", stdin_json={
+        "design": arm_design, "simulation": sim, "targte": target,
+    }, expect_ok=False)
+    assert "targte" in invalid["diagnostic"]
+
+    saved = tmp_path / "existing-goal.genesis.json"
+    request = tmp_path / "input.json"
+    request.write_text(json.dumps({"design": arm_design, "simulation": sim, "target": target,
+                                  "assembly_limits": {"joint_residual_mm": 0.001}}), encoding="utf-8")
+    assert run_cli("--save-work", str(request), str(saved))["format_version"] == 8
+    persisted = json.loads(saved.read_text(encoding="utf-8"))
+    assert persisted["target"] == target
+    assert persisted["assembly_limits"] == {"joint_residual_mm": 0.001}
+    assert run_cli("--load-work", str(saved))["format_version"] == 8
+    assert run_cli("--compare-candidates", str(saved))["base_metrics"]["target_status"] == "failed"
+    persisted["target"]["min_input_rotation_deg"] = 30.0
+    saved.write_text(json.dumps(persisted), encoding="utf-8")
+    assert "指纹" in run_cli("--load-work", str(saved), expect_ok=False)["diagnostic"]
 
 
 def test_stage4_native_dpapi_secret_and_provider_contract() -> None:

@@ -56,11 +56,16 @@ class Stage4UiState {
     std::string secret_status_msg_;
 
     nlohmann::json last_analysis_;
-    std::string analysis_design_fp_;
+    std::weak_ptr<const world::PreparedView> analysis_base_;
+    std::weak_ptr<const world::PreparedView> automation_draft_base_;
+    std::string automation_draft_;
+    std::string automation_parse_error_;
+    std::string template_sensor_id_;
 
     std::mutex async_mutex_;
     std::atomic_bool compare_running_{false};
     std::jthread compare_worker_;
+    std::weak_ptr<const world::PreparedView> comparison_base_;
     nlohmann::json last_comparison_;
     std::string compare_error_;
 

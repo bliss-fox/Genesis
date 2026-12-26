@@ -17,6 +17,7 @@ add_library(genesis_imgui STATIC
     "${imgui_dir}/imgui_tables.cpp"
     "${imgui_dir}/imgui_widgets.cpp"
     "${imgui_dir}/backends/imgui_impl_win32.cpp"
+    "${imgui_dir}/misc/cpp/imgui_stdlib.cpp"
     "${implot_dir}/implot.cpp"
     "${implot_dir}/implot_items.cpp")
 target_compile_features(genesis_imgui PUBLIC cxx_std_20)

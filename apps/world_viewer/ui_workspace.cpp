@@ -1,6 +1,7 @@
 #include "client.hpp"
 #include <imgui_internal.h>
 #include <algorithm>
+#include <utility>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -589,13 +590,15 @@ void Client::draw_right_inspector() {
         return;
     }
 
+    // A transaction can publish a new view during this draw. Keep borrowed JSON alive.
+    [[maybe_unused]] const world::View inspected = design;
     if (ImGui::BeginTabBar("##InspectorTabs")) {
+        const int requested_tab = std::exchange(inspector_tab, -1);
         // =========================================================================
         // Tab 1: Part Inspector (Identity, OCCT Mass Props, 6-DOF Pose, Features, Contact Material)
         // =========================================================================
-        ImGuiTabItemFlags t0_flags = (inspector_tab == 0) ? ImGuiTabItemFlags_SetSelected : 0;
+        ImGuiTabItemFlags t0_flags = (requested_tab == 0) ? ImGuiTabItemFlags_SetSelected : 0;
         if (ImGui::BeginTabItem("零件属性", nullptr, t0_flags)) {
-            if (ImGui::IsItemClicked()) inspector_tab = 0;
             const std::string pid = resolved_active_part_id();
             const json* pjson = find_part_json(design, pid);
             const json* pgeom = find_part_geom_json(design, pid);
@@ -664,8 +667,10 @@ void Client::draw_right_inspector() {
                 // 1. Read-only OCCT Deterministic Mass Properties
                 if (ImGui::CollapsingHeader("OCCT 精确几何与质量属性（只读真值）", ImGuiTreeNodeFlags_DefaultOpen)) {
                     const double mass = pgeom->value("mass_kg", 0.0);
-                    const double vol_m3 = pgeom->value("volume_m3", 0.0);
-                    ImGui::Text("质量：%.4f kg  |  体积：%.2f cm³", mass, vol_m3 * 1e6);
+                    const double volume_cm3 = pgeom->at("volume_mm3").get<double>() / 1000.0;
+                    ImGui::Text("质量：%.4f kg  |  体积：%.2f cm³", mass, volume_cm3);
+                    if (pjson->value("density_source", "") == "step_import_unassigned_default_steel")
+                        ImGui::TextWrapped("STEP 材料待确认。质量与惯量按临时钢密度 7850 kg/m³ 估算。");
                     if (pgeom->contains("com_m") && pgeom->at("com_m").is_array()) {
                         const auto& c = pgeom->at("com_m");
                         ImGui::Text("质心：(%.2f, %.2f, %.2f) mm",
@@ -832,9 +837,8 @@ void Client::draw_right_inspector() {
         // =========================================================================
         // Tab 2: Connections & 5-Type 3D Joints + Travel Limits
         // =========================================================================
-        ImGuiTabItemFlags t1_flags = (inspector_tab == 1) ? ImGuiTabItemFlags_SetSelected : 0;
+        ImGuiTabItemFlags t1_flags = (requested_tab == 1) ? ImGuiTabItemFlags_SetSelected : 0;
         if (ImGui::BeginTabItem("连接副", nullptr, t1_flags)) {
-            if (ImGui::IsItemClicked()) inspector_tab = 1;
             if (!world::view_is_assembly(design) || world::view_part_count(design) < 2) {
                 ImGui::TextDisabled("至少需要 2 个零件才能建立连接副。");
             } else {
@@ -964,9 +968,8 @@ void Client::draw_right_inspector() {
         // =========================================================================
         // Tab 3: Stage 2 Drives, Loads, Springs, Couplings, Contacts, Solver Config
         // =========================================================================
-        ImGuiTabItemFlags t2_flags = (inspector_tab == 2) ? ImGuiTabItemFlags_SetSelected : 0;
+        ImGuiTabItemFlags t2_flags = (requested_tab == 2) ? ImGuiTabItemFlags_SetSelected : 0;
         if (ImGui::BeginTabItem("动力·弹簧·传动·接触", nullptr, t2_flags)) {
-            if (ImGui::IsItemClicked()) inspector_tab = 2;
             if (!world::view_is_assembly(design)) {
                 ImGui::TextDisabled("请先进入多零件装配（≥2 个零件）以配置动力、弹簧、传动与碰撞接触。");
             } else {
@@ -1234,20 +1237,20 @@ void Client::draw_right_inspector() {
                     static int solver_idx = 0;
                     static double grav[3]{0.0, -9.80665, 0.0};
                     static int step_us_val = 1000, steps_val = 2000;
-                    static constexpr const char* kSolvers[] = {"auto", "chrono_sparse_qr", "chrono_bb", "chrono_psor", "chrono_smc"};
+                    static constexpr const char* kSolvers[] = {"chrono_sparse_qr", "chrono_bb", "chrono_psor", "chrono_smc"};
                     const size_t cur_rev = vdata.value("revision", size_t{0});
                     if (sim_buf_rev != cur_rev) {
                         sim_buf_rev = cur_rev;
-                        const std::string sv = sim_obj.value("solver", std::string("auto"));
+                        const std::string sv = sim_obj.value("solver", std::string("chrono_sparse_qr"));
                         solver_idx = 0;
-                        for (int i = 0; i < 5; ++i) if (sv == kSolvers[i]) { solver_idx = i; break; }
+                        for (int i = 0; i < IM_ARRAYSIZE(kSolvers); ++i) if (sv == kSolvers[i]) { solver_idx = i; break; }
                         if (sim_obj.contains("gravity_m_s2") && sim_obj.at("gravity_m_s2").is_array()) {
                             for (int i = 0; i < 3; ++i) grav[i] = sim_obj.at("gravity_m_s2").at(static_cast<size_t>(i)).get<double>();
                         }
                         step_us_val = sim_obj.value("step_us", 1000);
                         steps_val = sim_obj.value("steps", 2000);
                     }
-                    ImGui::Combo("Chrono 求解器", &solver_idx, kSolvers, 5);
+                    ImGui::Combo("Chrono 求解器", &solver_idx, kSolvers, IM_ARRAYSIZE(kSolvers));
                     ImGui::InputScalarN("重力 (m/s²)", ImGuiDataType_Double, grav, 3, nullptr, nullptr, "%.4f");
                     ImGui::InputInt("步长 step_us (μs)", &step_us_val, 100, 500);
                     ImGui::InputInt("总步数 steps", &steps_val, 200, 1000);
@@ -1255,8 +1258,8 @@ void Client::draw_right_inspector() {
                         json next_sim = sim_obj;
                         next_sim["solver"] = kSolvers[solver_idx];
                         next_sim["gravity_m_s2"] = {grav[0], grav[1], grav[2]};
-                        next_sim["step_us"] = std::clamp(step_us_val, 100, 50000);
-                        next_sim["steps"] = std::clamp(steps_val, 10, 50000);
+                        next_sim["step_us"] = step_us_val;
+                        next_sim["steps"] = steps_val;
                         if (apply_assembly_physics_patch(json{{"simulation", next_sim}}, "set_simulation")) {
                             sim_buf_rev = 0;
                         }
@@ -1271,9 +1274,8 @@ void Client::draw_right_inspector() {
         // =========================================================================
         // Tab 4: Stage 4 Snapshot Sensors & Deterministic Soft-PLC Controller
         // =========================================================================
-        ImGuiTabItemFlags t3_flags = (inspector_tab == 3) ? ImGuiTabItemFlags_SetSelected : 0;
+        ImGuiTabItemFlags t3_flags = (requested_tab == 3) ? ImGuiTabItemFlags_SetSelected : 0;
         if (ImGui::BeginTabItem("自动化·PLC", nullptr, t3_flags)) {
-            if (ImGui::IsItemClicked()) inspector_tab = 3;
             const bool ro = sample_mode || any_trial_active();
             stage4_ui.draw_automation_plc_tab(
                 design, ro, assembly_frame,
@@ -1286,9 +1288,8 @@ void Client::draw_right_inspector() {
         // =========================================================================
         // Tab 5: Stage 4 Multi-Part AI Advisor & Isolated Chrono Comparison
         // =========================================================================
-        ImGuiTabItemFlags t4_flags = (inspector_tab == 4) ? ImGuiTabItemFlags_SetSelected : 0;
+        ImGuiTabItemFlags t4_flags = (requested_tab == 4) ? ImGuiTabItemFlags_SetSelected : 0;
         if (ImGui::BeginTabItem("AI 辅助·对照", nullptr, t4_flags)) {
-            if (ImGui::IsItemClicked()) inspector_tab = 4;
             const bool ro = sample_mode || any_trial_active();
             stage4_ui.draw_ai_advisor_tab(
                 design, ro,
@@ -1426,6 +1427,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     diag.outcome = outcome;
     diag.physics_status = physics_status;
     diag.drive_status = drive_status;
+    diag.target_status = target_status;
     diag.diagnostic = diagnostic;
     diag.error = edit_error;
     diag.notice = notice_active() ? status_notice : std::string{};
@@ -1433,6 +1435,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         const auto topo = world::view_assembly_topology(design);
         diag.dof = topo.value("instantaneous_dof", 0);
         diag.has_closed_loop = topo.value("has_closed_loop", false);
+        diag.target_configured = world::view_input(design).contains("target");
         diag.plc_state = assembly_frame.plc_state;
         diag.plc_state_elapsed_s = assembly_frame.plc_state_elapsed_s;
         diag.sensors = assembly_frame.sensors;

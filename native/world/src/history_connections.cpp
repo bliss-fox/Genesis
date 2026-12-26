@@ -61,11 +61,9 @@ PreparedPartCommit History::prepare_add_connection(
             for (double c : new_pos) {
                 if (!std::isfinite(c)) throw std::invalid_argument("对齐后零件位姿溢出");
             }
-            moved_pjson["pose"] = {
-                {"position_mm", {exact_json_number(new_pos[0]), exact_json_number(new_pos[1]),
-                                 exact_json_number(new_pos[2])}},
-                {"rotation_deg", exact_json_number(old_cp.part.pose.rotation_deg)}
-            };
+            if (!moved_pjson.contains("pose")) moved_pjson["pose"] = {{"rotation_deg", 0.0}};
+            moved_pjson["pose"]["position_mm"] = {exact_json_number(new_pos[0]), exact_json_number(new_pos[1]),
+                                 exact_json_number(new_pos[2])};
             ++next_geom_serial;
             auto moved_cp = compile_part_artifact(moved_pjson, next_geom_serial, timings);
             moved_cp->thickness_source = old_cp.thickness_source;
@@ -97,35 +95,11 @@ PreparedPartCommit History::prepare_add_connection(
         (void)validate_connections_and_topology(parsed_parts, parsed_props, state->current_entry.frame_part_id, next_conns);
     }
 
-    State::Entry next;
-    next.state = DesignState::assembly;
-    next.input = state->current_entry.input;
+    State::Entry next = state->current_entry;
     next.parts = std::move(next_parts);
-    next.frame_part_id = state->current_entry.frame_part_id;
     next.connections = std::move(next_conns);
-    next.drive = state->current_entry.drive;
-    next.load = state->current_entry.load;
-    next.extra_drives = state->current_entry.extra_drives;
-    next.extra_loads = state->current_entry.extra_loads;
-    next.springs = state->current_entry.springs;
-    next.couplings = state->current_entry.couplings;
-    next.contacts = state->current_entry.contacts;
-    next.design_mode = state->current_entry.design_mode;
     next.geometry_revision = max_gr;
-
-    json parts_arr = json::array();
-    for (const auto& cp : next.parts) parts_arr.push_back(cp->part_json);
-    json next_design{
-        {"parts", std::move(parts_arr)},
-        {"frame_part_id", next.frame_part_id.empty() ? json(nullptr) : json(next.frame_part_id)},
-        {"connections", connections_to_json_array(next.connections)}
-    };
-    const auto& old_d = state->current_entry.input.at("design");
-    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads", "sensors", "controller"}) {
-        if (old_d.contains(k)) next_design[k] = old_d.at(k);
-    }
-    attach_power_load_to_design(next_design, next.drive, next.load);
-    next.input["design"] = std::move(next_design);
+    next.sync_assembly_design();
 
     auto impl = std::make_shared<PreparedPartCommit::Impl>();
     impl->owner = state;
@@ -200,11 +174,9 @@ PreparedPartCommit History::prepare_update_connection(
             for (double c : new_pos) {
                 if (!std::isfinite(c)) throw std::invalid_argument("对齐后零件位姿溢出");
             }
-            moved_pjson["pose"] = {
-                {"position_mm", {exact_json_number(new_pos[0]), exact_json_number(new_pos[1]),
-                                 exact_json_number(new_pos[2])}},
-                {"rotation_deg", exact_json_number(old_cp.part.pose.rotation_deg)}
-            };
+            if (!moved_pjson.contains("pose")) moved_pjson["pose"] = {{"rotation_deg", 0.0}};
+            moved_pjson["pose"]["position_mm"] = {exact_json_number(new_pos[0]), exact_json_number(new_pos[1]),
+                                 exact_json_number(new_pos[2])};
             ++next_geom_serial;
             auto moved_cp = compile_part_artifact(moved_pjson, next_geom_serial, timings);
             moved_cp->thickness_source = old_cp.thickness_source;
@@ -246,38 +218,13 @@ PreparedPartCommit History::prepare_update_connection(
         (void)validate_connections_and_topology(parsed_parts, parsed_props, state->current_entry.frame_part_id, next_conns);
     }
 
-    json parts_arr = json::array();
-    for (const auto& cp : next_parts) parts_arr.push_back(cp->part_json);
-    json next_design{
-        {"parts", std::move(parts_arr)},
-        {"frame_part_id", state->current_entry.frame_part_id.empty() ? json(nullptr) : json(state->current_entry.frame_part_id)},
-        {"connections", connections_to_json_array(next_conns)}
-    };
-    const auto& old_du = state->current_entry.input.at("design");
-    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads", "sensors", "controller"}) {
-        if (old_du.contains(k)) next_design[k] = old_du.at(k);
-    }
-    attach_power_load_to_design(next_design, state->current_entry.drive, state->current_entry.load);
-    if (state->current_entry.input.at("design") == next_design) {
-        throw std::invalid_argument("连接未发生任何变更");
-    }
-
-    State::Entry next;
-    next.state = DesignState::assembly;
-    next.input = state->current_entry.input;
+    State::Entry next = state->current_entry;
     next.parts = std::move(next_parts);
-    next.frame_part_id = state->current_entry.frame_part_id;
     next.connections = std::move(next_conns);
-    next.drive = state->current_entry.drive;
-    next.load = state->current_entry.load;
-    next.extra_drives = state->current_entry.extra_drives;
-    next.extra_loads = state->current_entry.extra_loads;
-    next.springs = state->current_entry.springs;
-    next.couplings = state->current_entry.couplings;
-    next.contacts = state->current_entry.contacts;
-    next.design_mode = state->current_entry.design_mode;
     next.geometry_revision = max_gr;
-    next.input["design"] = std::move(next_design);
+    next.sync_assembly_design();
+    if (state->current_entry.input.at("design") == next.input.at("design"))
+        throw std::invalid_argument("连接未发生任何变更");
 
     auto impl = std::make_shared<PreparedPartCommit::Impl>();
     impl->owner = state;
@@ -310,41 +257,12 @@ PreparedPartCommit History::prepare_delete_connection(const View& base, const st
         throw std::invalid_argument("未知连接 ID，无法删除：" + conn_id);
     }
 
-    State::Entry next;
-    next.state = DesignState::assembly;
-    next.input = state->current_entry.input;
-    next.parts = state->current_entry.parts;
-    next.frame_part_id = state->current_entry.frame_part_id;
+    state->current_entry.check_removal_dependencies({}, {conn_id});
+    State::Entry next = state->current_entry;
     next.connections = std::move(remaining);
-    if (state->current_entry.drive.has_value() && state->current_entry.drive->connection_id != conn_id) {
-        next.drive = state->current_entry.drive;
-    }
-    if (state->current_entry.load.has_value() && state->current_entry.load->connection_id != conn_id) {
-        next.load = state->current_entry.load;
-    }
-    next.extra_drives = state->current_entry.extra_drives;
-    next.extra_loads = state->current_entry.extra_loads;
-    next.springs = state->current_entry.springs;
-    next.couplings = state->current_entry.couplings;
-    next.contacts = state->current_entry.contacts;
-    next.design_mode = state->current_entry.design_mode;
-    next.geometry_revision = state->current_entry.geometry_revision;
-
-    json parts_arr = json::array();
-    for (const auto& cp : next.parts) parts_arr.push_back(cp->part_json);
-    json next_design{
-        {"parts", std::move(parts_arr)},
-        {"frame_part_id", next.frame_part_id.empty() ? json(nullptr) : json(next.frame_part_id)}
-    };
-    const auto& old_dd = state->current_entry.input.at("design");
-    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads", "sensors", "controller"}) {
-        if (old_dd.contains(k)) next_design[k] = old_dd.at(k);
-    }
-    if (!next.connections.empty()) {
-        next_design["connections"] = connections_to_json_array(next.connections);
-    }
-    attach_power_load_to_design(next_design, next.drive, next.load);
-    next.input["design"] = std::move(next_design);
+    if (next.drive && next.drive->connection_id == conn_id) next.drive.reset();
+    if (next.load && next.load->connection_id == conn_id) next.load.reset();
+    next.sync_assembly_design();
 
     auto impl = std::make_shared<PreparedPartCommit::Impl>();
     impl->owner = state;
@@ -391,40 +309,12 @@ PreparedPartCommit History::prepare_set_power_load(
         next_load = parse_load_json(load_doc, state->current_entry.connections, /*require_valid_conn=*/true);
     }
 
-    json parts_arr = json::array();
-    for (const auto& cp : state->current_entry.parts) parts_arr.push_back(cp->part_json);
-    json next_design{
-        {"parts", std::move(parts_arr)},
-        {"frame_part_id", state->current_entry.frame_part_id.empty() ? json(nullptr) : json(state->current_entry.frame_part_id)}
-    };
-    const auto& old_dpl = state->current_entry.input.at("design");
-    for (const char* k : {"bom", "mode", "contacts", "springs", "couplings", "drives", "loads", "sensors", "controller"}) {
-        if (old_dpl.contains(k)) next_design[k] = old_dpl.at(k);
-    }
-    if (!state->current_entry.connections.empty()) {
-        next_design["connections"] = connections_to_json_array(state->current_entry.connections);
-    }
-    attach_power_load_to_design(next_design, next_drive, next_load);
-    if (state->current_entry.input.at("design") == next_design) {
-        throw std::invalid_argument("动力与负载参数未发生变更");
-    }
-
-    State::Entry next;
-    next.state = DesignState::assembly;
-    next.input = state->current_entry.input;
-    next.parts = state->current_entry.parts;
-    next.frame_part_id = state->current_entry.frame_part_id;
-    next.connections = state->current_entry.connections;
+    State::Entry next = state->current_entry;
     next.drive = std::move(next_drive);
     next.load = std::move(next_load);
-    next.extra_drives = state->current_entry.extra_drives;
-    next.extra_loads = state->current_entry.extra_loads;
-    next.springs = state->current_entry.springs;
-    next.couplings = state->current_entry.couplings;
-    next.contacts = state->current_entry.contacts;
-    next.design_mode = state->current_entry.design_mode;
-    next.geometry_revision = state->current_entry.geometry_revision;
-    next.input["design"] = std::move(next_design);
+    next.sync_assembly_design();
+    if (state->current_entry.input.at("design") == next.input.at("design"))
+        throw std::invalid_argument("动力与负载参数未发生变更");
 
     auto impl = std::make_shared<PreparedPartCommit::Impl>();
     impl->owner = state;

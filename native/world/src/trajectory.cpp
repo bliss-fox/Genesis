@@ -1,4 +1,5 @@
 #include "trajectory.hpp"
+#include "experiment.hpp"
 
 #include <Eigen/Geometry>
 #include <nlohmann/json.hpp>
@@ -812,9 +813,18 @@ json check_assembly_trajectory_stage2(
     const Simulation& simulation,
     const Stage2AssemblyOptions& options,
     const std::vector<AssemblySnapshot>& frames,
-    const json& limits,
+    const json& requested_limits,
     std::stop_token stop) {
-    (void)topology;
+    const bool is_smc = options.solver_used == "chrono_smc";
+    const bool non_smooth = options.has_contacts_or_limits || options.has_controller || is_smc;
+    json limits = default_assembly_limits();
+    if (non_smooth) {
+        limits["joint_residual_mm"] = 0.5;
+        limits["fixed_angle_error_deg"] = 0.1;
+        limits["fixed_pos_error_mm"] = 0.5;
+        limits["loop_residual_mm"] = 0.5;
+    }
+    limits.update(requested_limits);
     json result{
         {"start_us", frames.empty() ? 0.0 : frames.front().time_ns / 1000.0},
         {"end_us", frames.empty() ? 0.0 : frames.back().time_ns / 1000.0},
@@ -863,6 +873,9 @@ json check_assembly_trajectory_stage2(
         AssemblyPeak frame_drift_mm;
         AssemblyPeak joint_res_mm;
         AssemblyPeak fixed_ang_deg;
+        AssemblyPeak fixed_pos_mm;
+        AssemblyPeak loop_res_mm;
+        AssemblyPeak energy_gain_j;
         AssemblyPeak limit_viol_mm;
         AssemblyPeak limit_viol_deg;
         AssemblyPeak penetration_mm;
@@ -884,13 +897,13 @@ json check_assembly_trajectory_stage2(
             max_contact_count = std::max(max_contact_count, f.contact_count);
             penetration_mm.observe(f.max_penetration_mm, f.time_ns);
             max_energy_res_j = std::max(max_energy_res_j, std::abs(f.energy_residual_j));
+            energy_gain_j.observe(std::max(0.0, f.energy_residual_j), f.time_ns);
             max_kinetic_j = std::max(max_kinetic_j, std::abs(f.kinetic_energy_j));
             max_spring_j = std::max(max_spring_j, std::abs(f.spring_energy_j));
             max_energy_scale_j = std::max(
                 max_energy_scale_j,
                 std::abs(f.kinetic_energy_j) + std::abs(f.potential_energy_j) + std::abs(f.spring_energy_j) +
-                    (f.drive.has_value() ? std::abs(f.drive->cumulative_work_j) : 0.0) +
-                    (f.load.has_value() ? std::abs(f.load->cumulative_work_j) : 0.0));
+                    std::abs(f.total_input_work_j) + std::abs(f.total_dissipated_work_j));
 
             for (std::size_t i = 0; i < bodies.size(); ++i) {
                 const auto& bs = f.bodies[i];
@@ -912,20 +925,24 @@ json check_assembly_trajectory_stage2(
                 const Vector pa = vector(ba.com_m) + qa * cg.ra_m;
                 const Vector pb = vector(bb.com_m) + qb * cg.rb_m;
                 const Vector diff = pb - pa;
+                double joint_error_mm = diff.norm() * 1e3;
                 if (c.type == ConnectionType::prismatic || c.type == ConnectionType::cylindrical) {
                     const Vector u_w = (qa * cg.u_a).normalized();
                     const double axial_m = diff.dot(u_w);
-                    const double perp_mm = (diff - axial_m * u_w).norm() * 1e3;
-                    joint_res_mm.observe(perp_mm, f.time_ns, c.id);
+                    joint_error_mm = (diff - axial_m * u_w).norm() * 1e3;
                     if (c.limits_mm.has_value()) {
                         const double axial_mm = axial_m * 1e3;
                         const double viol = std::max({0.0, (*c.limits_mm)[0] - axial_mm, axial_mm - (*c.limits_mm)[1]});
                         limit_viol_mm.observe(viol, f.time_ns, c.id);
                     }
-                } else {
-                    joint_res_mm.observe(diff.norm() * 1e3, f.time_ns, c.id);
                 }
+                joint_res_mm.observe(joint_error_mm, f.time_ns, c.id);
+                if (ci < topology.connection_in_cycle.size() && topology.connection_in_cycle[ci])
+                    loop_res_mm.observe(joint_error_mm, f.time_ns, c.id);
                 if (c.type == ConnectionType::fixed) {
+                    const Vector actual = qa.conjugate() * (vector(bb.com_m) - vector(ba.com_m));
+                    const Vector initial = com0_m[cg.ib] - com0_m[cg.ia];
+                    fixed_pos_mm.observe((actual - initial).norm() * 1e3, f.time_ns, c.id);
                     const Eigen::Quaterniond qrel = qa.conjugate() * qb;
                     const double ang_deg = 2.0 * std::acos(std::clamp(std::abs(qrel.w()), 0.0, 1.0)) * 180.0 / pi;
                     fixed_ang_deg.observe(ang_deg, f.time_ns, c.id);
@@ -940,25 +957,23 @@ json check_assembly_trajectory_stage2(
             }
         }
 
-        const bool non_smooth = options.has_contacts_or_limits || options.has_controller || (options.solver_used == "chrono_smc");
-        const double lim_frame = limits.value("frame_drift_mm", 1e-6);
-        const double lim_joint = non_smooth
-            ? std::max(limits.value("joint_residual_mm", 1e-3), 0.5)
-            : limits.value("joint_residual_mm", 1e-3);
-        const double lim_fixed_ang = non_smooth
-            ? std::max(limits.value("fixed_angle_error_deg", 1e-3), 0.1)
-            : limits.value("fixed_angle_error_deg", 1e-3);
+        const double lim_frame = limits.at("frame_drift_mm").get<double>();
+        const double lim_joint = limits.at("joint_residual_mm").get<double>();
+        const double lim_fixed_ang = limits.at("fixed_angle_error_deg").get<double>();
         const double lim_pen_mm = std::max(2.0, 10.0 * options.contacts.margin_mm);
         const double lim_travel_mm = 0.5;
         const double lim_travel_deg = 0.5;
         const double energy_frac = limits.value("energy_fraction", 5e-3);
-        const double lim_energy_j = std::max(1e-5, energy_frac * std::max(1e-3, max_energy_scale_j));
+        const double lim_energy_j = requested_limits.contains("energy_fraction")
+            ? energy_frac * max_energy_scale_j : std::max(1e-5, energy_frac * std::max(1e-3, max_energy_scale_j));
 
         json violations = json::array();
         json metrics{
             {"frame_drift_mm", frame_drift_mm.report(lim_frame)},
             {"joint_residual_mm", joint_res_mm.report(lim_joint)},
             {"fixed_angle_error_deg", fixed_ang_deg.report(lim_fixed_ang)},
+            {"fixed_pos_error_mm", fixed_pos_mm.report(limits.at("fixed_pos_error_mm").get<double>())},
+            {"loop_residual_mm", loop_res_mm.report(limits.at("loop_residual_mm").get<double>())},
             {"limit_violation_mm", limit_viol_mm.report(lim_travel_mm)},
             {"limit_violation_deg", limit_viol_deg.report(lim_travel_deg)},
             {"contact_penetration_mm", penetration_mm.report(lim_pen_mm)}
@@ -966,6 +981,8 @@ json check_assembly_trajectory_stage2(
         if (metrics["frame_drift_mm"]["status"] != "passed") violations.push_back("frame_drift_mm");
         if (metrics["joint_residual_mm"]["status"] != "passed") violations.push_back("joint_residual_mm");
         if (metrics["fixed_angle_error_deg"]["status"] != "passed") violations.push_back("fixed_angle_error_deg");
+        if (metrics["fixed_pos_error_mm"]["status"] != "passed") violations.push_back("fixed_pos_error_mm");
+        if (metrics["loop_residual_mm"]["status"] != "passed") violations.push_back("loop_residual_mm");
         if (metrics["limit_violation_mm"]["status"] != "passed") violations.push_back("limit_violation_mm");
         if (metrics["limit_violation_deg"]["status"] != "passed") violations.push_back("limit_violation_deg");
         if (options.contacts.enabled && metrics["contact_penetration_mm"]["status"] != "passed") {
@@ -975,6 +992,13 @@ json check_assembly_trajectory_stage2(
         const bool check_smooth_energy = !non_smooth;
         const bool energy_ok = !check_smooth_energy || (max_energy_res_j <= lim_energy_j);
         if (!energy_ok) violations.push_back("energy_residual_j");
+        if (is_smc && options.contacts.enabled) {
+            metrics["unaccounted_energy_gain_j"] = energy_gain_j.report(lim_energy_j);
+            if (metrics["unaccounted_energy_gain_j"]["status"] != "passed") {
+                violations.push_back("unaccounted_energy_gain_j");
+                result["diagnostic"] = "SMC contact created unaccounted mechanical energy; reduce the step and verify the initial contact geometry";
+            }
+        }
 
         result["energy_mode"] = options.has_controller
             ? "switched_plc_or_contact"
@@ -983,6 +1007,9 @@ json check_assembly_trajectory_stage2(
             {"max_kinetic_j", max_kinetic_j},
             {"max_spring_j", max_spring_j},
             {"max_abs_residual_j", max_energy_res_j},
+            {"max_unaccounted_gain_j", energy_gain_j.error},
+            {"input_work_j", frames.back().total_input_work_j},
+            {"dissipated_work_j", frames.back().total_dissipated_work_j},
             {"limit_j", lim_energy_j},
             {"status", check_smooth_energy ? (energy_ok ? "passed" : "failed") : "reported_non_conservative"}
         };
@@ -992,6 +1019,68 @@ json check_assembly_trajectory_stage2(
             {"peak_penetration_mm", penetration_mm.error},
             {"penetration_limit_mm", lim_pen_mm}
         };
+        const auto& last = frames.back();
+        if (last.drive) {
+            const DriveSpec& spec = drive ? *drive : options.extra_drives.front();
+            const auto& d = *last.drive;
+            const auto progress = [&](const JointPowerSnapshot& v) {
+                return spec.direction * (d.is_linear ? v.displacement_mm : v.angle_deg);
+            };
+            const auto aligned_speed = [&](const JointPowerSnapshot& v) {
+                return spec.direction * (d.is_linear ? v.linear_velocity_m_s : v.omega_rad_s);
+            };
+            double min_angle = 0.0, max_angle = 0.0, min_omega = 0.0;
+            double active_min = 0.0, active_max = 0.0, active_final = 0.0, active_speed = 0.0;
+            double active_work = 0.0;
+            bool powered = false;
+            for (const auto& f : frames) {
+                const auto& v = *f.drive;
+                min_angle = std::min(min_angle, v.angle_deg);
+                max_angle = std::max(max_angle, v.angle_deg);
+                min_omega = std::min(min_omega, spec.direction * v.omega_rad_s);
+                const double t = f.time_ns * 1e-9;
+                if (!spec.enabled || (spec.cutoff_time_s && t > *spec.cutoff_time_s + 1e-12)) continue;
+                powered = powered || std::abs(v.actual_torque_nm) > 0.0 || std::abs(v.actual_force_n) > 0.0 ||
+                          std::abs(v.cumulative_work_j) > 0.0;
+                active_final = progress(v);
+                active_min = std::min(active_min, active_final);
+                active_max = std::max(active_max, active_final);
+                active_speed = aligned_speed(v);
+                active_work = v.cumulative_work_j;
+            }
+            const bool assess_power = powered && !options.has_controller;
+            const bool reversed = assess_power && (active_min < -0.5 || (active_final < -1e-6 && active_work <= 0.0));
+            const bool stalled = assess_power && !non_smooth && active_max < 0.5 && active_speed < 1e-3;
+            const bool off_at_end = spec.cutoff_time_s && *spec.cutoff_time_s <= last.time_ns * 1e-9 + 1e-12;
+            const bool moving_forward = active_final > 1e-6 || active_speed > 1e-3;
+            const char* status = options.has_controller ? "plc_controlled" : !powered ? "powered_off" :
+                reversed || stalled ? "insufficient_power" : off_at_end ? "coasting" :
+                moving_forward ? "forward" : "holding";
+            result["drive_summary"] = {
+                {"connection_id", d.connection_id}, {"is_linear", d.is_linear},
+                {"final_angle_deg", d.angle_deg}, {"swing_deg", max_angle - min_angle},
+                {"aligned_final_angle_deg", spec.direction * d.angle_deg},
+                {"min_aligned_omega_rad_s", min_omega},
+                {"final_displacement_mm", d.displacement_mm},
+                {"input_work_j", d.cumulative_work_j},
+                {"drive_status", status},
+                {"drive_behavior", reversed ? "reversed" : stalled ? "stalled" : status},
+                {"insufficient_power", reversed || stalled}
+            };
+        }
+        if (last.load) {
+            const auto& l = *last.load;
+            double min_angle = 0.0, max_angle = 0.0;
+            for (const auto& f : frames) {
+                min_angle = std::min(min_angle, f.load->angle_deg);
+                max_angle = std::max(max_angle, f.load->angle_deg);
+            }
+            result["load_summary"] = {
+                {"connection_id", l.connection_id}, {"is_linear", l.is_linear},
+                {"final_angle_deg", l.angle_deg}, {"swing_deg", max_angle - min_angle},
+                {"final_displacement_mm", l.displacement_mm}, {"absorbed_work_j", l.cumulative_work_j}
+            };
+        }
         if (!options.sensors.empty() || options.controller.has_value()) {
             json final_sensors = json::object();
             if (!frames.empty()) {
@@ -1028,11 +1117,26 @@ json check_assembly_trajectory_stage2(
         result["metrics"] = std::move(metrics);
         result["violations"] = std::move(violations);
         result["limits"] = limits;
+        result["requested_limits"] = requested_limits;
 
         const bool want_half = limits.value("verify_half_step", true);
         const bool can_half = (simulation.step_ns >= 2) &&
                               (static_cast<std::int64_t>(simulation.steps) * 2 <= 200000);
         bool has_unchecked_required = false;
+        const bool checked_planar_limits = !requested_limits.contains("out_of_plane_mm") &&
+                                           !requested_limits.contains("out_of_plane_deg");
+        const bool checked_refinement_limits = !non_smooth ||
+            (!requested_limits.contains("half_step_com_diff_mm") && !requested_limits.contains("half_step_angle_diff_deg"));
+        const bool checked_energy_limit = !non_smooth || !requested_limits.contains("energy_fraction");
+        if (!checked_planar_limits || !checked_refinement_limits || !checked_energy_limit) {
+            result["unchecked_required_checks"] = json::array();
+            if (!checked_planar_limits) result["unchecked_required_checks"].push_back("out_of_plane");
+            if (!checked_refinement_limits) result["unchecked_required_checks"].push_back("convergence");
+            if (!checked_energy_limit) result["unchecked_required_checks"].push_back("energy_balance");
+            result["diagnostic"] = "Explicit limits include checks unsupported by this 3D trajectory path";
+            result["status"] = "incomplete";
+            return result;
+        }
         if (!want_half) {
             const std::string skip_reason = "必需的半步收敛校核被关闭（verify_half_step=false），未检不可判通过";
             result["half_step"] = {{"status", "not_checked"}, {"reason", skip_reason}};

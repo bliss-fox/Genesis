@@ -1,7 +1,9 @@
 #include "ui_stage4.hpp"
 #include "ai_advisor.hpp"
+#include "document.hpp"
 
 #include <imgui.h>
+#include <misc/cpp/imgui_stdlib.h>
 #include <algorithm>
 #include <cstring>
 #include <format>
@@ -72,6 +74,7 @@ void Stage4UiState::start_isolated_comparison(const world::View& design, const j
         std::lock_guard<std::mutex> lk(async_mutex_);
         compare_error_.clear();
         last_comparison_ = json{};
+        comparison_base_ = design;
     }
     compare_worker_ = std::jthread([this, design, proposals](std::stop_token stop) {
         try {
@@ -270,7 +273,8 @@ void Stage4UiState::draw_automation_plc_tab(
         return;
     }
 
-    const auto& d_obj = world::view_data(design).at("design");
+    const world::View observed = design;
+    const auto& d_obj = world::view_data(observed).at("design");
     const auto pids = world::view_part_ids(design);
     const auto cids = world::view_connection_ids(design);
 
@@ -358,7 +362,13 @@ void Stage4UiState::draw_automation_plc_tab(
 
         if (ImGui::Button("+ 添加物理快照传感器", ImVec2(-1.0f, 0.0f))) {
             json next_s = cur_sensors;
-            const std::string sid = std::format("sen-{}", next_s.size() + 1);
+            std::string sid;
+            for (size_t serial = next_s.size() + 1;; ++serial) {
+                sid = std::format("sen-{}", serial);
+                if (std::ranges::none_of(next_s, [&](const auto& existing) {
+                        return existing.value("id", "") == sid;
+                    })) break;
+            }
             if (sen_type == 0 && !cids.empty()) {
                 next_s.push_back({{"id", sid}, {"type", "joint_position"}, {"connection_id", cids[static_cast<size_t>(sen_ci)]}});
                 apply_physics_patch(json{{"sensors", next_s}}, "add_sensor");
@@ -401,11 +411,25 @@ void Stage4UiState::draw_automation_plc_tab(
             }
         } else {
             ImGui::TextDisabled("尚未配置软 PLC。严禁强制速度/位置副，仅允许控制有限力/转矩驱动启停与方向。");
-            const bool can_template = d_obj.contains("drive") && d_obj.at("drive").is_object() && !cur_sensors.empty();
+            const std::string d_cid = d_obj.contains("drive") && d_obj.at("drive").is_object()
+                ? d_obj.at("drive").value("connection_id", "") : "";
+            std::vector<std::string> switches;
+            for (const auto& sensor : cur_sensors) {
+                if (!d_cid.empty() && sensor.value("type", "") == "limit_switch" &&
+                    sensor.value("connection_id", "") == d_cid)
+                    switches.push_back(sensor.at("id").get<std::string>());
+            }
+            if (std::ranges::find(switches, template_sensor_id_) == switches.end())
+                template_sensor_id_ = switches.empty() ? "" : switches.front();
+            if (!switches.empty() && ImGui::BeginCombo("反转限位开关", template_sensor_id_.c_str())) {
+                for (const auto& id : switches)
+                    if (ImGui::Selectable(id.c_str(), id == template_sensor_id_)) template_sensor_id_ = id;
+                ImGui::EndCombo();
+            }
+            const bool can_template = !template_sensor_id_.empty();
             ImGui::BeginDisabled(!can_template);
             if (ImGui::Button("生成标准往复限位软 PLC 模板 (正向→限位反转→停机)", ImVec2(-1.0f, 0.0f))) {
-                const std::string d_cid = d_obj.at("drive").value("connection_id", "");
-                const std::string s_id = cur_sensors.front().value("id", "");
+                const auto& s_id = template_sensor_id_;
                 const int step_us = world::view_data(design).at("simulation").value("step_us", 1000);
                 json ctrl{
                     {"scan_period_us", step_us * 2},
@@ -428,11 +452,45 @@ void Stage4UiState::draw_automation_plc_tab(
             }
             ImGui::EndDisabled();
             if (!can_template) {
-                ImGui::TextDisabled("提示：请先配置 1 路主驱动及至少 1 个传感器以一键生成模板。");
+                ImGui::TextDisabled("请先配置主驱动，并在该运动副上添加限位开关。");
             }
         }
     }
 
+    if (ImGui::CollapsingHeader("编辑传感器、PLC 步序与关联配置")) {
+        constexpr const char* keys[] = {"sensors", "controller", "drives", "loads", "springs", "couplings"};
+        auto load_draft = [&] {
+            json editable = json::object();
+            for (const char* key : keys) editable[key] = d_obj.value(key, json(nullptr));
+            automation_draft_ = editable.dump(2);
+            automation_draft_base_ = observed;
+            automation_parse_error_.clear();
+        };
+        if (automation_draft_.empty()) load_draft();
+        const bool stale = automation_draft_base_.lock() != observed;
+        if (stale) ImGui::TextWrapped("装配已变化。重新载入当前配置后可继续编辑。");
+        if (ImGui::SmallButton("载入当前配置")) load_draft();
+        ImGui::TextWrapped("修改引用编号即可重新绑定。字段设为 null 可解除对应配置。可在同一次提交中调整传感器和 PLC 条件。");
+        ImGui::InputTextMultiline("##automation_json", &automation_draft_, ImVec2(-1.0f, 210.0f));
+        ImGui::BeginDisabled(automation_draft_base_.lock() != observed);
+        if (ImGui::Button("提交配置变更")) {
+            automation_parse_error_.clear();
+            try {
+                const auto patch = world::parse_strict_json(automation_draft_);
+                if (!patch.is_object()) throw std::invalid_argument("配置必须为 JSON 对象");
+                for (const auto& [key, unused] : patch.items()) {
+                    (void)unused;
+                    if (std::ranges::find(keys, key) == std::end(keys))
+                        throw std::invalid_argument("此面板不支持字段 " + key);
+                }
+                if (apply_physics_patch(patch, "edit_automation_bindings")) automation_draft_.clear();
+            } catch (const std::exception& e) {
+                automation_parse_error_ = e.what();
+            }
+        }
+        ImGui::EndDisabled();
+        if (!automation_parse_error_.empty()) ImGui::TextWrapped("%s", automation_parse_error_.c_str());
+    }
     ImGui::EndDisabled();
 }
 
@@ -446,9 +504,9 @@ void Stage4UiState::draw_ai_advisor_tab(
         return;
     }
 
-    const std::string cur_fp = world::view_data(design).value("design_fingerprint", std::string{});
-    if (analysis_design_fp_ != cur_fp) {
-        analysis_design_fp_ = cur_fp;
+    const auto cur_fp = world::view_data(design).at("experiment_fingerprint").get<std::string>();
+    if (analysis_base_.lock() != design) {
+        analysis_base_ = design;
         try {
             last_analysis_ = world::analyze_assembly_diagnostics(design, nullptr);
         } catch (...) {
@@ -501,10 +559,15 @@ void Stage4UiState::draw_ai_advisor_tab(
     // --- 2. Isolated Chrono Verification Results + Human-Confirm Commit ---
     {
         std::lock_guard<std::mutex> lk(async_mutex_);
-        if (!compare_error_.empty()) {
+        const bool same_base = comparison_base_.lock() == design;
+        if (same_base && !compare_error_.empty()) {
             ImGui::TextColored(ImVec4(1.0f, 0.42f, 0.38f, 1.0f), "隔离对照失败：%s", compare_error_.c_str());
         }
-        if (last_comparison_.is_object() && last_comparison_.value("ok", false)) {
+        if (!same_base && last_comparison_.is_object()) {
+            ImGui::TextDisabled("对照结果已过期，请基于当前设计与试算设置重新比较。");
+        }
+        if (same_base && last_comparison_.is_object() && last_comparison_.value("ok", false) &&
+            last_comparison_.value("base_experiment_fingerprint", "") == cur_fp) {
             ImGui::Separator();
             const auto& bm = last_comparison_.at("base_metrics");
             const std::string rec_id = last_comparison_.contains("recommended_candidate_id") &&
@@ -512,8 +575,9 @@ void Stage4UiState::draw_ai_advisor_tab(
                 ? last_comparison_.at("recommended_candidate_id").get<std::string>()
                 : std::string{};
             ImGui::TextColored(ImVec4(0.45f, 0.88f, 0.82f, 1.0f),
-                               "隔离对照结果（基线 outcome=%s | 推荐=%s）",
+                               "隔离对照结果（基线=%s | %s推荐=%s）",
                                bm.value("outcome", "").c_str(),
+                               last_comparison_.value("recommendation_basis", "") == "physics_only" ? "物理指标" : "目标",
                                rec_id.empty() ? "无通过方案" : rec_id.c_str());
 
             if (last_comparison_.contains("candidates") && last_comparison_.at("candidates").is_array()) {
@@ -529,10 +593,13 @@ void Stage4UiState::draw_ai_advisor_tab(
                     ImGui::TextColored(is_rec ? ImVec4(0.35f, 0.92f, 0.55f, 1.0f) : ImVec4(0.88f, 0.92f, 0.96f, 1.0f),
                                        "%s%s", is_rec ? "★ " : "• ", title.c_str());
                     ImGui::Text("  Chrono实算=%s | 结果=%s | 副残差=%.4fmm | 穿透=%.3fmm",
-                                verified ? "已核验" : "未通过", out.c_str(),
+                                verified ? "已完成校核" : "未完成校核", out.c_str(),
                                 cm.value("max_joint_residual_mm", 0.0),
                                 cm.value("peak_penetration_mm", 0.0));
-                    if (verified && c.value("patch_kind", "") == "assembly_physics" && !readonly) {
+                    const auto diagnostic = c.value("diagnostic", cm.value("diagnostic", std::string{}));
+                    if (!diagnostic.empty()) ImGui::TextWrapped("%s", diagnostic.c_str());
+                    if (verified && out == "passed" && c.value("patch_kind", "") == "assembly_physics" &&
+                        comparison_base_.lock() == design && !readonly) {
                         if (ImGui::SmallButton("人工确认并原子应用 (Ctrl+Z 可撤销)")) {
                             apply_physics_patch(c.at("patch"), "ai_candidate_apply");
                         }

@@ -1,5 +1,6 @@
 #include "world.hpp"
 
+#include <chrono/collision/ChCollisionInfo.h>
 #include <chrono/collision/ChCollisionModel.h>
 #include <chrono/collision/ChCollisionShapeBox.h>
 #include <chrono/collision/ChCollisionShapeConvexHull.h>
@@ -240,6 +241,39 @@ bool is_polygon_convex_2d(const Outline& pts) {
     return sign != 0;
 }
 
+constexpr double smc_young_modulus_pa = 2e9;
+constexpr double smc_poisson_ratio = 0.3;
+
+// Bullet hands us the actual point velocities and the two original materials.
+class CoulombContact final : public ChContactContainer::AddContactCallback {
+  public:
+    explicit CoulombContact(bool smc) : smc_(smc) {}
+
+    void OnAddContact(const ChCollisionInfo& c, ChContactMaterialComposite* const composite) override {
+        ++count;
+        max_penetration_m = std::max(max_penetration_m, -c.distance);
+        const auto a = c.shapeA->GetMaterial();
+        const auto b = c.shapeB->GetMaterial();
+        const float mu_static = std::min(a->GetStaticFriction(), b->GetStaticFriction());
+        const float mu_slide = std::min(a->GetSlidingFriction(), b->GetSlidingFriction());
+        const auto v = c.modelB->GetContactable()->GetContactPointSpeed(c.vpB) -
+                       c.modelA->GetContactable()->GetContactPointSpeed(c.vpA);
+        const auto tangent = v - c.vN * v.Dot(c.vN);
+        // A small velocity band regularizes the slip transition. SMC's penalty law
+        // approximates sticking within this band using tangential damping.
+        const double slip_speed_m_s = smc_ ? 1e-3 : 5e-3;
+        const float mu = tangent.Length2() <= slip_speed_m_s * slip_speed_m_s ? mu_static : mu_slide;
+        if (smc_) static_cast<ChContactMaterialCompositeSMC*>(composite)->mu_eff = mu;
+        else static_cast<ChContactMaterialCompositeNSC*>(composite)->static_friction = mu;
+    }
+
+    std::size_t count = 0;
+    double max_penetration_m = 0.0;
+
+  private:
+    bool smc_;
+};
+
 std::shared_ptr<ChContactMaterial> make_contact_material(const ContactMaterial& mat, bool is_smc) {
     if (is_smc) {
         auto smc = chrono_types::make_shared<ChContactMaterialSMC>();
@@ -247,8 +281,8 @@ std::shared_ptr<ChContactMaterial> make_contact_material(const ContactMaterial& 
         smc->SetStaticFriction(static_cast<float>(mat.static_friction));
         smc->SetSlidingFriction(static_cast<float>(mat.sliding_friction));
         smc->SetRestitution(static_cast<float>(mat.restitution));
-        smc->SetYoungModulus(2e9f);
-        smc->SetPoissonRatio(0.3f);
+        smc->SetYoungModulus(static_cast<float>(smc_young_modulus_pa));
+        smc->SetPoissonRatio(static_cast<float>(smc_poisson_ratio));
         return smc;
     }
     auto nsc = chrono_types::make_shared<ChContactMaterialNSC>();
@@ -916,7 +950,7 @@ void release_assembly_3d(
         smc->UseMaterialProperties(true);
         smc->SetContactForceModel(ChSystemSMC::Hooke);
         smc->SetTangentialDisplacementModel(ChSystemSMC::OneStep);
-        smc->SetSlipVelocityThreshold(1e-4);
+        smc->SetSlipVelocityThreshold(1e-12);
         sys_ptr = std::move(smc);
     } else {
         auto nsc = std::make_unique<ChSystemNSC>();
@@ -998,6 +1032,7 @@ void release_assembly_3d(
     std::vector<ChVector3d> init_coms_sim;
     std::unordered_map<std::string, std::size_t> body_index;
     std::unordered_map<const ChContactable*, std::string> contactable_to_part;
+    double min_contact_mass_kg = std::numeric_limits<double>::infinity();
     ch_bodies.reserve(bodies.size());
     init_coms_sim.reserve(bodies.size());
 
@@ -1034,6 +1069,9 @@ void release_assembly_3d(
             if (mat->source.empty()) {
                 throw std::invalid_argument("contact_material.source must be non-empty for part " + spec.part.id);
             }
+            if (is_smc && mat->compliance != 0.0)
+                throw std::invalid_argument("SMC uses elastic material properties and does not support explicit NSC compliance: " + spec.part.id);
+            if (!spec.fixed) min_contact_mass_kg = std::min(min_contact_mass_kg, spec.props.mass_kg);
             attach_collision_shape(body, spec, *mat, is_smc, margin_m);
         }
 
@@ -1044,10 +1082,13 @@ void release_assembly_3d(
     }
 
     // Install narrowphase filter for directly jointed pairs.
+    std::shared_ptr<CoulombContact> coulomb_contact;
     std::shared_ptr<JoinedPairCollisionFilter> pair_filter;
     if (options.contacts.enabled && system.GetCollisionSystem()) {
         pair_filter = std::make_shared<JoinedPairCollisionFilter>();
         system.GetCollisionSystem()->RegisterNarrowphaseCallback(pair_filter);
+        coulomb_contact = std::make_shared<CoulombContact>(is_smc);
+        system.GetContactContainer()->RegisterAddContactCallback(coulomb_contact);
     }
 
     // Create 3D kinematic joints (ChLinkMateFix / ChLinkLock*).
@@ -1373,16 +1414,36 @@ void release_assembly_3d(
     const Eigen::Vector3d g_vec(simulation.gravity_m_s2[0], simulation.gravity_m_s2[1], simulation.gravity_m_s2[2]);
 
     const double dt = simulation.step_ns * 1e-9;
+    options.contact_substeps = 1;
+    if (is_smc && coulomb_contact && std::isfinite(min_contact_mass_kg)) {
+        // Chrono's Bullet path uses a 0.1 m effective radius and Hooke uses 1 m/s
+        // characteristic impact speed. Bound the step against the contact frequency
+        // at the least effective mass, with headroom for multi-point manifolds.
+        const double effective_mass = min_contact_mass_kg * 0.5;
+        const double effective_modulus = smc_young_modulus_pa / (2 * (1 - smc_poisson_ratio * smc_poisson_ratio));
+        const double scale = (16.0 / 15.0) * std::sqrt(0.1) * effective_modulus;
+        const double stiffness = scale * std::pow(effective_mass / scale, 0.2);
+        const double max_inner_dt = 0.04 * std::sqrt(effective_mass / stiffness);
+        const double substeps = std::ceil(dt / max_inner_dt);
+        if (!std::isfinite(substeps) || substeps > 4096 ||
+            substeps * simulation.steps > 5'000'000)
+            throw std::invalid_argument("SMC contact step requires too many stability substeps; reduce the step or duration");
+        options.contact_substeps = std::max(1, static_cast<int>(substeps));
+    }
+    const double dynamics_dt = dt / options.contact_substeps;
+    std::size_t interval_contact_count = 0;
+    double interval_penetration_m = 0.0;
+    std::unordered_map<std::string, bool> sensor_latch;
     constexpr double kRadToDeg = 180.0 / std::numbers::pi;
     constexpr double kRadSToRpm = 30.0 / std::numbers::pi;
 
-    double prev_p_in_total = 0.0;
-    double prev_p_diss_total = 0.0;
+    std::vector<double> prior_drive_speed(all_drives.size(), 0.0);
+    double prior_work_time_s = 0.0;
+    double prior_dissipation = 0.0;
+    double prior_primary_load_power = 0.0;
     double cum_w_in_total = 0.0;
     double cum_w_diss_total = 0.0;
-    double prev_primary_drive_p = 0.0;
     double cum_primary_drive_w = 0.0;
-    double prev_primary_load_p = 0.0;
     double cum_primary_load_w = 0.0;
     double initial_spring_energy_j = 0.0;
     bool has_prev_step = false;
@@ -1410,6 +1471,67 @@ void release_assembly_3d(
         const ChVector3d vp_b = bb.GetPosDt() + Vcross(bb.GetAngVelParent(), qb.Rotate(rt.rb_loc));
         const double v_rel = (vp_b - vp_a).Dot(u_w);
         return {rt.unwrapped_angle_rad, w_rel, disp_m, v_rel};
+    };
+
+    const auto load_power = [](const LoadSpec& load, double angular_speed, double linear_speed) {
+        if (!load.enabled) return 0.0;
+        return load.damping_nm_s_per_rad * angular_speed * angular_speed +
+            load.damping_n_s_per_m.value_or(0.0) * linear_speed * linear_speed;
+    };
+
+    // Integrate each actual step using the commands held throughout it.
+    auto integrate_work = [&](double time_s) {
+        const double elapsed = time_s - prior_work_time_s;
+        for (std::size_t i = 0; i < all_drives.size(); ++i) {
+            const auto& d = all_drives[i];
+            const auto [angle, omega, displacement, linear_speed] = compute_joint_kin(conn_index.at(d.connection_id));
+            (void)angle;
+            (void)displacement;
+            const bool linear = drive_is_linear(d);
+            const double speed = linear ? linear_speed : omega;
+            const double end_on = std::min(time_s, d.cutoff_time_s.value_or(time_s));
+            if (end_on > prior_work_time_s) {
+                const double on_duration = end_on - prior_work_time_s;
+                const double start_speed = prior_drive_speed[i];
+                const double end_speed = std::lerp(start_speed, speed, std::min(1.0, on_duration / elapsed));
+                // The endpoint at cutoff belongs to the active segment for work integration.
+                const double left_of_end = std::nextafter(end_on, prior_work_time_s);
+                const auto power = [&](double time, double v) {
+                    const double effort = linear ? eval_drive_effective_force_n(d, time, plc_cmds.get())
+                        : eval_drive_effective_torque_nm(d, time, v, plc_cmds.get());
+                    return effort * v;
+                };
+                const double work = 0.5 * (power(prior_work_time_s, start_speed) +
+                                           power(left_of_end, end_speed)) * on_duration;
+                cum_w_in_total += work;
+                if (i == 0) cum_primary_drive_w += work;
+            }
+            prior_drive_speed[i] = speed;
+        }
+        double dissipation = 0.0;
+        double primary_load_power = 0.0;
+        for (std::size_t i = 0; i < all_loads.size(); ++i) {
+            const auto& l = all_loads[i];
+            const auto [angle, omega, displacement, linear_speed] = compute_joint_kin(conn_index.at(l.connection_id));
+            (void)angle;
+            (void)displacement;
+            const double p = load_power(l, omega, linear_speed);
+            dissipation += p;
+            if (i == 0) primary_load_power = p;
+        }
+        for (const auto& ls : linear_springs) {
+            const double speed = ls.link->GetVelocity();
+            dissipation += ls.c * speed * speed;
+        }
+        for (auto& ts : torsional_springs) {
+            ts->advance_unwrapped();
+            dissipation += ts->damping_power_w();
+        }
+        cum_w_diss_total += 0.5 * (prior_dissipation + dissipation) * elapsed;
+        cum_primary_load_w += 0.5 * (prior_primary_load_power + primary_load_power) * elapsed;
+        prior_dissipation = dissipation;
+        prior_primary_load_power = primary_load_power;
+        prior_work_time_s = time_s;
     };
 
     auto observe_all = [&](std::int64_t time_ns) -> AssemblySnapshot {
@@ -1452,59 +1574,15 @@ void release_assembly_3d(
             snap.bodies.push_back(std::move(bs));
         }
 
-        // Update torsional springs unwrapped state & accumulate elastic energy + spring damping.
         double spring_energy_j = 0.0;
-        double spring_diss_p = 0.0;
         for (const auto& ls : linear_springs) {
             const double def = ls.link->GetDeformation();
-            const double v_len = ls.link->GetVelocity();
             spring_energy_j += 0.5 * ls.k * def * def - ls.preload * def;
-            if (ls.c > 0.0) spring_diss_p += ls.c * v_len * v_len;
         }
-        for (auto& ts : torsional_springs) {
-            ts->advance_unwrapped();
-            spring_energy_j += ts->potential_energy_j();
-            spring_diss_p += ts->damping_power_w();
-        }
-        if (!has_prev_step) {
-            initial_spring_energy_j = spring_energy_j;
-        }
+        for (const auto& ts : torsional_springs) spring_energy_j += ts->potential_energy_j();
+        if (!has_prev_step) initial_spring_energy_j = spring_energy_j;
 
         const double time_s = time_ns * 1e-9;
-        double p_in_total = 0.0;
-        double p_diss_total = spring_diss_p;
-
-        for (const auto& d : all_drives) {
-            const auto cidx = conn_index.at(d.connection_id);
-            const auto [th_rad, w_rel, disp_m, v_rel] = compute_joint_kin(cidx);
-            (void)th_rad;
-            (void)disp_m;
-            if (drive_is_linear(d)) {
-                const double f = eval_drive_effective_force_n(d, time_s, plc_cmds.get());
-                p_in_total += f * v_rel;
-            } else {
-                const double tau = eval_drive_effective_torque_nm(d, time_s, w_rel, plc_cmds.get());
-                p_in_total += tau * w_rel;
-            }
-        }
-        for (const auto& l : all_loads) {
-            if (!l.enabled) continue;
-            const auto cidx = conn_index.at(l.connection_id);
-            const auto [th_rad, w_rel, disp_m, v_rel] = compute_joint_kin(cidx);
-            (void)th_rad;
-            (void)disp_m;
-            if (l.damping_nm_s_per_rad > 0.0) p_diss_total += l.damping_nm_s_per_rad * w_rel * w_rel;
-            if (l.damping_n_s_per_m.has_value() && *l.damping_n_s_per_m > 0.0) {
-                p_diss_total += (*l.damping_n_s_per_m) * v_rel * v_rel;
-            }
-        }
-        if (has_prev_step) {
-            cum_w_in_total += 0.5 * (prev_p_in_total + p_in_total) * dt;
-            cum_w_diss_total += 0.5 * (prev_p_diss_total + p_diss_total) * dt;
-        }
-        prev_p_in_total = p_in_total;
-        prev_p_diss_total = p_diss_total;
-
         // Primary drive telemetry (if present).
         if (!all_drives.empty()) {
             const auto& d0 = all_drives.front();
@@ -1525,10 +1603,6 @@ void release_assembly_3d(
                 js.actual_torque_nm = eval_drive_effective_torque_nm(d0, time_s, w_rel, plc_cmds.get());
                 js.power_w = js.actual_torque_nm * w_rel;
             }
-            if (has_prev_step) {
-                cum_primary_drive_w += 0.5 * (prev_primary_drive_p + js.power_w) * dt;
-            }
-            prev_primary_drive_p = js.power_w;
             js.cumulative_work_j = cum_primary_drive_w;
             snap.drive = js;
         }
@@ -1551,11 +1625,7 @@ void release_assembly_3d(
             const double c_lin = (l0.enabled && l0.damping_n_s_per_m.has_value()) ? *l0.damping_n_s_per_m : 0.0;
             js.actual_torque_nm = -c_rot * w_rel;
             js.actual_force_n = -c_lin * v_rel;
-            js.power_w = c_rot * w_rel * w_rel + c_lin * v_rel * v_rel;
-            if (has_prev_step) {
-                cum_primary_load_w += 0.5 * (prev_primary_load_p + js.power_w) * dt;
-            }
-            prev_primary_load_p = js.power_w;
+            js.power_w = load_power(l0, w_rel, v_rel);
             js.cumulative_work_j = cum_primary_load_w;
             snap.load = js;
         }
@@ -1566,13 +1636,12 @@ void release_assembly_3d(
             contact_cb = std::make_shared<ContactStatsCallback>();
             contact_cb->body_names = &contactable_to_part;
             system.GetContactContainer()->ReportAllContacts(contact_cb);
-            snap.contact_count = contact_cb->count;
-            snap.max_penetration_mm = contact_cb->max_penetration_m * 1e3;
+            snap.contact_count = is_smc ? std::max(contact_cb->count, interval_contact_count) : contact_cb->count;
+            snap.max_penetration_mm = (is_smc ? std::max(contact_cb->max_penetration_m, interval_penetration_m)
+                                            : contact_cb->max_penetration_m) * 1e3;
         }
 
         // Stage 4: Sample all sensors strictly from committed post-step Chrono physics state.
-        static thread_local std::unordered_map<std::string, bool> sensor_latch;
-        if (!has_prev_step) sensor_latch.clear();
         if (!options.sensors.empty()) {
             snap.sensors.reserve(options.sensors.size());
             auto part_local_point_world_mm = [&](const std::string& pid, const Vec3& loc_mm) -> ChVector3d {
@@ -1688,6 +1757,8 @@ void release_assembly_3d(
         snap.kinetic_energy_j = kinetic_j;
         snap.potential_energy_j = potential_j;
         snap.spring_energy_j = spring_energy_j;
+        snap.total_input_work_j = cum_w_in_total;
+        snap.total_dissipated_work_j = cum_w_diss_total;
         snap.energy_residual_j =
             (kinetic_j + potential_j + (spring_energy_j - initial_spring_energy_j) + cum_w_diss_total) -
             cum_w_in_total;
@@ -1732,9 +1803,25 @@ void release_assembly_3d(
         if (stop.stop_requested()) throw Cancelled{};
         const auto qr_before = qr_solver ? qr_solver->GetNumSolveCalls() : 0;
         const double start = system.GetChTime();
-        if (!system.DoStepDynamics(dt)) {
-            throw std::runtime_error("Chrono 3D multi-body step failed");
+        interval_contact_count = 0;
+        interval_penetration_m = 0.0;
+        for (int substep = 0; substep < options.contact_substeps; ++substep) {
+            if (stop.stop_requested()) throw Cancelled{};
+            if (coulomb_contact) coulomb_contact->count = 0;
+            if (!system.DoStepDynamics(dynamics_dt)) {
+                throw std::runtime_error("Chrono 3D multi-body step failed");
+            }
+            // Use the scheduled clock for exact alignment at sample and PLC boundaries.
+            const double work_time_s = (substep + 1 == options.contact_substeps)
+                ? (i * simulation.step_ns) * 1e-9
+                : ((i - 1) * simulation.step_ns) * 1e-9 + (substep + 1) * dynamics_dt;
+            integrate_work(work_time_s);
+            if (coulomb_contact) {
+                interval_contact_count = std::max(interval_contact_count, coulomb_contact->count);
+                interval_penetration_m = coulomb_contact->max_penetration_m;
+            }
         }
+        if (coulomb_contact) coulomb_contact->max_penetration_m = 0.0;
         if (qr_solver && qr_solver->GetNumSolveCalls() == qr_before) {
             throw std::runtime_error("Chrono 3D step skipped SparseQR");
         }

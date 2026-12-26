@@ -64,7 +64,7 @@ class Client final : public wi::Application {
     bool bom_panel_open = true;
     fs::path exe_dir;
     fs::path current_work_path;
-    std::optional<std::string> saved_design_fingerprint;
+    std::optional<std::string> saved_experiment_fingerprint;
     bool test_save_fail_once = false;
     HWND main_hwnd = nullptr;
     int build_serial = 0, completed_builds = 0;
@@ -113,7 +113,7 @@ class Client final : public wi::Application {
     Clock::time_point last_click_time{};
     POINT last_click_pos{-999, -999};
     std::string state, diagnostic, evaluation, trajectory;
-    std::string outcome, physics_status, drive_status, drive_behavior;
+    std::string outcome, physics_status, drive_status, drive_behavior, target_status;
     std::optional<json> last_energy_budget;
     double end_s = 0;
     int step_us = 0;

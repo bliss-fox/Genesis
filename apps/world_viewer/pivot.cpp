@@ -476,6 +476,7 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
     physics_status.clear();
     drive_status.clear();
     drive_behavior.clear();
+    target_status.clear();
     last_energy_budget.reset();
     last_alpha.reset();
     ++generation;
@@ -623,6 +624,7 @@ void Client::changed(const char* action, const std::string& source, const json* 
     physics_status.clear();
     drive_status.clear();
     drive_behavior.clear();
+    target_status.clear();
     last_energy_budget.reset();
     last_alpha.reset();
     update_window_title();

@@ -18,7 +18,7 @@
   .\build\world\world_release.exe native\world\examples\plate.json
   .\build\world\world_release.exe native\world\examples\tee.json
   ```
-- **多体装配（固定连接 / 理想旋转副 / 有限转矩 / 粘性阻尼）**：
+- **多体装配（含 3D 关节、接触、有限驱动与 PLC）**：
   ```powershell
   .\build\world\world_release.exe --assembly <assembly_request.json>
   ```
@@ -44,11 +44,11 @@
 | `src/trajectory.cpp` | 独立快照能量收支核算（$W_{\mathrm{in}}$、$W_{\mathrm{load}}$、$\Delta T$、$\Delta U$、$R_E$）、半步收敛校验与七态结论分列 |
 | `src/bom.cpp` | 同版装配 BOM 分组（加工件/标准件、未知项“待确认”、示例单列单计） |
 | `src/view.cpp` / `src/history*.cpp` / `src/experiment.cpp` | 不可变 `PreparedView` 句柄、唯一原子事务历史与运行编排 |
-| `src/work_archive.cpp` | `genesis.work` v1–v4 离线可编辑存档读写、SHA-256 完整性校验与 Win32 原子替换 |
-| `src/comparison.cpp` | 冻结的旧单件隔离比较模块（按 [ADR-023](../../docs/DECISIONS.md#adr-023) 待 Stage 3 现代 UI 重构时统一移除） |
+| `src/work_archive.cpp` | `genesis.work` v1–v8 离线可编辑存档读写、SHA-256 完整性校验与 Win32 原子替换 |
+| `src/ai_advisor.cpp` | 目标与公差一致的隔离候选对照 |
 
 ## 当前边界与演进
 
 - 现役求解覆盖平面 XY 刚体（`g_z = 0`）、固定连接、理想 `±Z` 旋转副、有限恒转矩与线性粘性阻尼。
-- STEP/glTF/STL 互通、3D 建形、Chrono 单边接触摩擦与更多运动副按 [开发路线图](../../docs/ROADMAP.md) 依次接入。
+- STEP 导入保留实例变换并将子装配展开。关于接触模型、求解公差与存档版本，见 [能力矩阵](../../docs/ARCHITECTURE.md)。
 - 详细架构与决策见 [架构基线](../../docs/ARCHITECTURE.md) 与 [决策录](../../docs/DECISIONS.md)。

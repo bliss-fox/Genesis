@@ -30,7 +30,7 @@ nlohmann::json check_assembly_trajectory_stage2(
     const Simulation& simulation,
     const Stage2AssemblyOptions& options,
     const std::vector<AssemblySnapshot>& frames,
-    const nlohmann::json& limits,
+    const nlohmann::json& requested_limits,
     std::stop_token stop);
 
 }  // namespace world

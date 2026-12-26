@@ -31,6 +31,17 @@ std::string read_input_arg(const wchar_t* input_arg) {
     return world::read_document(input_arg);
 }
 
+world::View prepare_assembly_request(const json& request, bool allow_comparison_fields = false) {
+    json cfg = request;
+    if (allow_comparison_fields) {
+        cfg.erase("last_report");
+        cfg.erase("proposals");
+    }
+    if (!cfg.contains("simulation"))
+        cfg["simulation"] = world::default_simulation_config().at("simulation");
+    return world::prepare_assembly_view(request.at("design"), cfg);
+}
+
 world::View load_view_from_json_arg(const wchar_t* input_arg) {
     const std::string raw = read_input_arg(input_arg);
     const json parsed = world::parse_strict_json(raw);
@@ -43,9 +54,7 @@ world::View load_view_from_json_arg(const wchar_t* input_arg) {
     if (parsed.is_object() && parsed.contains("design")) {
         const auto& d = parsed.at("design");
         if (d.is_object() && d.contains("parts")) {
-            return parsed.contains("simulation")
-                ? world::prepare_assembly_view(d, parsed)
-                : world::prepare_assembly_view(d);
+            return prepare_assembly_request(parsed);
         }
         if (d.is_object() && d.contains("part") && !d.contains("hinge")) {
             return parsed.contains("simulation")
@@ -214,19 +223,13 @@ int wmain(int argc, wchar_t** argv) {
             const json parsed = world::parse_strict_json(raw);
             world::View v;
             const json* last_rep = nullptr;
-            if (parsed.is_object() && parsed.contains("design")) {
-                if (parsed.contains("simulation")) {
-                    json sim_cfg{{"simulation", parsed.at("simulation")}};
-                    if (parsed.contains("assembly_limits")) sim_cfg["assembly_limits"] = parsed.at("assembly_limits");
-                    v = world::prepare_assembly_view(parsed.at("design"), sim_cfg);
-                } else {
-                    v = world::prepare_assembly_view(parsed.at("design"));
-                }
+            if (world::is_work_archive_json(parsed)) {
+                v = world::load_work_archive_json(parsed).view;
+            } else if (parsed.is_object() && parsed.contains("design")) {
+                v = prepare_assembly_request(parsed, true);
                 if (parsed.contains("last_report") && parsed.at("last_report").is_object()) {
                     last_rep = &parsed.at("last_report");
                 }
-            } else if (world::is_work_archive_json(parsed)) {
-                v = world::load_work_archive_json(parsed).view;
             } else {
                 v = world::prepare_assembly_view(parsed);
             }
@@ -238,14 +241,8 @@ int wmain(int argc, wchar_t** argv) {
             if (!parsed.is_object() || !parsed.contains("design")) {
                 throw std::invalid_argument("--compare-candidates requires JSON with 'design'");
             }
-            world::View v;
-            if (parsed.contains("simulation")) {
-                json sim_cfg{{"simulation", parsed.at("simulation")}};
-                if (parsed.contains("assembly_limits")) sim_cfg["assembly_limits"] = parsed.at("assembly_limits");
-                v = world::prepare_assembly_view(parsed.at("design"), sim_cfg);
-            } else {
-                v = world::prepare_assembly_view(parsed.at("design"));
-            }
+            const world::View v = world::is_work_archive_json(parsed)
+                ? world::load_work_archive_json(parsed).view : prepare_assembly_request(parsed, true);
             json proposals;
             if (parsed.contains("proposals") && parsed.at("proposals").is_array()) {
                 proposals = parsed.at("proposals");

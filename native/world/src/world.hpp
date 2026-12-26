@@ -515,6 +515,8 @@ struct AssemblySnapshot {
     double kinetic_energy_j = 0.0;
     double potential_energy_j = 0.0;
     double spring_energy_j = 0.0;
+    double total_input_work_j = 0.0;
+    double total_dissipated_work_j = 0.0;
     double energy_residual_j = 0.0;
     std::size_t contact_count = 0;
     double max_penetration_mm = 0.0;
@@ -577,6 +579,7 @@ struct Stage2AssemblyOptions {
     std::optional<ControllerSpec> controller;
     std::vector<PlcTransitionEvent> controller_trace;
     std::string solver_used;
+    int contact_substeps = 1;
     bool has_contacts_or_limits = false;
     bool has_controller = false;
 };

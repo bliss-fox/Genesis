@@ -125,6 +125,20 @@ def test_prismatic_force_damping_and_hard_limits() -> None:
     assert max(xs_mm) <= 20.3
     assert xs_mm[-1] == pytest.approx(20.0, abs=0.35)
 
+    # A finite pulse ending exactly on the first sample still does work.
+    pulse = json.loads(json.dumps(req))
+    pulse["design"].pop("load")
+    pulse["design"]["drive"]["cutoff_time_s"] = dt_us * 1e-6
+    pulse["simulation"].update(solver="chrono_psor", steps=12)
+    res_pulse = run_cli("--assembly", "-", stdin_json=pulse)
+    samples = res_pulse["records"][0]["snapshots"]
+    expected_work = 0.5 * (F * dt_us * 1e-6) ** 2 / m
+    assert samples[1]["drive"]["actual_force_n"] == 0.0
+    assert samples[1]["drive"]["cumulative_work_j"] == pytest.approx(expected_work)
+    assert samples[-1]["drive"]["cumulative_work_j"] == pytest.approx(expected_work)
+    assert res_pulse["evaluation"]["drive_status"] == "coasting"
+    assert res_pulse["evaluation"]["outcome"] == "passed"
+
 
 def test_linear_and_torsional_springs_harmonic_oscillator() -> None:
     # 1. Undamped linear spring harmonic oscillator: m*x'' + k*(x - x_eq) = 0
@@ -388,6 +402,14 @@ def test_speed_torque_envelope_motor_and_hard_invariant_rejection() -> None:
     assert snaps[0]["drive"]["actual_torque_nm"] == pytest.approx(stall, rel=1e-6)
     assert snaps[-1]["drive"]["omega_rad_s"] == pytest.approx(w_eq, rel=2e-3)
     assert snaps[-1]["drive"]["actual_torque_nm"] == pytest.approx(c_load * w_eq, rel=2e-3)
+    targeted = dict(req, target={"min_input_rotation_deg": 1.0, "min_load_work_j": 0.0001})
+    checked = run_cli("--assembly", "-", stdin_json=targeted)
+    assert checked["evaluation"]["target_status"] == "passed"
+    assert checked["evaluation"]["drive_status"] == "forward"
+    assert checked["records"][0]["snapshots"] == snaps
+    checks = checked["evaluation"]["target_evaluation"]["checks"]
+    assert checks["min_input_rotation_deg"]["actual"] == snaps[-1]["drive"]["angle_deg"]
+    assert checks["min_load_work_j"]["actual"] == snaps[-1]["load"]["cumulative_work_j"]
 
     # Piecewise torque_curve: flat 1.0 N*m up to 60 rpm, then linear decay to 0 at 120 rpm
     req_curve = json.loads(json.dumps(req))
@@ -411,7 +433,8 @@ def test_speed_torque_envelope_motor_and_hard_invariant_rejection() -> None:
     run_cli("--assembly", "-", stdin_json=bad_req, expect_ok=False)
 
 
-def test_bullet_inclined_plane_coulomb_static_and_kinetic_friction() -> None:
+@pytest.mark.parametrize("solver", ["chrono_bb", "chrono_psor", "chrono_smc"])
+def test_bullet_inclined_plane_coulomb_static_and_kinetic_friction(solver: str) -> None:
     # Ramp inclined by theta = 20 deg (slope down toward -X, -Y); tan(20 deg) ~= 0.36397
     theta_deg = 20.0
     theta = math.radians(theta_deg)
@@ -425,7 +448,7 @@ def test_bullet_inclined_plane_coulomb_static_and_kinetic_friction() -> None:
     bx = s0 * math.cos(theta) - n_off * math.sin(theta)
     by = s0 * math.sin(theta) + n_off * math.cos(theta)
 
-    def make_case(mu_s: float, mu_k: float, solver: str = "chrono_bb") -> dict:
+    def make_case(mu_s: float, mu_k: float) -> dict:
         mat = {
             "static_friction": mu_s,
             "sliding_friction": mu_k,
@@ -448,31 +471,30 @@ def test_bullet_inclined_plane_coulomb_static_and_kinetic_friction() -> None:
             },
         }
 
-    # Case A: mu_s = 0.50 > tan(20 deg) = 0.364 => MUST stay at rest!
-    res_stick = run_cli("--assembly", "-", stdin_json=make_case(0.50, 0.45))
-    assert res_stick["evaluation"]["outcome"] == "passed", res_stick
+    # Same low kinetic coefficient in both runs. Only the static threshold changes.
+    res_stick = run_cli("--assembly", "-", stdin_json=make_case(0.50, 0.05))
+    assert res_stick["evaluation"]["outcome"] == "passed", res_stick["evaluation"]
     assert res_stick["trajectory"]["contact_summary"]["max_contact_count"] > 0
-    c0 = res_stick["records"][0]["snapshots"][0]["bodies"]["part-2"]["com_m"]
-    c1 = res_stick["records"][0]["snapshots"][-1]["bodies"]["part-2"]["com_m"]
-    disp_mm = math.hypot(c1[0] - c0[0], c1[1] - c0[1]) * 1e3
-    assert disp_mm < 1.0, f"Block should stick on ramp (mu_s=0.50 > tan 20 deg), moved {disp_mm:.3f} mm"
+    stick = res_stick["records"][0]["snapshots"]
+    c0 = stick[0]["bodies"]["part-2"]["com_m"]
+    assert max(math.dist(c0, f["bodies"]["part-2"]["com_m"]) for f in stick) * 1e3 < 0.10
+    assert math.hypot(*stick[-1]["bodies"]["part-2"]["velocity_m_s"]) < 1e-3
 
-    # Case B: mu_s = mu_k = 0.15 < tan(20 deg) => MUST slide down at a = g*(sin theta - mu_k*cos theta)
-    mu_k = 0.15
-    res_slide = run_cli("--assembly", "-", stdin_json=make_case(mu_k, mu_k))
-    assert res_slide["evaluation"]["outcome"] == "passed", res_slide
-    s0_com = res_slide["records"][0]["snapshots"][0]["bodies"]["part-2"]["com_m"]
-    s1_com = res_slide["records"][0]["snapshots"][-1]["bodies"]["part-2"]["com_m"]
-    # Down-slope unit vector is (-cos theta, -sin theta)
-    down_disp_m = (s1_com[0] - s0_com[0]) * (-math.cos(theta)) + (s1_com[1] - s0_com[1]) * (-math.sin(theta))
-    v_last = res_slide["records"][0]["snapshots"][-1]["bodies"]["part-2"]["velocity_m_s"]
-    down_v = v_last[0] * (-math.cos(theta)) + v_last[1] * (-math.sin(theta))
-    T = 0.3
-    a_exact = 9.81 * (math.sin(theta) - mu_k * math.cos(theta))
-    disp_exact_m = 0.5 * a_exact * T * T
-    v_exact = a_exact * T
-    assert down_disp_m == pytest.approx(disp_exact_m, rel=0.05)
-    assert down_v == pytest.approx(v_exact, rel=0.05)
+    # Both break away; changing only dynamic friction changes acceleration.
+    for mu_k in (0.05, 0.20):
+        r = run_cli("--assembly", "-", stdin_json=make_case(0.20, mu_k))
+        assert r["evaluation"]["outcome"] == "passed", r["evaluation"]
+        samples = r["records"][0]["snapshots"]
+        c0 = samples[0]["bodies"]["part-2"]["com_m"]
+        c1 = samples[-1]["bodies"]["part-2"]["com_m"]
+        vel = samples[-1]["bodies"]["part-2"]["velocity_m_s"]
+        downslope = (-math.cos(theta), -math.sin(theta))
+        down_disp_m = sum((c1[i] - c0[i]) * downslope[i] for i in range(2))
+        down_v = sum(vel[i] * downslope[i] for i in range(2))
+        T = 0.3
+        a_exact = 9.81 * (math.sin(theta) - mu_k * math.cos(theta))
+        assert down_disp_m == pytest.approx(0.5 * a_exact * T * T, rel=0.05)
+        assert down_v == pytest.approx(a_exact * T, rel=0.05)
 
 
 def test_bullet_hard_stop_collision_and_pusher_sliding_workpiece() -> None:
@@ -524,17 +546,27 @@ def test_bullet_hard_stop_collision_and_pusher_sliding_workpiece() -> None:
     assert max(xs_mm) >= 19.0
     assert max(xs_mm) <= 21.0, f"Slider penetrated bumper! max_x={max(xs_mm):.3f} mm"
 
-    # Also test SMC penalty contact solver on the same hard stop!
-    req_smc = json.loads(json.dumps(req_stop))
-    req_smc["simulation"]["solver"] = "chrono_smc"
-    req_smc["simulation"]["step_us"] = 250
-    req_smc["simulation"]["steps"] = 600
-    res_smc = run_cli("--assembly", "-", stdin_json=req_smc)
-    assert res_smc["evaluation"]["outcome"] == "passed", res_smc
-    assert res_smc["records"][0]["backend"]["solver"] == "chrono_smc"
-    assert res_smc["trajectory"]["contact_summary"]["max_contact_count"] > 0
-    xs_smc_mm = [s["bodies"]["part-2"]["com_m"][0] * 1e3 for s in res_smc["records"][0]["snapshots"]]
-    assert max(xs_smc_mm) <= 21.0
+    # The original 250 us case used to reach -4.48 m and still pass.
+    # Compare the original request with finer output and integration steps.
+    for step_us in (250, 25, 10):
+        req_smc = json.loads(json.dumps(req_stop))
+        req_smc["simulation"].update(solver="chrono_smc", step_us=step_us, steps=150_000 // step_us)
+        res_smc = run_cli("--assembly", "-", stdin_json=req_smc)
+        assert res_smc["evaluation"]["outcome"] == "passed", res_smc["evaluation"]
+        rec = res_smc["records"][0]
+        assert rec["backend"]["solver"] == "chrono_smc"
+        assert 0 < rec["backend"]["internal_step_us"] < step_us
+        assert rec["clock"]["end_us"] == 150_000
+        tr = res_smc["trajectory"]
+        assert tr["contact_summary"]["max_contact_count"] > 0
+        assert tr["contact_summary"]["peak_penetration_mm"] < 0.20
+        assert tr["energy_summary"]["max_kinetic_j"] < 0.34
+        assert tr["metrics"]["unaccounted_energy_gain_j"]["status"] == "passed"
+        xs_smc_mm = [s["bodies"]["part-2"]["com_m"][0] * 1e3 for s in rec["snapshots"]]
+        last = rec["snapshots"][-1]["bodies"]["part-2"]
+        assert min(xs_smc_mm) >= -0.1
+        assert xs_smc_mm[-1] == pytest.approx(20.0, abs=0.1)
+        assert abs(last["velocity_m_s"][0]) < 0.005
 
     # 2. Pusher sliding a FREE workpiece (zero joints on workpiece!) across frictional floor
     # Floor top at y = 0 (box y in [-20, 0]); workpiece y in [0, 30], x in [25, 65]; pusher y in [5, 35], x in [0, 20]
@@ -751,7 +783,7 @@ def test_work_archive_v6_roundtrip_and_version_discipline(tmp_path: Path) -> Non
     assert reloaded["format_version"] == 6
     assert reloaded["part_count"] == 2
 
-    # Unsupported v7 version must be explicitly rejected.
+    # Changing the header to v7 without automation fields must be rejected.
     bad_v7 = dict(raw_doc)
     bad_v7["format_version"] = 7
     bad_v7_file = tmp_path / "bad_v7.genesis.json"

@@ -1,7 +1,7 @@
 # Genesis 架构基线与诚实能力矩阵
 
 > Genesis 是一个纯 C++20 本地优先的物理创造与工程仿真平台，基于 **Open CASCADE Technology (OCCT 7.9.3)**、**Project Chrono (10.0.0)**、**Wicked Engine (0.72.156, DX12)** 与 **Dear ImGui (Docking) + ImPlot** 构建。
-> 全部现役决策见 [决策录](DECISIONS.md)（特别是 [ADR-023](DECISIONS.md#adr-023)–[ADR-027](DECISIONS.md#adr-027)），四阶段演进均已落地的完整路线图见 [开发路线图](ROADMAP.md)。
+> 全部现役决策见 [决策录](DECISIONS.md)（包括 [ADR-028 工程可信度与验收](DECISIONS.md#adr-028)），四阶段演进均已落地的完整路线图见 [开发路线图](ROADMAP.md)。
 
 ---
 
@@ -31,7 +31,7 @@ flowchart LR
 | `native/world/` | C++20 核心世界库（`world.dll`）、无窗口 CLI（`world_release.exe`）与 C++ 契约自测程序（`world_*_contract.exe`） |
 | `apps/world_viewer/` | Windows x64 原生 DX12 客户端（`Genesis.exe`），消费 `world.dll` 并管理交互、视口、存档与试算通道 |
 | `scripts/` | 原生依赖拉取与构建脚本（`build_world.ps1`、`build_viewer.ps1`）与纯 JSON 工具链自检（`check_env.py`） |
-| `tests/` | 极速无窗核心回归套件（15 个测试文件，193 条用例：含 CAD I/O、3D 解析特征、Stage 2 多体物理/接触摩擦/传动解析基准、Stage 3 原子物理历史/遥测契约与现代 UI 架构门禁、Stage 4 快照传感器/确定性软 PLC 多工位搬运基准/多零件隔离 AI 对照与 DPAPI 加密契约 + 独立 Python 解析/RK4 参照 `world_reference.py`/`physics_reference.py` + 黄金 STEP 夹具 `fixtures/festo_eadp_assembly.step`） |
+| `tests/` | 极速无窗核心回归套件（含 CAD I/O、3D 解析特征、Stage 2 多体物理/接触摩擦/传动解析基准、Stage 3 原子物理历史/遥测契约与现代 UI 架构门禁、Stage 4 快照传感器/确定性软 PLC 多工位搬运基准/多零件隔离 AI 对照与 DPAPI 加密契约 + 独立 Python 解析/RK4 参照 `world_reference.py`/`physics_reference.py` + 黄金 STEP 夹具 `fixtures/festo_eadp_assembly.step`） |
 | `docs/` | 3 份活文档：`ARCHITECTURE.md`、`ROADMAP.md`、`DECISIONS.md` |
 
 本地构建与依赖缓存（均不入 Git）：
@@ -47,15 +47,17 @@ flowchart LR
 | 模块 | 当前已验证的真实能力 | 明确限制与待补齐项（见 [ROADMAP.md](ROADMAP.md)） |
 | :--- | :--- | :--- |
 | **输入与严格 JSON** | RFC 8259 字节级扫描（`strict_json.cpp`），拒绝非有限/下溢数字、重复键（含 Unicode 转义）、非法 UTF-8、控制字符、过深嵌套与 64 位整数回绕 | — |
-| **几何、特征与 CAD 互通（OCCT）** | 局部/自定义工作平面（`xy`/`xz`/`yz`/任意正交基）上的多边形、解析圆、腰形槽及混合直线+圆弧草图拉伸；多边形通切（`cuts_mm`）、通孔/盲孔（`hole`）、槽切（`slot_cut`）、盲腔（`pocket`）、边圆角（`fillet`）与边倒角（`chamfer`）；6-DOF 3D 位姿（$R_z R_y R_x$）；真实工业 STEP 装配导入（保留零件名/层级/无损 B-Rep）与 STEP AP242 / glTF 2.0（`.glb`/`.gltf`）/ STL（二进制与 ASCII）导出；`BRepGProp` 精确质量/质心/惯量积分与平滑曲面网格派生 | 客户端提供一键方块/圆柱/腰槽参数建形、2D 折线/矩形草图及右侧 3D 特征管线编辑；交互式曲线/圆弧草图约束求解留待后续按需深化 |
-| **多零件与 BOM** | 统一多零件 `DesignState::assembly`、永久单调 `part.id` / `conn.id` 发号防复用、批量原子导入（`History::add_parts`）、机架指定、左侧装配大纲树与同版 BOM 表格（严格按加工件/标准件分组、分列种数/件数、缺项“待确认”、示例单列单计） | 尚无多级嵌套子装配节点（当前为扁平多零件装配） |
+| **几何、特征与 CAD 互通（OCCT）** | 局部/自定义工作平面（`xy`/`xz`/`yz`/任意正交基）上的多边形、解析圆、腰形槽及混合直线+圆弧草图拉伸；多边形通切（`cuts_mm`）、通孔/盲孔（`hole`）、槽切（`slot_cut`）、盲腔（`pocket`）、边圆角（`fillet`）与边倒角（`chamfer`）；6-DOF 3D 位姿（$R_z R_y R_x$）；真实工业 STEP 装配导入（保留零件名、实例变换与无损 B-Rep，子装配展开为零件列表）与 STEP AP242 / glTF 2.0（`.glb`/`.gltf`）/ STL（二进制与 ASCII）导出；`BRepGProp` 精确质量/质心/惯量积分与平滑曲面网格派生 | 客户端提供一键方块/圆柱/腰槽参数建形、2D 折线/矩形草图及右侧 3D 特征管线编辑；交互式曲线/圆弧草图约束求解留待后续按需深化 |
+| **多零件与 BOM** | 统一多零件 `DesignState::assembly`、永久单调 `part.id` / `conn.id` 发号防复用、批量原子导入（`History::add_parts`）、机架指定、左侧装配大纲树与同版 BOM 表格（严格按加工件/标准件分组、分列种数/件数、缺项“待确认”、示例单列单计） | 当前为扁平装配，STEP 导出使用统一根节点。材料待确认的 STEP 导入件用标记清楚的临时钢密度估算质量与惯量 |
 | **自由连接与拓扑** | 五类运动副：平面与 3D `fixed`、`revolute`、`prismatic`、`cylindrical`、`spherical`（含任意 3D 轴向与 `limits_mm`/`limits_deg` 行程硬限位）；2D 平面与 3D 6-DOF 空间无量纲雅可比 Eigen `JacobiSVD`/`ColPivHouseholderQR` 秩与冲突定位、迭代 Tarjan 环路检测；改形破坏约束时显式标 `invalid` 并阻断试算；客户端右侧检视器支持全部五类连接与限位可视化创建及 `History` 原子提交 | — |
-| **多体正向动力学（Chrono）** | 双轨求解器：纯平面装配沿用 `SparseQR + HHT` + 精确 `t=0` 初始化；Stage 2 三维引擎（`dynamics_3d.cpp`）解除平面锁，支持双精度 Bullet（`CH_USE_BULLET_DOUBLE=ON`）碰撞与库仑静/动干摩擦、NSC（`chrono_sparse_qr`/`chrono_bb`/`chrono_psor`）与 SMC（`chrono_smc`）双接触模型、OCCT 派生碰撞体（精确 Box/Cylinder/ConvexHull/TriangleMesh）及共副窄相过滤、线性（`ChLinkTSDA`）与无跳变扭转弹簧阻尼、齿轮/同步带/丝杠传动耦合（`ChShaft` + `ChShaftsGear`）、线性推力/阻尼、直流与分段速度-转矩包络电机曲线；支持通过 `History::set_assembly_physics` 原子配置全部物理参数并在无连接开启碰撞时直接试算；光滑 3D 路径执行 3D 半步收敛与能量守恒审计，接触/限位路径诚实核算穿透/限位/副残差；显式 `mode="planar"` 仍严格拦截 3D 倾角与 Z 向重力 | 尚无柔性体/FEA 变形、流体或热耦合 |
-| **可编辑作品存档** | `genesis.work` v1（单件）至 v7（v5 支持无损导入 B-Rep/3D 轮廓特征/工作平面/6-DOF 位姿；v6 承载 Stage 2 接触材质/碰撞体/新运动副/限位/弹簧/耦合/多路驱动与求解器；v7 承载 Stage 4 传感器与软 PLC 控制器）原子写盘，四重 SHA-256 指纹与严格版本/篡改拦截；离线重开从零 OCCT 重建并刷新会话 ID | 跨进程不恢复旧撤销栈（重开后新编辑可正常撤销重做） |
+| **多体正向动力学（Chrono）** | 双轨求解器：纯平面装配沿用 `SparseQR + HHT` + 精确 `t=0` 初始化；Stage 2 三维引擎（`dynamics_3d.cpp`）解除平面锁，支持双精度 Bullet（`CH_USE_BULLET_DOUBLE=ON`）碰撞与库仑静/动干摩擦、NSC（`chrono_sparse_qr`/`chrono_bb`/`chrono_psor`）与 SMC（`chrono_smc`）双接触模型、OCCT 派生碰撞体（精确 Box/Cylinder/ConvexHull/TriangleMesh）及共副窄相过滤、线性（`ChLinkTSDA`）与无跳变扭转弹簧阻尼、齿轮/同步带/丝杠传动耦合（`ChShaft` + `ChShaftsGear`）、线性推力/阻尼、直流与分段速度-转矩包络电机曲线；支持通过 `History::set_assembly_physics` 原子配置全部物理参数并在无连接开启碰撞时直接试算；光滑 3D 执行半步收敛和能量审计。接触/限位路径检查穿透、限位和约束残差，使用显式公差。SMC 使用内部子步并检查无法解释的能量增长；显式 `mode="planar"` 仍严格拦截 3D 倾角与 Z 向重力 | 双系数摩擦使用相对切向速度区分低速静摩擦区与滑动区。SMC 低速保持可能有微量蠕动。当前为刚体模型 |
+| **可编辑作品存档** | `genesis.work` v1（单件）至 v8（v5 支持无损导入 B-Rep/3D 轮廓特征/工作平面/6-DOF 位姿；v6 承载 Stage 2 接触材质/碰撞体/新运动副/限位/弹簧/耦合/多路驱动与求解器；v7 承载传感器与软 PLC，v8 保存已有试算目标和验收条件）原子写盘，对设计、仿真参数、发号表和 v8 验收条件使用独立 SHA-256 指纹与严格版本/篡改拦截；离线重开从零 OCCT 重建并刷新会话 ID | 跨进程不恢复旧撤销栈（重开后新编辑可正常撤销重做） |
 | **桌面客户端（Wicked DX12 + Dear ImGui + ImPlot）** | 现代 CAD/CAE 停靠工作区（`ImGuiWickedBackend` 原生基于 Wicked `GraphicsDevice` DX12 + HLSL6 渲染，零魔改 Wicked）；完整原生 Win32 中文 IME 与高 DPI 全中文 TrueType 字体；顶部菜单与工具栏（STEP/glTF/STL 互通、一键方块/圆柱/腰槽/+草图、Gizmo 切换、运行/暂停/停止/复位、3D/平面与碰撞一键切换）；左侧装配大纲树与同版 BOM 表格；右侧五合一属性检视器（零件属性与 OCCT 只读物性/特征树/碰撞材料、五类连接与限位、驱动/负载/弹簧/传动/求解器、自动化·PLC 传感器与状态机、AI 辅助与隔离对照）；3D 视口交互式平移/旋转 Gizmo（Shift 吸附）；底部 `ImPlot` 实时曲线、实时 PLC 状态/传感器 LED 与诚实诊断栏；旧手写 HUD 与旧单件 `comparison`/`assist` 代码已 100% 清除 | 尚无多视口/剖切视图与 3D 约束可视化拾取向导 |
-| **传感、确定性软 PLC 与多零件 AI 辅助** | 四类物理快照传感器（`joint_position`、`limit_switch` 含滞回、`proximity`、`force_torque` 含 Bullet 实测接触法向力）；固定扫描周期 ZOH 确定性软 PLC（严禁强制位置/速度输出，实测跑通 3D 摩擦“检测→夹持→移栽→制动→释放→完成”工位及低摩擦阴性对照）；多零件工程诊断与隔离 `History` 沙盒 Chrono 对照（`analyze_assembly_diagnostics` / `evaluate_assembly_candidates_isolated`）；原生 WinHTTP TLS + Windows Credential Manager / DPAPI 加密外部 LLM 接入（零明文密钥落盘、人工确认后经 `History` 原子提交） | 当前软 PLC 为顺序状态机/SFC 模型（尚无梯形图图形编辑器与 IEC 61131-3 ST 编译器）；外部 LLM 语义建议依赖用户自行配置端点与网络连通 |
+| **传感、确定性软 PLC 与多零件 AI 辅助** | 四类物理快照传感器（`joint_position`、`limit_switch` 含滞回、`proximity`、`force_torque` 含 Bullet 实测接触法向力）；固定扫描周期 ZOH 确定性软 PLC（严禁强制位置/速度输出，实测跑通 3D 摩擦“检测→夹持→移栽→制动→释放→完成”工位及低摩擦阴性对照）；多零件工程诊断与隔离 `History` 沙盒 Chrono 对照，复用基线目标、公差、时长和重力，按照目标或已验证的物理指标推荐；原生 WinHTTP TLS + Windows Credential Manager / DPAPI 加密外部 LLM 接入（零明文密钥落盘、人工确认后经 `History` 原子提交） | 当前软 PLC 为顺序状态机/SFC 模型（尚无梯形图图形编辑器与 IEC 61131-3 ST 编译器）；外部 LLM 语义建议依赖用户自行配置端点与网络连通 |
 
 ---
+
+装配编辑由完整当前状态生成事务，控制依赖未解除时阻止删除，并列出受影响的传感器、运动副和 PLC 步序。自动验收使用工件实际质心判断到位。远端 CI 运行 Ubuntu 架构门禁、Windows 两项原生构建和无窗回归。DX12 实窗验证在有图形设备的 Windows 环境运行。
 
 ## 4. 开源许可证合规矩阵（零 GPLv3）
 

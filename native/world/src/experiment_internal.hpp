@@ -258,6 +258,10 @@ struct History::State {
         std::vector<SensorSpec> sensors;
         std::optional<ControllerSpec> controller;
         std::size_t geometry_revision = 0;
+
+        void sync_assembly_design();
+        void check_removal_dependencies(std::string_view part_id,
+                                        const std::vector<std::string>& connection_ids) const;
     };
 
     View current;

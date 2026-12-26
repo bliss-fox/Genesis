@@ -1,4 +1,4 @@
-name: Genesis Policy CI
+name: Genesis CI
 
 on:
   push:
@@ -12,7 +12,6 @@ permissions:
 jobs:
   # Lightweight repository invariants (zero GPLv3, HUD CJK warmup, Win32 IME/shutdown
   # wiring, CMake /W4 warnings, and pure-JSON env self-check).
-  # Full OCCT/Chrono/Wicked/DX12 C++ build & headless regression run on Windows x64.
   policy-gates:
     runs-on: ubuntu-latest
     steps:
@@ -23,3 +22,32 @@ jobs:
       - run: pip install pytest
       - name: Run lightweight architecture & policy gates
         run: python -B -m pytest tests/test_architecture_gates.py -p no:cacheprovider -v --tb=short
+
+  windows-native:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install regression dependencies
+        run: python -c "import pathlib, subprocess, sys, tomllib; deps = tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['dependencies']; subprocess.check_call([sys.executable, '-m', 'pip', 'install', *deps])"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            build/world-deps
+            build/viewer-deps
+            !build/viewer-deps/cmake
+          key: native-windows-2022-v1-${{ hashFiles('scripts/build_world.ps1', 'scripts/build_viewer.ps1', 'apps/world_viewer/wicked.props', 'apps/world_viewer/checked_mesh.ps1') }}
+      - name: Check native toolchain
+        run: python -B scripts/check_env.py
+      - name: Build kernel
+        run: .\scripts\build_world.ps1 -Jobs 2
+      - name: Build desktop client
+        run: .\scripts\build_viewer.ps1 -SkipWorld -Jobs 2
+      - name: Run headless regression
+        run: python -B -m pytest tests/ -q -rs -p no:cacheprovider

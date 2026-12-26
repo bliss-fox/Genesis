@@ -40,6 +40,8 @@ struct DiagnosticsBanner {
     std::string state;
     std::string outcome;
     std::string physics_status;
+    std::string target_status;
+    bool target_configured = false;
     std::string drive_status;
     std::string diagnostic;
     std::string error;

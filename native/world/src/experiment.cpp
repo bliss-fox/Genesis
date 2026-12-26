@@ -185,6 +185,8 @@ json serialize_assembly_snapshot(const AssemblySnapshot& s, bool stage2 = false)
         };
         if (stage2) {
             en["spring_j"] = s.spring_energy_j;
+            en["input_work_j"] = s.total_input_work_j;
+            en["dissipated_work_j"] = s.total_dissipated_work_j;
         }
         out["energy"] = std::move(en);
     }
@@ -485,6 +487,10 @@ json run_assembly_impl(
             if (use_stage2) {
                 release_assembly_3d(body_inputs, conns, drive_spec, load_spec, simulation, s2_opts, snapshots, stop, publish_cb);
                 record["backend"]["solver"] = s2_opts.solver_used;
+                if (s2_opts.solver_used == "chrono_smc") {
+                    record["backend"]["substeps"] = s2_opts.contact_substeps;
+                    record["backend"]["internal_step_us"] = simulation.step_ns / (1000.0 * s2_opts.contact_substeps);
+                }
                 record["backend"]["integrator"] =
                     (s2_opts.solver_used == "chrono_sparse_qr") ? "HHT" : "EULER_IMPLICIT_LINEARIZED";
             } else {
@@ -523,7 +529,7 @@ json run_assembly_impl(
 
         json traj = use_stage2
             ? check_assembly_trajectory_stage2(
-                  body_inputs, conns, drive_spec, load_spec, topology, simulation, s2_opts, snapshots, limits, stop)
+                  body_inputs, conns, drive_spec, load_spec, topology, simulation, s2_opts, snapshots, input.value("assembly_limits", json::object()), stop)
             : check_assembly_trajectory(
                   body_inputs, conns, drive_spec, load_spec, topology, simulation, snapshots, limits, stop);
         if (stop.stop_requested()) throw Cancelled{};
@@ -598,7 +604,7 @@ json run_assembly_impl(
         if (traj.contains("unchecked_required_checks")) {
             eval_obj["unchecked_required_checks"] = traj.at("unchecked_required_checks");
         }
-        if (traj_status == "incomplete" && traj.contains("diagnostic")) {
+        if (traj_status != "passed" && traj.contains("diagnostic")) {
             report["diagnostic"] = traj.at("diagnostic");
         }
         report["evaluation"] = std::move(eval_obj);

@@ -175,6 +175,7 @@ int work_archive_format_version(const View& view) {
         if (cp) parts.push_back(cp->part);
     }
     const Simulation sim = parse_simulation(view->input.at("simulation"));
+    if (view->state == DesignState::assembly && view->input.contains("target")) return 8;
     if (assembly_uses_stage4_automation(view->sensors, view->controller)) {
         return 7;
     }
@@ -189,7 +190,8 @@ int work_archive_format_version(const View& view) {
     const bool has_conn_ledger = !view->connections.empty() || !view->issued_connection_ids.empty();
     if (view->state == DesignState::assembly) {
         if (view->drive.has_value() || view->load.has_value()) return 4;
-        return has_conn_ledger ? 3 : 2;
+        if (has_conn_ledger) return 3;
+        return view->input.contains("assembly_limits") ? 8 : 2;
     }
     return has_conn_ledger ? 3 : 1;
 }
@@ -312,14 +314,24 @@ json serialize_work_archive(const View& view, const std::string& work_id,
             const json issued_conn_arr = std::vector<std::string>(all_issued_conns.begin(), all_issued_conns.end());
             doc["issued_connection_ids"] = issued_conn_arr;
             doc["integrity"]["issued_connection_ids_fingerprint"] = fingerprint(issued_conn_arr);
-            if (view->input.contains("assembly_limits"))
-                doc["assembly_limits"] = view->input.at("assembly_limits");
+        }
+        if (fmt_ver == 8) {
+            json criteria = json::object();
+            for (const char* key : {"assembly_limits", "target"}) {
+                if (view->input.contains(key)) criteria[key] = view->input.at(key);
+            }
+            doc["integrity"]["experiment_criteria_fingerprint"] = fingerprint(criteria);
+            for (const auto& [key, value] : criteria.items()) doc[key] = value;
+        } else if (view->input.contains("assembly_limits")) {
+            doc["assembly_limits"] = view->input.at("assembly_limits");
         }
         if (view->input.contains("trajectory_limits"))
             doc["trajectory_limits"] = view->input.at("trajectory_limits");
         return doc;
     }
 
+    if (view->input.contains("target") || view->input.contains("assembly_limits"))
+        throw std::invalid_argument("装配评价目标和限值只能保存在装配作品中");
     const auto& cp = view->single_part();
     json archive_design{{"part", normalize_compiled_part_for_archive(cp)}};
     if (view->state == DesignState::hinged) {
@@ -474,7 +486,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     fields(doc, {"format", "format_version", "work_id", "saved_from_session_id",
                  "saved_revision", "saved_geometry_revision", "saved_part_geometry_revisions",
                  "issued_part_ids", "issued_connection_ids", "units", "design_state",
-                 "design", "simulation", "trajectory_limits", "assembly_limits",
+                 "design", "simulation", "trajectory_limits", "assembly_limits", "target",
                  "provenance", "integrity"});
 
     if (text(doc, "format") != "genesis.work")
@@ -483,8 +495,8 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (!doc.contains("format_version"))
         throw std::invalid_argument("缺少或非法的存档格式版本 format_version");
     const auto fmt_ver = strict_int64(doc.at("format_version"), "format_version");
-    if (fmt_ver < 1 || fmt_ver > 7)
-        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（当前仅支持 v1 / v2 / v3 / v4 / v5 / v6 / v7）", fmt_ver));
+    if (fmt_ver < 1 || fmt_ver > 8)
+        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（支持 v1–v8）", fmt_ver));
 
     const std::string work_id = text(doc, "work_id");
     std::string saved_session;
@@ -539,7 +551,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         throw std::invalid_argument("存档缺少完整性校验 integrity");
     const auto& integrity = doc.at("integrity");
     fields(integrity, {"design_fingerprint", "simulation_fingerprint",
-                       "issued_part_ids_fingerprint", "issued_connection_ids_fingerprint"});
+                       "issued_part_ids_fingerprint", "issued_connection_ids_fingerprint", "experiment_criteria_fingerprint"});
     const std::string expected_dfp = text(integrity, "design_fingerprint");
     const std::string expected_sfp = text(integrity, "simulation_fingerprint");
     if (expected_dfp != fingerprint(design_doc))
@@ -548,10 +560,26 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         throw std::invalid_argument("存档 simulation 指纹校验失败，文件可能已损坏或被篡改");
 
     json sim_wrapper{{"simulation", doc.at("simulation")}};
+    if (fmt_ver == 8) {
+        json criteria = json::object();
+        for (const char* key : {"assembly_limits", "target"}) {
+            if (doc.contains(key)) {
+                if (!doc.at(key).is_object())
+                    throw std::invalid_argument(std::format("v8 存档的 {} 必须为对象", key));
+                criteria[key] = doc.at(key);
+                sim_wrapper[key] = doc.at(key);
+            }
+        }
+        if (criteria.empty() || !integrity.contains("experiment_criteria_fingerprint") ||
+            fingerprint(criteria) != text(integrity, "experiment_criteria_fingerprint"))
+            throw std::invalid_argument("v8 存档缺少有效的试算验收条件或指纹");
+    } else if (doc.contains("target") || integrity.contains("experiment_criteria_fingerprint")) {
+        throw std::invalid_argument("存档的试算目标及验收条件指纹需要 v8");
+    }
     if (doc.contains("trajectory_limits"))
         sim_wrapper["trajectory_limits"] = doc.at("trajectory_limits");
     if (doc.contains("assembly_limits")) {
-        if (fmt_ver < 3 || fmt_ver > 7)
+        if (fmt_ver < 3)
             throw std::invalid_argument(std::format("v{} 存档不支持 assembly_limits 字段", fmt_ver));
         sim_wrapper["assembly_limits"] = doc.at("assembly_limits");
     }
@@ -585,7 +613,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         return out_ids;
     };
 
-    if (fmt_ver == 2 || fmt_ver == 4 || fmt_ver == 7 || ((fmt_ver == 3 || fmt_ver == 5 || fmt_ver == 6) && dstate_str == "assembly")) {
+    if (fmt_ver == 2 || fmt_ver == 4 || fmt_ver >= 7 || ((fmt_ver == 3 || fmt_ver == 5 || fmt_ver == 6) && dstate_str == "assembly")) {
         if (dstate_str != "assembly")
             throw std::invalid_argument(std::format("v{} 存档仅支持 assembly 设计状态，收到：{}", fmt_ver, dstate_str));
         if (fmt_ver == 2) {
@@ -762,7 +790,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
                     parsed_controller = parse_controller_config(
                         design_doc.at("controller"), parsed_conns, parsed_drive, extra_drives, parsed_sensors);
                 }
-                if (!assembly_uses_stage4_automation(parsed_sensors, parsed_controller)) {
+                if (fmt_ver == 7 && !assembly_uses_stage4_automation(parsed_sensors, parsed_controller)) {
                     throw std::invalid_argument(
                         "v7 存档须包含至少一项 Stage 4 传感器或软 PLC 控制器配置（否则请使用 v1–v6 格式）");
                 }
