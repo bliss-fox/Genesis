@@ -374,9 +374,11 @@ WORLD_API nlohmann::json run_handoff_study(const View& view, const nlohmann::jso
 // source labels nor imported measurements qualify as physical verification.
 WORLD_API nlohmann::json describe_handoff_review(
     const View& view, const nlohmann::json& context, const HandoffTrace& trace,
-    const nlohmann::json& questions, const nlohmann::json& observations, std::stop_token stop = {});
+    const nlohmann::json& questions, const nlohmann::json& observations, std::stop_token stop = {},
+    const nlohmann::json* instrument = nullptr);
 WORLD_API nlohmann::json run_handoff_review(const View& view, const nlohmann::json& study,
-                                           const nlohmann::json& observations, std::stop_token stop = {});
+                                           const nlohmann::json& observations, std::stop_token stop = {},
+                                           const nlohmann::json* instrument = nullptr);
 
 // Observe the first opaque solid along a world-Z line on the actual time grid.
 // A through-beam question has no authority to actuate a mechanism or change a work.

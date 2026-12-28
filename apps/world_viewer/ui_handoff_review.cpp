@@ -8,6 +8,72 @@ const char* checked(const json& status) {
     if (status == "failed") return "未达标";
     return "未检";
 }
+
+void measurement_controls(ui::HandoffPanel& panel, const AssemblyTrial& trial,
+                          std::optional<size_t>& seek) {
+    auto& data = *panel.external;
+    if (data.report.at("source").at("kind") != "simulation" ||
+        !ImGui::CollapsingHeader("只测一次，选哪个时刻？")) return;
+    ImGui::TextWrapped("只在两种预测的判断不同时选点。下列初值是示例，请按仪器条件修改。");
+    bool changed = false;
+    if (ImGui::RadioButton("质心 X", !data.velocity) && data.velocity) {
+        data.velocity = false;
+        data.error_bound = 0.25;
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("速度 X", data.velocity) && !data.velocity) {
+        data.velocity = true;
+        data.error_bound = 2.0;
+        changed = true;
+    }
+    const char* unit = data.velocity ? "mm/s" : "mm";
+    ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
+    changed |= ImGui::InputDouble(data.velocity ? "绝对误差 (mm/s)" : "绝对误差 (mm)",
+                                  &data.error_bound, 0, 0, "%.6g");
+    changed |= ImGui::InputScalar("时钟偏差 (us)", ImGuiDataType_S64, &data.timing_us);
+    changed |= ImGui::InputScalar("首个时刻 (us)", ImGuiDataType_S64, &data.first_us);
+    changed |= ImGui::InputScalar("末个时刻 (us)", ImGuiDataType_S64, &data.last_us);
+    changed |= ImGui::InputScalar("候选间隔 (us)", ImGuiDataType_S64, &data.period_us);
+    ImGui::PopItemWidth();
+    if (changed) {
+        data.report.erase("measurement");
+        panel.notice.clear();
+    }
+    if (ImGui::Button("比较可测时刻")) {
+        try {
+            panel.plan_measurement(trial);
+            panel.error.clear();
+            panel.notice.clear();
+        } catch (const std::exception& e) { panel.error = e.what(); }
+    }
+    if (!data.report.contains("measurement")) return;
+    const auto& measurement = data.report.at("measurement");
+    if (measurement.contains("diagnostic"))
+        ImGui::TextWrapped("%s", measurement.at("diagnostic").get_ref<const std::string&>().c_str());
+    if (!measurement.contains("strongest")) return;
+    const auto& best = measurement.at("strongest");
+    const auto time = best.at("time_us").get<std::int64_t>();
+    ImGui::TextWrapped("区间分离 %d / %d    最大间隔 %.6g %s",
+                       measurement.at("separated_count").get<int>(), measurement.at("candidate_count").get<int>(),
+                       best.at("margin").get<double>(), unit);
+    ImGui::TextWrapped("%s %.3f ms", measurement.contains("suggested_us") ? "建议对照" : "最接近分离",
+                       static_cast<double>(time) / 1000);
+    auto range = [&](const char* title, const char* key) {
+        const auto& interval = best.at(key);
+        ImGui::TextWrapped("%s  [%.6g, %.6g] %s", title, interval.at(0).get<double>(),
+                          interval.at(1).get<double>(), unit);
+    };
+    range("本机", "model_interval");
+    range("外部", "external_interval");
+    ImGui::BeginDisabled(trial.stopped || trial.hold_space_mode);
+    if (ImGui::SmallButton("定位到这个时刻")) {
+        panel.chart = data.velocity ? 1 : 0;
+        seek = static_cast<size_t>(time / panel.trace.step_us);
+    }
+    ImGui::EndDisabled();
+    ImGui::TextWrapped("只考虑两条轨迹的离散采样。单点只能区分预测，不能证明整段交接合格。导出复核会保留本次设置。");
+}
 } // namespace
 
 void Client::draw_handoff_review(const AssemblyTrial& trial, std::optional<size_t>& seek) {
@@ -87,6 +153,7 @@ void Client::draw_handoff_review(const AssemblyTrial& trial, std::optional<size_
             ImGui::TextWrapped("本机在此时刻没有采样，无法定位到同一帧。");
         }
     }
+    measurement_controls(p, trial, seek);
     ImGui::TextWrapped("不修改正式判定。重新试算、换工件或改题会移除外部曲线。");
     if (ImGui::Button("导出复核")) {
         try {

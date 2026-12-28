@@ -111,7 +111,7 @@ int wmain(int argc, wchar_t** argv) {
                 "--export-stl <in.json> <out.stl> [--ascii] | --compile-part <part.json> | "
                 "--save-work <in.json> <out.json> [--work-id <id>] | --load-work <work.json> | "
                 "--study-handoff <assembly.json> <questions-or-study.json> [part-id] | "
-                "--review-handoff <assembly.json> <questions-or-study.json> <observations.json> | "
+                "--review-handoff <assembly.json> <questions-or-study.json> <observations.json> [--instrument <file>] | "
                 "--probe-handoff <assembly.json> <probes.json> | "
                 "--compare-handoffs <plan.json> [--row <index>]");
         }
@@ -276,12 +276,13 @@ int wmain(int argc, wchar_t** argv) {
             const auto view = load_view_from_json_arg(argv[2]);
             result = world::run_handoff_beams(view, world::parse_strict_json(read_input_arg(argv[3])));
         } else if (cmd == L"--review-handoff") {
-            if (argc != 5)
-                throw std::invalid_argument("--review-handoff <assembly.json> <questions-or-study.json> <observations.json>");
+            if (argc != 5 && !(argc == 7 && std::wstring_view(argv[5]) == L"--instrument"))
+                throw std::invalid_argument("--review-handoff <assembly.json> <questions-or-study.json> <observations.json> [--instrument <file>]");
             const auto view = load_view_from_json_arg(argv[2]);
             const auto study = world::parse_strict_json(read_input_arg(argv[3]));
             const auto observations = world::parse_strict_json(read_input_arg(argv[4]));
-            result = world::run_handoff_review(view, study, observations);
+            const auto instrument = argc == 7 ? world::parse_strict_json(read_input_arg(argv[6])) : json{};
+            result = world::run_handoff_review(view, study, observations, {}, argc == 7 ? &instrument : nullptr);
         } else if (cmd == L"--study-handoff") {
             if (argc != 4 && argc != 5)
                 throw std::invalid_argument("--study-handoff <assembly.json> <questions-or-study.json> [part-id]");

@@ -110,7 +110,7 @@ file(CONFIGURE OUTPUT runtime_files.inc CONTENT "${manifest}")
 configure_file(cases/start.json "${out}/start.json" COPYONLY)
 foreach(example IN ITEMS handoff-gripper handoff-pusher handoff-spring handoff-carriage handoff-gate handoff-trim
         handoff-short handoff-short-tolerance handoff-catch handoff-catch-early handoff-catch-questions handoff-catch-plan
-        handoff-questions handoff-release-questions handoff-beams handoff-plan handoff-stress handoff-release
+        handoff-questions handoff-release-questions handoff-beams handoff-instrument handoff-plan handoff-stress handoff-release
         handoff-tolerance handoff-pusher-tolerance handoff-trim-tolerance handoff-carriage-tolerance handoff-gate-tolerance)
     configure_file("${repo}/native/world/examples/${example}.json" "${out}/examples/${example}.json" COPYONLY)
 endforeach()

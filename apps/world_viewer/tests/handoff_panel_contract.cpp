@@ -186,7 +186,21 @@ void verify(const fs::path& examples, const fs::path& output) {
     require(panel.external && panel.external->vx.at(551) == 0 && panel.vx.at(551) > 100 &&
             panel.external->report.at("checks").at("preview").at("comparison") == "different" &&
             result.at("status") == "failed", "external observations replaced a model prediction");
+    other["source"]["kind"] = "simulation";
+    panel.attach_observations(trial, other);
+    auto& instrument = *panel.external;
+    instrument.velocity = true;
+    instrument.error_bound = 2;
+    panel.plan_measurement(trial);
+    require(instrument.report.at("measurement").at("status") == "overlap", "one tick is not robust");
+    instrument.timing_us = 0;
+    panel.plan_measurement(trial);
+    require(instrument.report.at("measurement").at("suggested_us") == 551000, "ignored exact clock");
+    instrument.period_us = 0;
+    rejects([&] { panel.plan_measurement(trial); });
+    require(!instrument.report.contains("measurement"), "bad limits retained an old recommendation");
     d.load(questions.at("hold"));
+    rejects([&] { panel.plan_measurement(trial); });
     panel.evaluate(d.rule());
     require(!panel.external, "review leaked to a different question");
     panel.attach_observations(trial, other);

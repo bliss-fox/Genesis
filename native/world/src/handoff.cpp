@@ -392,7 +392,8 @@ json handoff_questions(const json& document, std::int64_t step_us) {
     return questions;
 }
 
-static json solve_study(const View& view, const json& study, const json* observations, std::stop_token stop) {
+static json solve_study(const View& view, const json& study, const json* observations, std::stop_token stop,
+                        const json* instrument = nullptr) {
     if (!view || !view_is_assembly(view)) throw std::invalid_argument("交接探索仅支持装配");
     const auto id = text(study, "part_id");
     if (!view_has_part_id(view, id)) throw std::invalid_argument("交接探索找不到工件 " + id);
@@ -409,7 +410,7 @@ static json solve_study(const View& view, const json& study, const json* observa
         return !stop.stop_requested();
     }, stop);
     const auto context = handoff_run_context(report);
-    if (observations) return describe_handoff_review(view, context, trace, questions, *observations, stop);
+    if (observations) return describe_handoff_review(view, context, trace, questions, *observations, stop, instrument);
     return describe_handoff_study(view, context, trace, questions, stop);
 }
 
@@ -417,8 +418,9 @@ json run_handoff_study(const View& view, const json& study, std::stop_token stop
     return solve_study(view, study, nullptr, stop);
 }
 
-json run_handoff_review(const View& view, const json& study, const json& observations, std::stop_token stop) {
-    return solve_study(view, study, &observations, stop);
+json run_handoff_review(const View& view, const json& study, const json& observations,
+                        std::stop_token stop, const json* instrument) {
+    return solve_study(view, study, &observations, stop, instrument);
 }
 
 json handoff_run_context(const json& report) {

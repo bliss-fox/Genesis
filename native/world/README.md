@@ -46,6 +46,30 @@ $e = '.\native\world\examples'
 - **光束。** `--probe-handoff` 用 [probes](examples/handoff-beams.json) 中的 XY 和 `scan_us` 复核位置触发题，可在同一文件提供 `handoff` 替代试读条件。沿世界 Z 方向用 OCCT 对装配原始实体求交，所有零件都挡光。光路初始须畅通。对每个能在求解网格表示的扫描相位找第一次遮挡，只有指定工件单独触发才能进入计时。比较 `reference` 和各 `probes.<位置>.phases`。擦边或相切会标记未检。无光斑、延时滤波、有限光程或控制反馈。
 - **外部读数。** `--review-handoff <装配> <问题或试读> <外部读数>` 重新计算当前预测，核对同一 `experiment_fingerprint` 与 `part_id`。外部 JSON 需包含 `format="genesis.handoff.observations"`、`format_version=1`、`point="world_com"`、`time_zero="trial_start"`、`step_us`、`source`（`kind` 取 `simulation`、`measurement`、`example` 之一，另有 `name`、`run_id`）和 `samples`。每帧给出 `time_us`、三分量 `com_mm` 和 `velocity_mm_s`。首尾对齐且步长互为整数倍。复核同时列出各自采样、共同采样、到达时差和各分量峰值偏差。程序不认证自报来源。
 
+### 只做一次测量
+
+给 `--review-handoff` 追加 `--instrument <仪器.json>`。使用[仪器示例](examples/handoff-instrument.json)时，所载问题中应有 `forward_37`。若换题，同时改 `question`。位置通道为 `x_mm`，速度通道为 `vx_mm_s`。`error_bound` 为该通道的双侧绝对误差上界，`timing_us` 为双侧时钟偏差上界。单位与采样时刻均按试算启动事件和世界坐标质心约定。
+
+在 `first_us` 至 `last_us` 间每隔 `period_us` 取一个可测时刻，含两端。周期必须整除时段长度，候选时刻、周期和时钟偏差都应落在共同采样网格，偏差窗口不能超出原轨迹。两条曲线各自保留窗口内原始采样，包括更细步长上的中间帧。仪器初值为假设。只保证所列模型、时钟和已计算样本下的区分能力。
+
+| `measurement.status` | 怎样处理 |
+| --- | --- |
+| `separated` | 建议在 `suggested_us` 对照。两条带误差的闭区间见 `strongest`。间隔相同优先选最早时刻 |
+| `overlap` | 无法保证区分。即便最有利时刻，两条区间仍有交集 |
+| `same_outcome` | 对本题判断一致。若只在意这个判断，不必为这对预测安排测量 |
+| `sampling_sensitive` | 改变采样本身会改变判断，先核对时间网格 |
+| `not_checked` | 缺少完整校核或第二份仿真。不得据此安排时刻 |
+
+导出复核文件后，可以将它和标准库[单点核对脚本](../../scripts/handoff_reading.py)交给接手人。生成模板会拒绝覆盖已有文件。首列绑定原报告字节，重新格式化报告也会失配。来源、时钟同步和仪器误差均为使用者声明。只有在相同工况下按约定时刻测量、真实误差上界不大于预设值时才可使用。
+
+```powershell
+python scripts/handoff_reading.py review.json reading.csv --template
+# 填入 kind、run_id、instrument_id、timing_bound_us、value_bound、value 后再核对。
+python scripts/handoff_reading.py review.json reading.csv
+```
+
+`kind` 取 `example` 或 `measurement`，前者只用于练习。`compatible_with` 指单点落入的预测区间。空列表表示两套都不吻合。脚本始终保留 `handoff_status=not_checked`，不能用这一点代替整段试验。详见 [ADR-037](../../docs/DECISIONS.md#adr-037)。
+
 ### 独立复算
 
 以下是耗时较长的显式审计，使用全新输出目录，不覆盖旧报告。矩阵脚本从每个示例输入重建工况，再用原始刚体快照独立判读。光束脚本借助 NumPy 和 STEP 回读的完整长方体，逐相位对照 OCCT，限于 P1c 和 P7 示例。
@@ -58,6 +82,12 @@ $audit = Join-Path $env:TEMP ("Genesis-audit-" + [guid]::NewGuid().ToString("N")
 ```
 
 需要第二接触模型时，可在独立的 Python 环境中安装 `pytest`、`numpy` 和 `mujoco==3.17.0`，执行 `python tests\verify_handoff_mujoco.py --mode grid --out <新目录>`。另有 `selected`、`gap`、`refine`、`catch` 四组，各用新目录。脚本通过 OCCT 重建的原始质量、惯量和 STEP 回读几何生成 MJCF。采用独立的接触响应、显式成对滑动摩擦和有限驱动。法向恢复、静滑转换与行程限位的数值模型不等价，接触时间参数未经标定。它们适合发现分歧，不构成实测验证。各组有重叠，不累加为可靠性样本。程序、常规测试和 JSON 复核均不依赖 MuJoCo。
+
+完成 `selected` 与 `refine` 两组后，用 NumPy 逐窗独立核对选点、跨接触参数和步长比较 P1c 的偏快端点。输出保留两组预测的包络、所有相反结论配对与未分离项。
+
+```powershell
+python tests/verify_handoff_measurements.py --selected <selected目录> --refine <refine目录> --out <新目录>
+```
 
 ### 独立 C++ 契约自测
 

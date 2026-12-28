@@ -14,6 +14,10 @@ C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0
 
 **Try the handoff.** Open C5 on the right of the empty workbench, then use the Trial menu to try E and L with the same incoming part. Can it keep moving through inspection and still stop in the next station?
 
+**如果只读一个数。** 在“试验 → 工件交接”的复核页载入另一套仿真，填入仪器误差，看看两份预测最容易在哪一帧区分。若只允许一次试制，还要把其他工况放回去[再核对一次](docs/ROADMAP.md#如果只允许读一个数)。
+
+**One reading.** Compare a second simulation in the review panel and enter the instrument limits. Check whether the suggested time still distinguishes the other plausible predictions.
+
 我想让人从空白工作台出发，亲手造出引擎开发者从未预设的机器——移动一个支点、改变零件尺寸、增加约束或调整负载，都由真实几何与多体物理给出诚实反馈。
 
 I want people to start from an empty workbench and build mechanisms the engine’s authors never anticipated—where every edit to geometry, joints, drives, or loads is governed by real physics rather than scripted templates.

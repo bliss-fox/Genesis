@@ -1,0 +1,9 @@
+{
+  "question": "forward_37",
+  "channel": "vx_mm_s",
+  "first_us": 20000,
+  "last_us": 900000,
+  "period_us": 1000,
+  "timing_us": 1000,
+  "error_bound": 2
+}

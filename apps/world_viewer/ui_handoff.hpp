@@ -44,8 +44,13 @@ struct BeamReview {
 };
 
 struct ExternalReadings {
-    json report;
+    json report, observations;
     std::vector<double> time_ms, x, y, z, vx, speed;
+    // Hypothetical instrument settings, kept with this pair of traces only.
+    bool velocity = false;
+    std::int64_t first_us{}, last_us{}, period_us{}, timing_us{};
+    double error_bound = 0.25;
+    json instrument() const;
 };
 
 struct HandoffPanel {
@@ -73,7 +78,8 @@ struct HandoffPanel {
     std::vector<double> time_ms, x, y, z, vx, speed, primary_force, spring_mj;
     void sync_trace(const AssemblyTrial& trial);
     void evaluate(const json& rule);
-    void attach_observations(const AssemblyTrial& trial, const json& observations);
+    void attach_observations(const AssemblyTrial& trial, json observations);
+    void plan_measurement(const AssemblyTrial& trial);
 };
 
 struct HandoffComparison {

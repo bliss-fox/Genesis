@@ -1,6 +1,7 @@
 // Imported data is evidence about a prediction, never a replacement simulation,
 // control signal, or source of truth about the physical status of a design.
 #include "experiment_internal.hpp"
+#include <deque>
 
 namespace world {
 namespace {
@@ -73,10 +74,116 @@ json deviations(const HandoffTrace& model, const HandoffTrace& external, std::st
     }
     return peaks;
 }
+
+// Candidate centers lie on the common clock. Keep every original sample in
+// each uncertainty window, including faster readings between common ticks.
+struct Band {
+    double low, high;
+};
+
+struct MovingBand {
+    const HandoffTrace& trace;
+    bool velocity;
+    std::size_t next = 0;
+    std::deque<std::size_t> minima, maxima;
+
+    double value(std::size_t i) const {
+        const auto& s = trace.samples[i];
+        return velocity ? s.velocity_mm_s[0] : s.com_mm[0];
+    }
+
+    Band at(Time left, Time right, double error, std::stop_token stop) {
+        while (!minima.empty() && trace.samples[minima.front()].time_us < left) minima.pop_front();
+        while (!maxima.empty() && trace.samples[maxima.front()].time_us < left) maxima.pop_front();
+        next = std::max(next, static_cast<std::size_t>(left / trace.step_us));
+        for (; next < trace.samples.size() && trace.samples[next].time_us <= right; ++next) {
+            if (stop.stop_requested()) throw Cancelled{};
+            const auto x = value(next);
+            while (!minima.empty() && value(minima.back()) >= x) minima.pop_back();
+            while (!maxima.empty() && value(maxima.back()) <= x) maxima.pop_back();
+            minima.push_back(next);
+            maxima.push_back(next);
+        }
+        const double lo = value(minima.front()), hi = value(maxima.front());
+        if (error == 0) return {lo, hi};
+        // Round outwards. Touching closed bands cannot distinguish predictions.
+        constexpr auto inf = std::numeric_limits<double>::infinity();
+        const Band range{std::nextafter(lo - error, -inf), std::nextafter(hi + error, inf)};
+        if (!std::isfinite(range.low) || !std::isfinite(range.high))
+            throw std::invalid_argument("仪器误差范围超出有效数值");
+        return range;
+    }
+};
+
+json plan_reading(const json& limits, const json& review, const HandoffTrace& model,
+                  const HandoffTrace& external, std::stop_token stop) {
+    fields(limits, {"question", "channel", "first_us", "last_us", "period_us", "timing_us", "error_bound"});
+    const auto question = text(limits, "question");
+    const auto channel = text(limits, "channel");
+    if (!review.at("checks").contains(question)) throw std::invalid_argument("指定的测量问题不存在");
+    if (channel != "x_mm" && channel != "vx_mm_s") throw std::invalid_argument("只能测工件质心 X 或速度 X");
+    const auto first = strict_int64(limits.at("first_us"), "first_us");
+    const auto last = strict_int64(limits.at("last_us"), "last_us");
+    const auto period = strict_int64(limits.at("period_us"), "period_us");
+    const auto timing = strict_int64(limits.at("timing_us"), "timing_us");
+    const double error = number(limits.at("error_bound"), "error_bound");
+    const auto grid = std::max(model.step_us, external.step_us);
+    const auto end = model.samples.back().time_us;
+    if (error < 0 || timing < 0 || first < timing || first > last || last > end || timing > end - last ||
+        period <= 0 || period > end || first % grid || timing % grid || period % grid || (last - first) % period)
+        throw std::invalid_argument("误差须非负，首末候选时刻须按周期对齐，时钟偏差窗口须在两条轨迹的共同网格内");
+
+    json out{{"instrument", limits}, {"point", "world_com"}, {"time_zero", "trial_start"},
+             {"basis", "sampled_values_only"}, {"status", "not_checked"}};
+    const auto& check = review.at("checks").at(question);
+    if (review.at("source").at("kind") != "simulation") {
+        out["diagnostic"] = "试前对照需要第二份预测。实测或示例读数不能当作独立预测";
+    } else if (check.at("comparison") == "not_checked") {
+        out["diagnostic"] = "所选问题未完整校核";
+    } else if (check.at("sampling_sensitive") == true) {
+        out["status"] = "sampling_sensitive";
+        out["diagnostic"] = "改变采样步长会改变结论，先统一采样";
+    } else if (check.at("comparison") == "same") {
+        out["status"] = "same_outcome";
+        out["diagnostic"] = "两种预测对本题判断一致。仅为区分这项判断，可以先不测";
+    } else {
+        MovingBand local{model, channel == "vx_mm_s"}, other{external, channel == "vx_mm_s"};
+        double best = -std::numeric_limits<double>::infinity();
+        Time winner = 0, separated = 0;
+        Band model_band{}, external_band{};
+        for (Time t = first; t <= last; t += period) {
+            if (stop.stop_requested()) throw Cancelled{};
+            const auto a = local.at(t - timing, t + timing, error, stop);
+            const auto b = other.at(t - timing, t + timing, error, stop);
+            const double gap = std::max(a.low - b.high, b.low - a.high);
+            if (!std::isfinite(gap)) throw std::invalid_argument("预测间隔超出有效数值");
+            if (gap > 0) ++separated;
+            if (gap <= best) continue;
+            best = gap;
+            winner = t;
+            model_band = a;
+            external_band = b;
+        }
+        out["candidate_count"] = 1 + (last - first) / period;
+        out["separated_count"] = separated;
+        out["strongest"] = {{"time_us", winner}, {"margin", best},
+            {"model_interval", {model_band.low, model_band.high}},
+            {"external_interval", {external_band.low, external_band.high}}};
+        if (separated) {
+            out["status"] = "separated";
+            out["suggested_us"] = winner;
+        } else {
+            out["status"] = "overlap";
+            out["diagnostic"] = "所有候选时刻的预测区间均相交。当前精度无法保证区分两种预测";
+        }
+    }
+    return out;
+}
 } // namespace
 
 json describe_handoff_review(const View& view, const json& context, const HandoffTrace& trace,
-                             const json& questions, const json& observations, std::stop_token stop) {
+                             const json& questions, const json& observations, std::stop_token stop,
+                             const json* instrument) {
     auto fresh = describe_handoff_study(view, context, trace, questions, stop);
     json report{
         {"format", "genesis.handoff.review"}, {"format_version", 1}, {"part_id", trace.part_id},
@@ -86,6 +193,8 @@ json describe_handoff_review(const View& view, const json& context, const Handof
     };
     if (fresh.at("status") != "completed") {
         report["diagnostic"] = fresh.at("diagnostic");
+        if (instrument)
+            report["measurement"] = {{"status", "not_checked"}, {"diagnostic", fresh.at("diagnostic")}};
         return report;
     }
     const auto external = read_observations(observations, trace, text(fresh, "experiment_fingerprint"), stop);
@@ -130,6 +239,7 @@ json describe_handoff_review(const View& view, const json& context, const Handof
     report["different_on_common_grid"] = changed;
     if (incomplete) report["diagnostic"] = "至少一项问题覆盖不足，不能给出完整核对结论";
     else report["status"] = "completed";
+    if (instrument) report["measurement"] = plan_reading(*instrument, report, trace, external, stop);
     return report;
 }
 } // namespace world

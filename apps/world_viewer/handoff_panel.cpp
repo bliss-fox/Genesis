@@ -183,7 +183,13 @@ void HandoffPanel::evaluate(const json& rule) {
     last_rule = rule;
 }
 
-void HandoffPanel::attach_observations(const AssemblyTrial& trial, const json& observations) {
+json ExternalReadings::instrument() const {
+    return {{"question", "preview"}, {"channel", velocity ? "vx_mm_s" : "x_mm"},
+            {"first_us", first_us}, {"last_us", last_us}, {"period_us", period_us},
+            {"timing_us", timing_us}, {"error_bound", error_bound}};
+}
+
+void HandoffPanel::attach_observations(const AssemblyTrial& trial, json observations) {
     external.reset();
     if (!trial.has_complete_measurements() || trial.source != source.lock() || trial.id != run_id ||
         trial.generation != generation || trace.part_id != draft.part_id || last_rule != draft.rule())
@@ -191,6 +197,10 @@ void HandoffPanel::attach_observations(const AssemblyTrial& trial, const json& o
     ExternalReadings data;
     data.report = world::describe_handoff_review(trial.source, trial.context, trace,
                                                 {{"preview", last_rule}}, observations);
+    data.period_us = data.report.at("common_step_us").get<std::int64_t>();
+    data.timing_us = trace.samples.back().time_us >= 2 * data.period_us ? data.period_us : 0;
+    data.first_us = data.timing_us;
+    data.last_us = trace.samples.back().time_us - data.timing_us;
     for (const auto& sample : observations.at("samples")) {
         data.time_ms.push_back(sample.at("time_us").get<double>() / 1000);
         const auto& position = sample.at("com_mm");
@@ -201,7 +211,20 @@ void HandoffPanel::attach_observations(const AssemblyTrial& trial, const json& o
         data.vx.push_back(velocity.at(0).get<double>());
         data.speed.push_back(std::hypot(data.vx.back(), velocity.at(1).get<double>(), velocity.at(2).get<double>()));
     }
+    data.observations = std::move(observations);
     external = std::move(data);
+}
+
+void HandoffPanel::plan_measurement(const AssemblyTrial& trial) {
+    if (!external) throw std::invalid_argument("请先载入另一份预测");
+    external->report.erase("measurement");
+    if (!trial.has_complete_measurements() || trial.source != source.lock() || trial.id != run_id ||
+        trial.generation != generation || trace.part_id != draft.part_id || last_rule != draft.rule())
+        throw std::invalid_argument("当前工件或题目已改变，请先重新复核");
+    const auto instrument = external->instrument();
+    auto fresh = world::describe_handoff_review(trial.source, trial.context, trace, {{"preview", last_rule}},
+                                                external->observations, {}, &instrument);
+    external->report["measurement"] = std::move(fresh.at("measurement"));
 }
 
 HandoffComparison::HandoffComparison(world::HandoffPlanPtr source)
