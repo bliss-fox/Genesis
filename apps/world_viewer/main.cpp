@@ -934,6 +934,7 @@ int Client::run(HINSTANCE instance) {
     auto base = fs::path(path_buffer).parent_path();
     exe_dir = base;
     std::optional<fs::path> explicit_input;
+    bool test_no_system_cjk_font = false;
     session = std::format("{}-{}", std::chrono::system_clock::now().time_since_epoch().count(),
                           GetCurrentProcessId());
     work_id = "work-" + session;
@@ -948,6 +949,7 @@ int Client::run(HINSTANCE instance) {
         else if (arg == L"--slow-ms" && i + 1 < argc) slow_ms = std::stoi(argv[++i]);
         else if (arg == L"--delay-result-ms" && i + 1 < argc) delay_result_ms = std::stoi(argv[++i]);
         else if (arg == L"--assist" && i + 1 < argc) { ++i; } // Deprecated Stage 3 no-op for CLI compatibility
+        else if (arg == L"--test-no-system-cjk-font") test_no_system_cjk_font = true;
         else if (arg == L"--test-drag") test_drag = true;
         else if (arg == L"--test-hold-first-build") test_hold_first_build = true;
         else if (arg == L"--test-hold-first-result") test_hold_first_result = true;
@@ -966,7 +968,7 @@ int Client::run(HINSTANCE instance) {
         else throw std::runtime_error("Usage: Genesis.exe [input.json] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json] [--delay-result-ms N]");
     }
     LocalFree(argv);
-    if (!trace && (test_drag || test_build_delay_ms || test_build_fail || test_build_fail_once ||
+    if (!trace && (test_no_system_cjk_font || test_drag || test_build_delay_ms || test_build_fail || test_build_fail_once ||
                    test_hold_first_build || test_hold_first_result ||
                    test_build_fail_at || test_gpu_partial_fail_at || test_undo_partial ||
                    test_gpu_prep_fail_at || test_publish_abort_at || test_persist_notice))
@@ -1018,7 +1020,7 @@ int Client::run(HINSTANCE instance) {
         throw std::runtime_error("Missing or invalid Wicked HLSL6 shaders");
     wi::backlog::Lock();
     wi::physics::SetEnabled(false);
-    if (!ui_backend.init(h, graphicsDevice.get(), base / "shaders" / "hlsl6", canvas.GetDPIScaling())) {
+    if (!ui_backend.init(h, graphicsDevice.get(), base, canvas.GetDPIScaling(), test_no_system_cjk_font)) {
         throw std::runtime_error("Failed to initialize Dear ImGui / ImPlot DX12 UI backend");
     }
     stage4_ui.init();
@@ -1074,6 +1076,7 @@ int Client::run(HINSTANCE instance) {
                              {"wicked", wi::version::GetVersionString()}, {"sample_mode", sample_mode},
                              {"design_state", design_state_name()}, {"startup_ms", startup_ms},
                              {"ui_backend", "imgui_docking_implot_dx12"},
+                             {"font_source", ui_backend.font_source()},
                              {"test_drag", test_drag}, {"gpu", graphicsDevice->GetAdapterName()},
                              {"api", "DX12"}, {"vsync", swapChain.desc.vsync},
                              {"slow_ms", slow_ms}, {"delay_result_ms", delay_result_ms},

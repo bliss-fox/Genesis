@@ -17,9 +17,11 @@ public:
     ImGuiWickedBackend(const ImGuiWickedBackend&) = delete;
     ImGuiWickedBackend& operator=(const ImGuiWickedBackend&) = delete;
 
-    bool init(HWND hwnd, wi::graphics::GraphicsDevice* device, const std::filesystem::path& shader_dir, float dpi_scale);
+    bool init(HWND hwnd, wi::graphics::GraphicsDevice* device, const std::filesystem::path& runtime_dir,
+              float dpi_scale, bool skip_system_cjk_font);
     void shutdown();
     bool is_initialized() const { return initialized_; }
+    const char* font_source() const { return font_source_; }
 
     // Call from Win32 WndProc before application input handling.
     LRESULT wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
@@ -39,6 +41,7 @@ private:
     bool initialized_ = false;
     HWND hwnd_ = nullptr;
     wi::graphics::GraphicsDevice* device_ = nullptr;
+    const char* font_source_ = "";
     ImVector<ImWchar> glyph_ranges_; // ImGui retains the range data with its font configuration.
     wi::graphics::Shader vs_;
     wi::graphics::Shader ps_;

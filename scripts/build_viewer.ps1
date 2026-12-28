@@ -38,6 +38,25 @@ function Invoke-ViewerTool([string]$Program) {
     if ($LASTEXITCODE -ne 0) { throw "$Program exited with code $LASTEXITCODE" }
 }
 
+function Get-ViewerAsset([string]$File, [string]$Url, [string]$Sha256) {
+    if (Test-Path -LiteralPath $File -PathType Leaf) {
+        if ((Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash -ne $Sha256) {
+            throw "SHA256 mismatch for cached viewer asset $File"
+        }
+        return
+    }
+    $Download = Join-Path ([IO.Path]::GetTempPath()) "genesis-viewer-$([guid]::NewGuid()).part"
+    try {
+        Invoke-ViewerTool curl.exe -fSL --retry 3 --retry-all-errors -o $Download $Url
+        if ((Get-FileHash -LiteralPath $Download -Algorithm SHA256).Hash -ne $Sha256) {
+            throw "SHA256 mismatch for $Url"
+        }
+        Move-Item -LiteralPath $Download -Destination $File
+    } finally {
+        if (Test-Path -LiteralPath $Download) { Remove-Item -LiteralPath $Download }
+    }
+}
+
 if (!$SkipWorld) { & "$PSScriptRoot\build_world.ps1" -Jobs $Jobs }
 $VsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $Vs = Invoke-ViewerTool $VsWhere -latest -products '*' -version '[17.0,18.0)' `
@@ -61,6 +80,12 @@ try {
     # Ninja and CMake must agree on the localized MSVC /showIncludes prefix.
     $CodePage = Get-ItemPropertyValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage' -Name ACP
     [Console]::OutputEncoding = [Text.Encoding]::GetEncoding([int]$CodePage)
+    # Noto Sans CJK SC Regular 2.004 and its original SIL OFL 1.1 license.
+    $NotoCjk = 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78'
+    Get-ViewerAsset 'NotoSansCJKsc-Regular.otf' "$NotoCjk/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf" `
+        '2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b'
+    Get-ViewerAsset 'NotoSansCJK-OFL.txt' "$NotoCjk/LICENSE" `
+        '6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2'
     if (!(Test-Path 'wicked/.git')) {
         Invoke-ViewerTool git.exe -c http.version=HTTP/1.1 clone --depth 1 --filter=blob:none --sparse `
             --branch v0.72.156 https://github.com/turanszkij/WickedEngine.git wicked

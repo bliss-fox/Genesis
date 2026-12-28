@@ -36,7 +36,7 @@ std::filesystem::path find_cjk_font_path() {
     const std::filesystem::path fonts_dir = std::filesystem::path(win_dir) / L"Fonts";
     for (const wchar_t* candidate : {L"msyh.ttc", L"Deng.ttf", L"simhei.ttf", L"simsun.ttc"}) {
         const auto p = fonts_dir / candidate;
-        if (std::filesystem::exists(p)) return p;
+        if (std::filesystem::is_regular_file(p)) return p;
     }
     return {};
 }
@@ -48,7 +48,7 @@ ImGuiWickedBackend::~ImGuiWickedBackend() {
 }
 
 bool ImGuiWickedBackend::init(HWND hwnd, wi::graphics::GraphicsDevice* device,
-                              const std::filesystem::path& shader_dir, float dpi_scale) {
+                              const std::filesystem::path& runtime_dir, float dpi_scale, bool skip_system_cjk_font) {
     if (initialized_) return true;
     if (!hwnd || !device) return false;
     hwnd_ = hwnd;
@@ -63,36 +63,44 @@ bool ImGuiWickedBackend::init(HWND hwnd, wi::graphics::GraphicsDevice* device,
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.IniFilename = nullptr; // deterministic clean dock layout per session
 
-    ImGui_ImplWin32_Init(hwnd_);
-
-    // Load system Chinese TrueType font at native DPI pixel height for sharp text
-    // while keeping ImGui coordinates 1:1 with Win32 physical client pixels.
+    // Rasterize the Chinese UI font at native DPI in Win32 physical client pixels.
     const float clamped_dpi = std::clamp(dpi_scale, 1.0f, 3.0f);
     const float font_px = std::clamp(std::round(16.0f * clamped_dpi), 15.0f, 36.0f);
-    const auto cjk_path = find_cjk_font_path();
-    ImFontConfig fcfg{};
-    fcfg.OversampleH = 2;
-    fcfg.OversampleV = 2;
-    fcfg.PixelSnapH = true;
-    if (!cjk_path.empty()) {
-        const auto u8 = cjk_path.u8string();
-        std::string utf8_path(reinterpret_cast<const char*>(u8.data()), u8.size());
-        ImFontGlyphRangesBuilder ranges;
-        ranges.AddRanges(io.Fonts->GetGlyphRangesChineseFull());
-        ranges.AddChar(0x2192); // Right arrow used in PLC transition diagnostics.
-        ranges.BuildRanges(&glyph_ranges_);
-        io.Fonts->AddFontFromFileTTF(utf8_path.c_str(), font_px, &fcfg, glyph_ranges_.Data);
+    ImFontGlyphRangesBuilder ranges;
+    ranges.AddRanges(io.Fonts->GetGlyphRangesChineseFull());
+    ranges.AddChar(0x2192); // Right arrow used in PLC transition diagnostics.
+    glyph_ranges_.clear();
+    ranges.BuildRanges(&glyph_ranges_);
+
+    const auto load_font = [&](const std::filesystem::path& path, int oversample) {
+        if (path.empty()) return false;
+        const auto u8 = path.u8string();
+        const std::string utf8_path(reinterpret_cast<const char*>(u8.data()), u8.size());
+        ImFontConfig config{};
+        config.OversampleH = oversample;
+        config.OversampleV = oversample;
+        config.PixelSnapH = true;
+        ImFont* font = io.Fonts->AddFontFromFileTTF(utf8_path.c_str(), font_px, &config, glyph_ranges_.Data);
+        if (font && io.Fonts->Build() && font->FindGlyphNoFallback(u'删') && font->FindGlyphNoFallback(0x2192))
+            return true;
+        io.Fonts->Clear();
+        return false;
+    };
+    const auto system_font = skip_system_cjk_font ? std::filesystem::path{} : find_cjk_font_path();
+    // The bundled font uses native-size sampling to keep the full CJK atlas compact.
+    if (load_font(system_font, 2)) {
+        font_source_ = "system_cjk";
+    } else if (load_font(runtime_dir / "fonts" / "NotoSansCJKsc-Regular.otf", 1)) {
+        font_source_ = "bundled_cjk";
     } else {
-        io.Fonts->AddFontDefault(&fcfg);
+        shutdown();
+        throw std::runtime_error("Cannot load Chinese UI font (fonts/NotoSansCJKsc-Regular.otf)");
     }
 
     apply_cad_theme(clamped_dpi);
 
-    if (!load_shaders_and_pso(shader_dir)) {
-        shutdown();
-        return false;
-    }
-    if (!upload_font_atlas()) {
+    if (!load_shaders_and_pso(runtime_dir / "shaders" / "hlsl6") || !upload_font_atlas() ||
+        !ImGui_ImplWin32_Init(hwnd_)) {
         shutdown();
         return false;
     }
@@ -123,6 +131,7 @@ void ImGuiWickedBackend::shutdown() {
     initialized_ = false;
     hwnd_ = nullptr;
     device_ = nullptr;
+    font_source_ = "";
 }
 
 LRESULT ImGuiWickedBackend::wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
