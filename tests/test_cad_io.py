@@ -79,6 +79,8 @@ def test_step_export_and_reimport_roundtrip(tmp_path: Path) -> None:
     assert exp["part_count"] == 12
     assert exp["byte_size"] > 10_000
     assert exported_step.is_file()
+    header = exported_step.read_bytes().split(b"ENDSEC;", 1)[0]
+    assert b"FILE_SCHEMA" in header and b"AP242_MANAGED_MODEL_BASED_3D_ENGINEERING" in header
 
     imp2 = run_cli("--import-step", str(exported_step))
     assert imp2["part_count"] == 12

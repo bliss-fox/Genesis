@@ -7,6 +7,7 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
+#include <DESTEP_Parameters.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -403,9 +404,6 @@ CadExportResult export_step_file(const View& view, const std::filesystem::path& 
     std::lock_guard<std::mutex> lock(g_occt_io_mutex);
     ScopedSilenceOcctStdout silence;
     try {
-        Interface_Static::SetCVal("write.step.schema", "AP242DIS");
-        Interface_Static::SetCVal("write.step.unit", "MM");
-
         Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
         Handle(TDocStd_Document) doc;
         app->NewDocument("MDTV-XCAF", doc);
@@ -436,7 +434,12 @@ CadExportResult export_step_file(const View& view, const std::filesystem::path& 
         STEPCAFControl_Writer writer;
         writer.SetNameMode(true);
         writer.SetColorMode(true);
-        if (!writer.Transfer(doc, STEPControl_AsIs))
+        // The first STEP operation in a fresh process may precede registration
+        // of Interface_Static keys. Bind the schema to this transfer explicitly.
+        DESTEP_Parameters params;
+        params.WriteSchema = DESTEP_Parameters::WriteMode_StepSchema_AP242DIS;
+        params.WriteUnit = UnitsMethods_LengthUnit_Millimeter;
+        if (!writer.Transfer(doc, params, STEPControl_AsIs))
             throw std::runtime_error("OCCT STEPCAFControl_Writer transfer failed");
 
         const auto tmp = make_temp_sibling(path, ".step");
