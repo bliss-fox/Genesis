@@ -349,6 +349,14 @@ void Client::draw_linkage() {
                 if (ImGui::MenuItem(name)) load_linkage_file(exe_dir/"examples"/filename);
             }
             ImGui::Separator();
+            const auto swing=[&](const char* name,const char* file) {
+                if (!ImGui::MenuItem(name) || !load_linkage_file(exe_dir/"examples"/file)) return;
+                p.swing_window_us=1300000;
+                p.notice="按 F5 连续运行 3.9 秒。分三段查看，再试试逐帧换起点。";
+            };
+            swing("摆幅   /   第二段还能摆到吗？","linkage-swing.json");
+            swing("改稿   /   增加力矩，C 下降 1 mm","linkage-swing-revised.json");
+            ImGui::Separator();
             const auto relay=[&](const char* name, const char* file, const char* note) {
                 if (!ImGui::MenuItem(name) || !load_linkage_file(exe_dir/"examples"/file)) return;
                 if (!load_linkage_file(exe_dir/"examples"/"linkage-route.json")) return;

@@ -16,7 +16,7 @@ from linkage_layout import limits, proposed_trial
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "native/world/examples"
 ENGINE = ROOT / "build/world/world_release.exe"
-EXAMPLE_NAMES = ("ink", "start", "branch", "relay", "quick", "echo", "bored")
+EXAMPLE_NAMES = ("ink", "start", "branch", "relay", "quick", "echo", "bored", "swing", "swing-revised")
 MAX_BYTES = 64 * 1024 * 1024
 
 
@@ -139,6 +139,8 @@ def observation(study, times):
     result["time"] = select(trajectory, "step_us", "steps", "end_us")
     result["example"] = study["sketch"]["example"]
     m = study.get("measurement", {})
+    if "swing" in m:
+        result["swing"] = m["swing"]
     if "tracer" in m:
         pen = m["tracer"]
         result["tracer"] = select(pen, "marker", "status")
@@ -231,7 +233,7 @@ def pen_report(comparison):
 TOOLS = {
     "genesis_inspect": ("Read input before predicting motion. Reproduce a selected study first. "
                         "Optional window checks the first N later strokes on that study only.", ("window",)),
-    "genesis_observe": ("Run the sketch. Optionally measure an angle band or a virtual pen at exact samples.",
+    "genesis_observe": ("Run the sketch. Measure angular passages, output swing per window, or a virtual pen at exact samples.",
                         ("measurement", "times_us")),
     "genesis_compare": ("Compare pin offsets at two matched damping values, optionally with twice the duration.",
                         ("pin", "offsets_mm", "test_damping_nm_s_per_rad", "double_duration", "minimum_change_deg")),

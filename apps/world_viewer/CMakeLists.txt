@@ -119,6 +119,7 @@ file(CONFIGURE OUTPUT runtime_files.inc CONTENT "${manifest}")
 configure_file(cases/start.json "${out}/start.json" COPYONLY)
 foreach(example IN ITEMS linkage-ink linkage-start linkage-branch linkage-measure linkage-probe linkage-stroke linkage-slide
         linkage-relay linkage-route linkage-quick linkage-echo linkage-window linkage-next linkage-bored
+        linkage-swing linkage-swing-revised linkage-swing-window
         handoff-gripper handoff-pusher handoff-spring handoff-carriage handoff-gate handoff-trim
         handoff-short handoff-short-tolerance handoff-catch handoff-catch-early handoff-catch-questions handoff-catch-plan
         handoff-questions handoff-release-questions handoff-beams handoff-instrument handoff-plan handoff-stress handoff-release

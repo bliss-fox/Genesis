@@ -13,9 +13,10 @@ void require_same(const json& archived, const json& regenerated, std::string_vie
 }
 
 json reproduce_measurement(const LinkageRun& run, const json& readings, std::stop_token stop) {
-    fields(readings,{"tracer","passages","stroke"});
+    fields(readings,{"tracer","passages","stroke","swing"});
     json query = json::object();
     json invalid_time;
+    if (readings.contains("swing")) query["swing_window_us"]=readings.at("swing").at("window_us");
     if (readings.contains("tracer")) query["tracer"]=readings.at("tracer").at("marker");
     if (readings.contains("stroke")) query["stroke"]=readings.at("stroke").at("question");
     if (readings.contains("passages")) {

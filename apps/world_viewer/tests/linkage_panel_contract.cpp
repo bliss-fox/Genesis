@@ -561,6 +561,18 @@ void check_same_route(LinkagePanel& p, const fs::path& folder) {
     p.load(bored);
     require(!p.dirty() && p.prepared && p.sketch.document()==bored, "drilling reopen");
     check_drilled_view(p);
+    p.split_swing(650000);
+    const auto segmented=p.study();
+    require(segmented.at("measurement").at("swing")==p.swing &&
+            p.swing.at("windows").size()==2 && p.swing.at("rolling").at("start_count")==1626,
+            "desktop split lost a boundary");
+    rejects([&]{ p.split_swing(650001); });
+    require(p.study()==segmented,"off-grid window replaced a valid one");
+    p.load(segmented);
+    wait_for(p);
+    require(p.swing_window_us==650000 && p.study()==segmented,"reopening lost the swing question");
+    p.split_swing(0);
+    require(!p.study().at("measurement").contains("swing"),"disabling the window still exported it");
     auto fewer = p.sketch;
     fewer.erase_bar(1);
     require(fewer.stack->layers.size()==3 && fewer.stack->layers.back()==1, "removed wrong plate");

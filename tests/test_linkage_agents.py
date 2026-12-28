@@ -136,6 +136,11 @@ def test_observe_actual_frames_or_diagnose():
         assert data["original_evaluation"]["target_status"] == "failed"
         assert first["pen_mm"] == pytest.approx([137.5, 12.5])
         assert last["time_us"] == 40000 and last["pen_mm"] == data["tracer"]["last"]["xy_mm"]
+        split = rpc.tool("genesis_observe", sketch=s, measurement={"swing_window_us": 20000})
+        assert split["status"] == "completed" and split["swing"]["finding"] == "missed"
+        assert split["swing"]["rolling"]["start_count"] == 51
+        assert split["swing"]["windows"][1]["from_us"] == 20000
+        rpc.tool("genesis_observe", fail=True, sketch=s, measurement={"swing_window_us": 401})
         for times in ([1], [40400], [-1], [True], [0]*9):
             rpc.tool("genesis_observe", fail=True, sketch=s, times_us=times)
         rpc.tool("genesis_observe", fail=True, sketch=dict(s, steps=0))

@@ -1,0 +1,8 @@
+{
+  "name": "genesis_observe",
+  "arguments": {
+    "source": "swing",
+    "measurement": {"swing_window_us": 1300000},
+    "times_us": [0, 1300000, 2600000, 3900000]
+  }
+}

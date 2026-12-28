@@ -198,3 +198,22 @@ $a = "build\hole-choice\Evidence"
 `--circle` 接受可复验的完整试笔记录和配套时间问题。可自定正半径与 5 至 120 度间能整除 360 的整数步距。只替换位移列表，笔位和问题保留。零度指向 +X，角度从 +X 逆时针增加。点圆周上的标记，或选「下一处需复查的方向」，再选经过次序与步长，定位真实峰值。「本次读数的链接」定位到同一组、支点、经过次序及步长。完整原件在 `Evidence`。
 
 本例 72 个方向分 9 组，另有共用原位。8 mm 稿在 69 个方向的两档采样都满足，145° 的第一次、160° 和 190° 的第二次有分歧。400 μs 的包围帧横偏峰值分别约 0.250810、0.253802 和 0.251952 mm，200 μs 的判定均在带内。圆周统计不计原位。其余半径、点之间、实际间隙与负载尚无结论。
+
+<a id="swing"></a>
+
+## 给同一段运动换计时起点
+
+先运行[分段摆幅问题](../native/world/examples/ask-swing.json)。生成离线手记后打开 `build/swing-review/index.html`。选 36 mN·m，逐段看，再移动金色时段，点「定位最小摆幅」。还可以点低点和高点查看对应姿态。参考[原例与改稿](LINKAGE.md#swing)。
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+& $py scripts\linkage_lab.py native\world\examples\ask-swing.json --out build\swing-question
+& $py scripts\linkage_swing.py --examples --out build\swing-review
+& $py tests\verify_linkage_swing.py build\swing-review --replay
+.\build\world\world_release.exe --linkage native\world\examples\linkage-swing.json --measure native\world\examples\linkage-swing-window.json
+```
+
+- MCP 的 `genesis_observe` 支持 `source` 为 `swing` 或 `swing-revised`，也可提供自己的草图。给 `measurement` 增加 `"swing_window_us":1300000`。传入的正整数必须落在实际采样点上，时长不超过整段，最多 64 段，末尾不足一段也占一个名额。
+- 先看 `simulation_status`、`original_evaluation`。测量完成用 `swing.status=measured` 表示。固定时刻分段看 `swing.finding` 和 `windows`。逐帧换起点看 `rolling.finding`、`below_count`、`start_count` 和 `worst`。只有样本内达到最低摆幅才有 `within_samples`。缺目标为 `no_target`。末段太短时整组固定分段报 `not_checked`，保留已测时段和滑窗完整的读数。
+- 每个完整窗口都包含两端。相同角度取最早时刻。首个累计跨度达到最低要求的真实样本记为 `first_reached_us`。输入功、吸收功和输入角变化均按窗口端点相减。分段不替代输入单向性、完整往返、节拍或实机要求。
+- 给脚本传入 1 至 6 份草图路径和 `--window-us`，可选 `--half-step`。对照图仅允许坐标与输入扭矩不同。双步长保留时长，要求原步长为偶数微秒，减半后步数也要在引擎支持范围。若某份轨迹不可用，脚本拒绝发布这一组回放。各档均保留原始记录，不能用有利结果覆盖未检。

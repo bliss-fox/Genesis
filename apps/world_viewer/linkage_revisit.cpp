@@ -82,6 +82,7 @@ void LinkagePanel::restore(world::LinkageReview verified) {
         high = limits.at(1).get<double>();
         from = timing_doc.at("from_us").get<int>()/sketch.step_us;
     }
+    if (readings.contains("swing")) swing_window_us=readings.at("swing").at("window_us").get<int>();
     retrace();
     measure();
     select_page(Page::trace);

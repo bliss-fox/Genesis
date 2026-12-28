@@ -5,6 +5,8 @@ C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0
 
 **从一个支点开始。** 直接在启动画布上点两下，画出一根杆，按 F5 松手试一试。把笔尖拖到别处，看看会画出什么。也可以打开「试试示例 → 画笔」，在「对照」页先猜挪动支座的结果。[第一次动手](docs/LINKAGE.md) · [桌面操作](apps/world_viewer/README.md#linkage)
 
+**摆过一次，能一直摆下去吗？** 在「试试示例 → 摆幅」按 F5。全程达标，最后一段只摆了约 0.05°。试着[把扭矩调高，改变计时起点](docs/LINKAGE.md#swing)，再与「改稿」比较。
+
 **Start with a pin.** Draw your own mechanism, run it with F5, then move a virtual pen along any bar. Try the pen example and predict how moving a support changes its reach under two loads.
 
 **能走出 30 mm 的直线吗？** 在「画笔」示例中点「直线 → 试算并找直线」。只用前半段选择笔位，后半段复查。再把支点 D 挪 0.05 mm，看看哪里最先越界。[试试这个问题](docs/LINKAGE.md#stroke)

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Genesis · 逐段摆幅</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header><div class="wrap bar">
+<a class="brand" href="#top" aria-label="Genesis 首页"><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><path d="M6 23 15 6 28 17 18 27Z" stroke="currentColor" stroke-width="3" fill="none"/><g stroke="currentColor" stroke-width="2.5" fill="var(--paper)"><circle cx="6" cy="23" r="4"/><circle cx="15" cy="6" r="4"/><circle cx="28" cy="17" r="4"/><circle cx="18" cy="27" r="4"/></g><circle cx="15" cy="6" r="2.7" fill="var(--ember)"/></svg>GENESIS</a>
+<span class="edition">实验手记 <b>07</b></span>
+<nav><a href="#compare">两种问法</a><a href="#take">带走记录</a></nav>
+</div></header>
+<main id="top" class="wrap">
+<noscript>请在本地浏览器中启用 JavaScript，或直接查看 Evidence 中的原生记录。</noscript>
+<section class="lead">
+<div><div class="slug" id="origin"></div><h1>摆过一次，能一直摆下去吗？</h1></div>
+<p id="lead"></p>
+</section>
+<div class="row picker"><div id="designs" class="options" role="group" aria-label="选择草图和扭矩"></div>
+<div id="step" class="switch" role="group" aria-label="选择步长"></div></div>
+<section class="scope">
+<div class="instrument">
+<div class="strip"><span id="source" class="signal"></span><b class="mono" id="time"></b></div>
+<div class="stage"><canvas id="view" aria-label="各杆逐帧端点的平面投影"></canvas><span id="tip">虚线标出所选时段的两个极值位置</span></div>
+<div class="trace"><canvas id="plot" aria-label="整段输出角与可移动时间窗"></canvas>
+<div class="read"><span>0 ms</span><span>拖动金色区域平移时间窗</span><span id="end"></span></div></div>
+<div class="transport">
+<div class="read"><span>窗内回放</span><span id="reading"></span></div>
+<div class="timeline"><button id="play" aria-label="播放所选时段">▶</button>
+<button id="prev" class="icon" aria-label="上一帧">‹</button>
+<input type="range" id="cursor" min="0" value="0" aria-label="所选时段逐帧回放">
+<button id="next" class="icon" aria-label="下一帧">›</button>
+<button id="speed" class="glass">0.5 ×</button></div></div>
+</div>
+<div class="card range">
+<div class="row"><strong id="scopeTitle">所选时段的摆幅</strong><span id="verdict"></span></div>
+<div class="value"><strong id="span"></strong><span id="margin"></span></div>
+<div id="extrema"><button id="low"></button><button id="high"></button></div>
+<div class="row"><span class="caption">时段起点</span><strong id="when" class="mono"></strong></div>
+<input type="range" aria-label="时段起点" id="start" min="0" value="0">
+<div id="slices" role="group" aria-label="依次查看整段或末段"></div>
+<div class="row split"><strong>逐帧换起点</strong><button id="weak" class="text">定位最小摆幅　↗</button></div>
+<p id="summary" aria-live="polite"></p>
+<div id="mobility"><canvas id="variation" aria-label="各起点的样本摆幅"></canvas></div>
+<p class="caption" id="hint"></p></div>
+</section>
+<section id="compare" class="section">
+<div class="sec-head"><div><div class="slug">01　／　把起点也当成变量</div>
+<h2>每次都从零开始计时，会漏掉什么？</h2></div>
+<p>先从零依次分段，再从每个能量满一段的采样帧重新计时。机器连续运动，边界帧两侧共用。点行首可回到那份记录。</p></div>
+<div id="matrix"></div>
+<p class="caption">全程目标由原题决定。分段只比较输出角最大值减最小值和原题的最低摆幅，不要求回到起点。未设摆幅要求时只读数。这里没有检查帧间、完整往返、稳态或寿命。</p>
+</section>
+<section class="section" id="take">
+<div class="sec-head"><div><div class="slug">02　／　同一份记录</div><h2>换支点，还是换力矩？</h2></div>
+<p id="specs"></p></div>
+<div class="files carry"><p id="drawing"></p>
+<div class="filegrid"><a id="sketch" href="#" download>可编辑草图　↓</a><a id="record" href="#" download>完整逐帧记录　↓</a>
+<a href="Evidence/question.json" download>分段问题　↓</a></div></div>
+<details id="bom"><summary>同版清单</summary><div id="parts"></div></details>
+<p class="caption">平面图只画采样杆端与转轴。是否可加工、能否安装以及会不会碰撞，需要另做检查。样本达到要求并不证明真实电机能持续提供给定力矩。</p>
+</section>
+<footer><b>GENESIS</b><span id="caseId"></span><a class="text" href="#top">回到上方 ↑</a></footer>
+</main>
+<script id="data" type="application/json">/*MOTION*/</script>
+<script>/*SCRIPT*/</script>
+</body></html>

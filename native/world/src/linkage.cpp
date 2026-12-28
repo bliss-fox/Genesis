@@ -2,6 +2,7 @@
 // connections. No named machine, kinematic prescription or special solver.
 #include "experiment_internal.hpp"
 #include "linkage_internal.hpp"
+#include <deque>
 
 namespace world {
 namespace {
@@ -419,10 +420,103 @@ json measure_linkage_passages(const LinkageRun& run, double low, double high, Ti
     return result;
 }
 
+namespace {
+// Slide the same width one sample at a time. Keep equal extrema so ties
+// pick the earliest real sample. Each index enters and leaves once.
+json rolling_swing(const std::vector<LinkageFrame>& samples, Index width, double minimum,
+                   std::stop_token stop) {
+    std::deque<Index> low, high;
+    Index missed=0, start=0, min_at=0, max_at=0;
+    double smallest=0;
+    for (Index i=0; i<samples.size(); ++i) {
+        if (stop.stop_requested()) throw Cancelled{};
+        const double a=samples[i].output_deg;
+        while (!low.empty() && samples[low.back()].output_deg>a) low.pop_back();
+        while (!high.empty() && samples[high.back()].output_deg<a) high.pop_back();
+        low.push_back(i);
+        high.push_back(i);
+        if (i<width) continue;
+        const auto from=i-width;
+        if (low.front()<from) low.pop_front();
+        if (high.front()<from) high.pop_front();
+        const auto& lo=samples[low.front()];
+        const auto& hi=samples[high.front()];
+        const double span=hi.output_deg-lo.output_deg;
+        if (span<minimum) ++missed;
+        if (i==width || span<smallest) {
+            smallest=span;
+            start=from;
+            min_at=low.front();
+            max_at=high.front();
+        }
+    }
+    json worst{{"from_us",samples[start].time_us},{"through_us",samples[start+width].time_us},
+        {"min_us",samples[min_at].time_us},{"min_deg",samples[min_at].output_deg},
+        {"max_us",samples[max_at].time_us},{"max_deg",samples[max_at].output_deg},{"span_deg",smallest}};
+    return {{"start_count",samples.size()-width},{"worst",std::move(worst)},
+        {"below_count",missed},{"finding",minimum<=0 ? "no_target" : missed ? "missed" : "within_samples"}};
+}
+
+// Closed intervals share the actual boundary sample. The original target
+// covers the whole experiment. This separate question measures each window
+// without resetting the state or treating an angular span as a full cycle.
+json swing_windows(const LinkageRun& run, Time width, std::stop_token stop) {
+    const auto& sketch=run.report.at("sketch");
+    const Time dt=sketch.at("step_us").get<Time>();
+    const Time end=dt*sketch.at("steps").get<Time>();
+    const double minimum=sketch.value("min_swing_deg",0.);
+    if (width<=0 || width>end || width%dt)
+        throw std::invalid_argument("摆幅窗口须为正、落在实际采样点并且不超过记录时长");
+    if ((end+width-1)/width>64)
+        throw std::invalid_argument("摆幅窗口最多 64 段，含末尾不足一段的部分");
+    json result{{"window_us",width},{"basis","sample_extrema"},{"min_swing_deg",minimum},
+        {"windows",json::array()},{"status","not_checked"},{"finding","not_checked"}};
+    if (run.report.at("status")!="completed" || run.frames.size()!=static_cast<Index>(end/dt)+1) {
+        result["diagnostic"]=run.report.value("diagnostic","需要物理校核通过的完整记录");
+        return result;
+    }
+    result["rolling"]=rolling_swing(run.frames,static_cast<Index>(width/dt),minimum,stop);
+    bool missed=false;
+    for (Time start=0; start<end; start+=width) {
+        if (stop.stop_requested()) throw Cancelled{};
+        const Time finish=std::min(end,start+width);
+        const auto& first=run.frames.at(static_cast<Index>(start/dt));
+        const auto& last=run.frames.at(static_cast<Index>(finish/dt));
+        auto lo=&first, hi=&first;
+        Time reached=-1;
+        for (Time i=start/dt; i<=finish/dt; ++i) {
+            const auto& frame=run.frames.at(static_cast<Index>(i));
+            if (frame.output_deg<lo->output_deg) lo=&frame;
+            if (frame.output_deg>hi->output_deg) hi=&frame;
+            if (minimum>0 && reached<0 && hi->output_deg-lo->output_deg>=minimum) reached=frame.time_us;
+        }
+        const bool complete=finish-start==width;
+        auto& row=result.at("windows").emplace_back(json{
+            {"from_us",start},{"through_us",finish},{"sample_count",(finish-start)/dt+1},
+            {"min_us",lo->time_us},{"min_deg",lo->output_deg},{"max_us",hi->time_us},{"max_deg",hi->output_deg},
+            {"span_deg",hi->output_deg-lo->output_deg},{"input_change_deg",last.input_deg-first.input_deg},
+            {"input_work_j",last.input_j-first.input_j},{"absorbed_j",last.absorbed_j-first.absorbed_j},
+            {"finding",!complete?"not_checked":minimum<=0?"no_target":reached>=0?"within_samples":"missed"}});
+        if (!complete) {
+            row["diagnostic"]="末段不足给定时长，仅列出已有样本，未作完整窗口判定";
+            result["diagnostic"]="记录含不完整的末段，请另看各段";
+            return result;
+        }
+        if (reached>=0) row["first_reached_us"]=reached;
+        else if (minimum>0) missed=true;
+    }
+    result["status"]="measured";
+    result["finding"]=minimum<=0 ? "no_target" : missed ? "missed" : "within_samples";
+    return result;
+}
+} // namespace
+
 json measure_linkage(const LinkageRun& run, const json& query, std::stop_token stop) {
     if (stop.stop_requested()) throw Cancelled{};
-    fields(query, {"band_deg", "from_us", "tracer", "stroke"});
+    fields(query, {"band_deg", "from_us", "tracer", "stroke", "swing_window_us"});
     json answer = json::object();
+    if (query.contains("swing_window_us"))
+        answer["swing"]=swing_windows(run,strict_int64(query.at("swing_window_us"),"swing_window_us"),stop);
     if (query.contains("band_deg")) {
         const auto band = coordinates<2>(query.at("band_deg"), "band_deg");
         answer["passages"] = measure_linkage_passages(run, band[0], band[1],
@@ -446,7 +540,7 @@ json measure_linkage(const LinkageRun& run, const json& query, std::stop_token s
         }
     }
     if (query.contains("stroke")) answer["stroke"] = measure_linkage_stroke(run,query.at("stroke"),stop);
-    if (answer.empty()) throw std::invalid_argument("请选择角区计时、杆上标记或直线行程");
+    if (answer.empty()) throw std::invalid_argument("请选择分段摆幅、角区计时、杆上标记或直线行程");
     return answer;
 }
 

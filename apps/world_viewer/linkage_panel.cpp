@@ -187,6 +187,7 @@ void LinkagePanel::load(json doc) {
     fraction = .55;
     low = 10;
     high = 35;
+    swing_window_us=0;
     fit = true;
     drawing = sketch.points.empty();
     page = Page::draw;
@@ -273,6 +274,7 @@ void LinkagePanel::refresh() {
     solid.source.reset();
     solid.isolate();
     bom = timing = {};
+    swing = {};
     interference = {};
     problem.clear();
     notice.clear();
@@ -414,6 +416,7 @@ void LinkagePanel::start(Task purpose) {
         ink.clear();
         stroke.clear();
         timing = {};
+        swing = {};
         cursor = from = 0;
         playhead = 0;
         if (page != Page::stroke) select_page(Page::trace);
@@ -559,11 +562,27 @@ void LinkagePanel::suggest_band() {
     if (suggested_band && suggested_band->at(0)>=suggested_band->at(1)) suggested_band.reset();
 }
 
+void LinkagePanel::split_swing(int width_us) {
+    const auto width=width_us==0 ? run.frames.back().time_us : width_us;
+    auto next=world::measure_linkage(run,{{"swing_window_us",width}});
+    swing=std::move(next.at("swing"));
+    swing_window_us=width_us;
+    swing_ms=width*.001;
+    highlight_worst=false;
+}
+
 void LinkagePanel::measure() {
     timing_error.clear();
     timing = {};
     suggest_band();
     if (run.frames.empty()) return;
+    if (swing.empty()) {
+        try { split_swing(swing_window_us); }
+        catch (const std::invalid_argument& e) {
+            notice=std::string("时间设置已改变，原分段未检。")+e.what();
+            split_swing(0);
+        }
+    }
     try {
         timing = world::measure_linkage_passages(run, low, high, run.frames.at(from).time_us);
     } catch (const std::exception& e) {
@@ -790,6 +809,7 @@ json LinkagePanel::study() const {
         q["band_deg"] = {low, high};
         q["from_us"] = run.frames.at(from).time_us;
     }
+    if (swing_window_us>0) q["swing_window_us"]=swing_window_us;
     out["measurement"] = world::measure_linkage(run, q);
     if (!stroke.result.empty()) out["measurement"]["stroke"] = stroke.result;
     if (!stroke.tested.empty()) out["stroke_test"] = stroke.tested;
