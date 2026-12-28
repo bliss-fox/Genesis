@@ -62,6 +62,11 @@ void Client::pointer_down(HWND h, POINT pos) {
         if (hit == Overlay::export_cad) { export_cad_dialog(h); return; }
     }
     if (!any_trial_active() && creation_pointer_down(h, pos, hit, click)) return;
+    if (hit == Overlay::connection_label) {
+        ui_selected_conn_id = viewport.overlay_tag_at(x, y);
+        inspector_tab = 1;
+        return;
+    }
     edit_error.clear();
     if (hit != Overlay::none) {
         if (hit == Overlay::label && world::view_has_hinge(design)) number_entry(h,0);
@@ -75,7 +80,7 @@ void Client::pointer_down(HWND h, POINT pos) {
         const bool is_dbl = !sample_mode && !any_trial_active() && !connection_ui_active() && !power_load_ui_active() &&
             !last_click_part_id.empty() && viewport.selected == last_click_part_id && dt_ms >= 0 && dt_ms <= 350 &&
             (float(std::abs(pos.x - last_click_pos.x) + std::abs(pos.y - last_click_pos.y)) <= dbl_tol);
-        active_part_id = viewport.selected;
+        select_part(viewport.selected, "viewport");
         last_click_part_id = viewport.selected;
         last_click_time = click;
         last_click_pos = pos;
@@ -516,6 +521,10 @@ bool Client::publish_geometry(const world::PreparedPartCommit& prepared, const c
     retire("previous");
     viewport.clear_preview(graphicsDevice.get());
     viewport.clearance();
+    if (!ui_selected_conn_id.empty()) {
+        const auto cids = world::view_connection_ids(design);
+        if (std::ranges::find(cids, ui_selected_conn_id) == cids.end()) ui_selected_conn_id.clear();
+    }
     if (!world::view_has_part(design)) {
         active_part_id.clear();
         viewport.selected.clear();

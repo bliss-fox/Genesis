@@ -1,5 +1,6 @@
 #include "client.hpp"
-#include <imgui_internal.h>
+#include "ui_labels.hpp"
+#include <misc/cpp/imgui_stdlib.h>
 #include <algorithm>
 #include <utility>
 #include <array>
@@ -53,20 +54,9 @@ bool draw_connection_row(const json& connection, const std::string& id, bool sel
     const std::string label = std::format("{}{}  {}  (A: {} / B: {})",
         invalid ? "[失效] " : "", id, conn_type_cn(connection.value("type", "")),
         connection.value("part_a_id", ""), connection.value("part_b_id", ""));
-    const float wrap_width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-    const ImVec2 text_position = ImGui::GetCursorScreenPos();
-    const float height = ImGui::CalcTextSize(label.c_str(), nullptr, false, wrap_width).y;
-
-    // Keep the full wrapped row selectable with the native widget.
-    ImGui::PushID(static_cast<int>(ImHashData(id.data(), id.size())));
-    const bool pressed = ImGui::Selectable("##connection", selected, ImGuiSelectableFlags_None, ImVec2(0.0f, height));
-    ImGui::PopID();
-    if (ImGui::IsItemVisible()) {
-        const ImU32 color = invalid ? ImGui::GetColorU32(ImVec4(1.0f, 0.45f, 0.42f, 1.0f))
-                                    : ImGui::GetColorU32(ImGuiCol_Text);
-        ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), text_position, color,
-                                           label.c_str(), nullptr, wrap_width);
-    }
+    if (invalid) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.42f, 1.0f));
+    const bool pressed = ui::wrapped_row("##connection", id, label, selected);
+    if (invalid) ImGui::PopStyleColor();
     return pressed;
 }
 
@@ -417,7 +407,7 @@ void Client::draw_menu_and_toolbar() {
     ImGui::PopStyleVar(2);
 }
 
-void Client::draw_left_outline_and_bom() {
+void Client::draw_left_outline_and_bom(const json& bom) {
     if (!ImGui::Begin("装配大纲与 BOM")) {
         ImGui::End();
         return;
@@ -436,7 +426,6 @@ void Client::draw_left_outline_and_bom() {
             const std::string frame_id = world::view_frame_part_id(design);
             const std::string sel_pid = resolved_active_part_id();
             const auto part_ids = world::view_part_ids(design);
-            const auto bom = world::view_assembly_bom(design, sample_mode);
 
             if (ImGui::CollapsingHeader(std::format("零件列表 ({})", part_ids.size()).c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
                 for (const auto& pid : part_ids) {
@@ -444,14 +433,12 @@ void Client::draw_left_outline_and_bom() {
                     const bool is_frame = (pid == frame_id);
                     const bool is_sel = (pid == sel_pid);
                     const std::string label = std::format(
-                        "{}{}  [{}]##part_{}",
+                        "{}{}  [{}]",
                         is_frame ? "[机架] " : "",
                         meta.name.empty() ? pid : meta.name,
-                        meta.category,
-                        pid);
-                    if (ImGui::Selectable(label.c_str(), is_sel)) {
+                        meta.category);
+                    if (ui::wrapped_row("##part", pid, label, is_sel)) {
                         select_part(pid, "outline_tree");
-                        inspector_tab = 0;
                     }
                 }
                 ImGui::Spacing();
@@ -503,9 +490,9 @@ void Client::draw_left_outline_and_bom() {
         // - Missing category/number/qty explicitly displayed as "待确认" (never summed as 0)
         // - Example/demo data separated and explicitly badged "示例"
         if (ImGui::BeginTabItem("同版 BOM")) {
-            const auto bom = world::view_assembly_bom(design, sample_mode);
+            const auto selected_id = resolved_active_part_id();
             const std::string bom_ver = bom.value("bom_version", std::string("待确认"));
-            ImGui::Text("BOM 版本：%s", bom_ver.c_str());
+            ImGui::TextWrapped("BOM 版本：%s", bom_ver.c_str());
             ImGui::Separator();
 
             auto render_bom_section = [&](const char* sec_key, const char* title, bool is_example_sec) {
@@ -523,7 +510,7 @@ void Client::draw_left_outline_and_bom() {
                 } else {
                     ImGui::TextColored(ImVec4(0.45f, 0.88f, 0.82f, 1.0f), "%s", title);
                 }
-                ImGui::Text("汇总：%d 种 · %d 件  |  计划用量：%s", sec_kinds, sec_inst, sec_plan.c_str());
+                ImGui::TextWrapped("汇总：%d 种 · %d 件  |  计划用量：%s", sec_kinds, sec_inst, sec_plan.c_str());
 
                 if (!sec.contains("groups") || !sec.at("groups").is_array()) return;
                 for (const auto& g : sec.at("groups")) {
@@ -531,43 +518,52 @@ void Client::draw_left_outline_and_bom() {
                     const int gk = g.value("kind_count", 0);
                     const int gi = g.value("instance_count", 0);
                     const std::string gp = g.value("planned_qty_display", std::string("待确认"));
-                    const std::string hdr = std::format("{}  ({} 种 · {} 件 | 计划 {})##bom_{}_{}",
-                                                        cat, gk, gi, gp, sec_key, cat);
+                    const std::string hdr = std::format("{}  ({} 种 · {} 件)##bom_{}_{}", cat, gk, gi, sec_key, cat);
                     if (ImGui::TreeNodeEx(hdr.c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth)) {
+                        ImGui::TextWrapped("计划用量：%s", gp.c_str());
                         if (g.contains("rows") && g.at("rows").is_array() && !g.at("rows").empty()) {
                             const std::string tid = std::format("##bom_tbl_{}_{}", sec_key, cat);
-                            if (ImGui::BeginTable(tid.c_str(), 4,
+                            const float em = ImGui::GetFontSize();
+                            const bool compact = ImGui::GetContentRegionAvail().x < 18.0f * em;
+                            if (ImGui::BeginTable(tid.c_str(), compact ? 1 : 4,
                                                   ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
                                                   ImGuiTableFlags_SizingStretchProp)) {
-                                ImGui::TableSetupColumn("名称", ImGuiTableColumnFlags_WidthStretch, 1.3f);
-                                ImGui::TableSetupColumn("编号", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-                                ImGui::TableSetupColumn("计划", ImGuiTableColumnFlags_WidthFixed, 54.0f);
-                                ImGui::TableSetupColumn("实例", ImGuiTableColumnFlags_WidthFixed, 42.0f);
-                                ImGui::TableHeadersRow();
+                                if (compact) {
+                                    ImGui::TableSetupColumn("名称与数量", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+                                } else {
+                                    ImGui::TableSetupColumn("名称", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+                                    ImGui::TableSetupColumn("编号", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+                                    ImGui::TableSetupColumn("计划", ImGuiTableColumnFlags_WidthFixed, 3.5f * em);
+                                    ImGui::TableSetupColumn("实例", ImGuiTableColumnFlags_WidthFixed, 2.5f * em);
+                                    ImGui::TableHeadersRow();
+                                }
                                 for (const auto& r : g.at("rows")) {
                                     const std::string rname = r.value("name", std::string("待确认"));
                                     const std::string rnum = r.value("part_number", std::string("待确认"));
                                     const std::string rplan = r.value("planned_qty_display", std::string("待确认"));
                                     const int rinst = r.value("instance_count", 0);
                                     const bool pending = (cat == "待确认" || rnum == "待确认" || rplan == "待确认");
-                                    std::string first_pid;
-                                    if (r.contains("part_ids") && r.at("part_ids").is_array() && !r.at("part_ids").empty()) {
-                                        first_pid = r.at("part_ids").at(0).get<std::string>();
-                                    }
+                                    const auto& ids = r.at("part_ids");
+                                    const bool row_sel = std::find(ids.begin(), ids.end(), selected_id) != ids.end();
                                     ImGui::TableNextRow();
                                     ImGui::TableSetColumnIndex(0);
                                     if (pending) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.35f, 1.0f));
-                                    const bool row_sel = (!first_pid.empty() && first_pid == resolved_active_part_id());
-                                    if (ImGui::Selectable(std::format("{}##row_{}_{}", rname, sec_key, first_pid).c_str(),
-                                                          row_sel, ImGuiSelectableFlags_SpanAllColumns)) {
-                                        if (!first_pid.empty()) select_part(first_pid, "bom_table");
+                                    const auto label = compact
+                                        ? std::format("{}\n编号：{}\n计划：{}  实例：{}", rname, rnum, rplan, rinst)
+                                        : rname;
+                                    if (ui::wrapped_row("##bom", r.at("row_key").get_ref<const std::string&>(), label,
+                                                        row_sel, ImGuiSelectableFlags_SpanAllColumns,
+                                                        compact ? 0.0f : ui::column_height(1, rnum)) && !ids.empty()) {
+                                        select_part(ids.front().get<std::string>(), "bom_table");
                                     }
-                                    ImGui::TableSetColumnIndex(1);
-                                    ImGui::TextUnformatted(rnum.c_str());
-                                    ImGui::TableSetColumnIndex(2);
-                                    ImGui::TextUnformatted(rplan.c_str());
-                                    ImGui::TableSetColumnIndex(3);
-                                    ImGui::Text("%d", rinst);
+                                    if (!compact) {
+                                        ImGui::TableSetColumnIndex(1);
+                                        ImGui::TextWrapped("%s", rnum.c_str());
+                                        ImGui::TableSetColumnIndex(2);
+                                        ImGui::TextWrapped("%s", rplan.c_str());
+                                        ImGui::TableSetColumnIndex(3);
+                                        ImGui::TextWrapped("%d", rinst);
+                                    }
                                     if (pending) ImGui::PopStyleColor();
                                 }
                                 ImGui::EndTable();
@@ -619,14 +615,15 @@ void Client::draw_right_inspector() {
             } else {
                 const bool is_frame = (pid == world::view_frame_part_id(design));
                 const bool ro = sample_mode || any_trial_active();
+                ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextColored(ImVec4(0.45f, 0.88f, 0.82f, 1.0f), "当前零件：%s %s",
                                    pid.c_str(), is_frame ? "[固定机架]" : "");
+                ImGui::PopTextWrapPos();
 
                 // Track buffered editor state keyed by (part_id, revision) so user can edit freely and click Commit.
                 static std::string buf_pid;
                 static size_t buf_rev = 0;
-                static char name_buf[128]{};
-                static char pnum_buf[128]{};
+                static std::string name_buf, pnum_buf;
                 static int cat_idx = 0;
                 static double pos_mm[3]{0, 0, 0};
                 static double rot_deg[3]{0, 0, 0};
@@ -645,8 +642,8 @@ void Client::draw_right_inspector() {
                 if (buf_pid != pid || buf_rev != cur_rev) {
                     buf_pid = pid;
                     buf_rev = cur_rev;
-                    copy_str_to_buf(pjson->value("name", pid), name_buf, sizeof(name_buf));
-                    copy_str_to_buf(pjson->value("part_number", std::string{}), pnum_buf, sizeof(pnum_buf));
+                    name_buf = pjson->value("name", pid);
+                    pnum_buf = pjson->value("part_number", std::string{});
                     const std::string cur_cat = pjson->value("category", std::string("待确认"));
                     cat_idx = 4;
                     for (int i = 0; i < 5; ++i) if (cur_cat == kCats[i]) { cat_idx = i; break; }
@@ -702,8 +699,8 @@ void Client::draw_right_inspector() {
 
                 // 2. Identity & BOM Metadata
                 if (ImGui::CollapsingHeader("名称、编号与 BOM 分类", ImGuiTreeNodeFlags_DefaultOpen)) {
-                    ImGui::InputText("名称", name_buf, sizeof(name_buf));
-                    ImGui::InputText("编号", pnum_buf, sizeof(pnum_buf));
+                    ImGui::InputText("名称", &name_buf);
+                    ImGui::InputText("编号", &pnum_buf);
                     ImGui::Combo("BOM 类别", &cat_idx, kCats, 5);
                 }
 
@@ -738,8 +735,8 @@ void Client::draw_right_inspector() {
 
                 if (ImGui::Button("应用零件属性修改", ImVec2(-1.0f, 0.0f))) {
                     json next_p = *pjson;
-                    if (std::strlen(name_buf) > 0) next_p["name"] = std::string(name_buf);
-                    if (std::strlen(pnum_buf) > 0) next_p["part_number"] = std::string(pnum_buf);
+                    if (!name_buf.empty()) next_p["name"] = name_buf;
+                    if (!pnum_buf.empty()) next_p["part_number"] = pnum_buf;
                     else next_p.erase("part_number");
                     if (cat_idx < 4) next_p["category"] = std::string(kCats[cat_idx]);
                     else next_p.erase("category");
@@ -1429,7 +1426,9 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     ImGui::End();
 
     // 3. Docked CAD/CAE Panels
-    draw_left_outline_and_bom();
+    const auto outlined = design;
+    const auto bom = design && world::view_has_part(design) ? world::view_assembly_bom(design, sample_mode) : json{};
+    draw_left_outline_and_bom(bom);
     draw_right_inspector();
 
     // Bottom Dock: ImPlot Live Telemetry + Honest Diagnostics Banner
@@ -1454,12 +1453,21 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     ui::draw_telemetry_and_diagnostics_panel(telemetry, diag);
 
     // 4. Interactive 3D Viewport Gizmo (Translate / Rotate) over the live 3D scene
+    ImRect gizmo_bounds;
     if (design && world::view_has_part(design) && !sample_mode) {
         const std::string sel_pid = resolved_active_part_id();
         const bool is_frame = (!sel_pid.empty() && sel_pid == world::view_frame_part_id(design));
         const bool blocked = any_trial_active() || draft.has_value() || creation.has_value() ||
                              part_edit.has_value() || camera_dragging() || unsaved_prompt_active();
+        // Reserve the actual projected handles, axis letters and drag readout.
+        const auto& vertices = ImGui::GetBackgroundDrawList()->VtxBuffer;
+        const int first_vertex = vertices.Size;
         const auto gres = ui::update_and_draw_gizmo(gizmo, viewport, design, sel_pid, is_frame, blocked, dpi_scale);
+        if (vertices.Size > first_vertex) {
+            gizmo_bounds = ImRect(vertices[first_vertex].pos, vertices[first_vertex].pos);
+            for (int i = first_vertex + 1; i < vertices.Size; ++i) gizmo_bounds.Add(vertices[i].pos);
+            gizmo_bounds.Expand(13.0f * dpi_scale);
+        }
         if (gres.committed) {
             if (const json* pjson = find_part_json(design, sel_pid)) {
                 json next_p = *pjson;
@@ -1477,27 +1485,38 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         }
     }
 
-    // 5. Draw live connection pin markers & sketch preview points cleanly in background drawlist
+    // 5. Keep the true projected anchors separate from the clickable label boxes.
     if (design && world::view_is_assembly(design)) {
-        ImDrawList* bg = ImGui::GetBackgroundDrawList();
+        std::vector<ui::Label> labels;
         const auto& d_obj = world::view_data(design).at("design");
         const auto inv_ids = world::view_invalid_connection_ids(design);
         if (d_obj.contains("connections") && d_obj.at("connections").is_array()) {
             for (const auto& c : d_obj.at("connections")) {
                 const std::string cid = c.value("id", "");
                 const std::string pa = c.value("part_a_id", "");
-                if (!world::view_has_part_id(design, pa)) continue;
-                const auto la = c.at("local_anchor_a_mm").get<XYZ>();
-                const auto world_mm = world::local_to_world_mm(world::view_part_pose(design, pa), la);
-                const auto sc = viewport.project_mm(world_mm);
-                live_conn_markers_px[cid] = {sc.x, sc.y};
+                const auto sc = viewport.project_anchor(pa, c.at("local_anchor_a_mm").get<XYZ>());
+                if (!sc) continue;
+                live_conn_markers_px[cid] = {sc->x, sc->y};
+                const ImVec2 pin(sc->x, sc->y);
+                if (!ImRect(0, 0, phys_w, phys_h).Contains(pin)) continue;
                 const bool is_inv = std::ranges::find(inv_ids, cid) != inv_ids.end();
-                const ImU32 col = is_inv ? IM_COL32(245, 92, 84, 240)
-                                         : (cid == ui_selected_conn_id ? IM_COL32(255, 220, 90, 255)
-                                                                       : IM_COL32(72, 224, 200, 225));
-                bg->AddCircleFilled(ImVec2(sc.x, sc.y), 5.0f * dpi_scale, col);
-                bg->AddCircle(ImVec2(sc.x, sc.y), 7.5f * dpi_scale, IM_COL32(12, 18, 26, 220), 0, 1.5f * dpi_scale);
-                bg->AddText(ImVec2(sc.x + 8.0f * dpi_scale, sc.y - 7.0f * dpi_scale), col, cid.c_str());
+                labels.push_back({cid, pin, cid == ui_selected_conn_id, is_inv});
+            }
+        }
+        const auto* center = ImGui::DockBuilderGetCentralNode(dockspace_id);
+        if (center && center->IsEmpty() && !creation && !part_edit && !draft) {
+            const ImRect area = center->Rect();
+            if (outlined == design && ui_selected_conn_id.empty() && world::view_has_part_id(design, viewport.selected)) {
+                const auto meta = hud::resolve_part_bom_meta(bom, viewport.selected);
+                labels.push_back({meta.name.empty() ? viewport.selected : meta.name, area.Min, true, false, true});
+            }
+            ui::draw_labels(labels, area, gizmo_bounds, dpi_scale);
+            for (const auto& label : labels) {
+                if (!label.box) continue;
+                const auto& box = *label.box;
+                viewport.overlay(label.part_caption ? Overlay::part_row_select : Overlay::connection_label,
+                                 box.Min.x, box.Min.y, box.GetWidth(), box.GetHeight(),
+                                 label.part_caption ? viewport.selected : label.text);
             }
         }
     }

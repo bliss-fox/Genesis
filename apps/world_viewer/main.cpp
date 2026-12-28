@@ -566,7 +566,7 @@ void Client::render_frame() {
               {"invalid_connection_count", design ? world::view_invalid_connection_ids(design).size() : 0},
               {"connection_panel_open", connection_ui_active()},
               {"connection_editing", connection_editing_active()},
-              {"selected_connection_id", conn_ui ? conn_ui->selected_conn_id : ""},
+              {"selected_connection_id", conn_ui ? conn_ui->selected_conn_id : ui_selected_conn_id},
               {"power_load_panel_open", power_load_ui_active()},
               {"power_load_numeric", power_load_numeric_active()},
               {"power_load_buffer", power_load_numeric_active() ? power_load_ui->buffer : ""},

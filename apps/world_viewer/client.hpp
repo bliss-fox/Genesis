@@ -185,7 +185,7 @@ class Client final : public wi::Application {
     bool apply_assembly_physics_patch(const json& patch, const char* action);
     void build_default_dock_layout(ImGuiID dockspace_id);
     void draw_menu_and_toolbar();
-    void draw_left_outline_and_bom();
+    void draw_left_outline_and_bom(const json& bom);
     void draw_right_inspector();
     void draw_sketch_overlay();
     void draw_unsaved_modal();

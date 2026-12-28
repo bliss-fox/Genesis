@@ -1051,6 +1051,23 @@ XMFLOAT2 Viewport::project_mm(const XYZ& point_mm) const {
     return screen(local(point_mm));
 }
 
+std::optional<XMFLOAT2> Viewport::project_anchor(const std::string& pid, const XYZ& local_mm) const {
+    const auto* pv = find_visual(pid);
+    if (!pv) return {};
+    const auto* transform = GetScene().transforms.GetComponent(pv->entity);
+    if (!transform) return {};
+    // Mesh vertices are relative to the rest COM. Follow the same live transform during playback.
+    const auto rest = local(world::local_to_world_mm(pv->part_pose, local_mm));
+    const auto point = XMVector3TransformCoord(XMLoadFloat3(&rest) - XMLoadFloat3(&pv->rest_com),
+                                               transform->GetWorldMatrix());
+    const auto& camera = GetCamera();
+    const float depth = XMVectorGetX(XMVector3Dot(point - camera.GetEye(), XMLoadFloat3(&camera.At)));
+    if (!(depth > camera.zNearP)) return {};
+    const auto pixel = screen(xyz(point));
+    if (!std::isfinite(pixel.x) || !std::isfinite(pixel.y)) return {};
+    return pixel;
+}
+
 std::optional<XYZ> Viewport::plane_hit(float x, float y, const XYZ& point_mm, const XYZ& normal) const {
     // Physical pixels -> camera ray. Unproject at unit view depth to avoid
     // cancellation from subtracting two nearby, single-precision points.
@@ -1252,6 +1269,8 @@ void Viewport::camera_info(json& event) const {
             layout["part_row:" + rect.tag] = {rect.x, rect.y, rect.w, rect.h};
         } else if (rect.area == Overlay::conn_row_select && !rect.tag.empty()) {
             layout["conn_row:" + rect.tag] = {rect.x, rect.y, rect.w, rect.h};
+        } else if (rect.area == Overlay::connection_label) {
+            layout["conn_label:" + rect.tag] = {rect.x, rect.y, rect.w, rect.h};
         } else if (idx < std::size(names) && *names[idx]) {
             layout[names[idx]] = {rect.x, rect.y, rect.w, rect.h};
         }

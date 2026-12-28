@@ -51,7 +51,8 @@ enum class Overlay {
     edit_add_hole, edit_add_fillet, edit_add_chamfer, edit_pop_feature,
     edit_pose_z, edit_pose_tilt,
     // Stage 2 3D joints (prismatic / cylindrical / spherical) & axis selector
-    conn_type_prismatic, conn_type_cylindrical, conn_type_spherical, conn_cycle_axis
+    conn_type_prismatic, conn_type_cylindrical, conn_type_spherical, conn_cycle_axis,
+    connection_label
 };
 
 struct FaceHit {
@@ -169,6 +170,7 @@ public:
     std::array<DirectX::XMFLOAT2, 3> axis_points(const XYZ* proposed_mm = nullptr) const;
     std::array<DirectX::XMFLOAT2, 2> gravity_points() const;
     DirectX::XMFLOAT2 project_mm(const XYZ& point_mm) const;
+    std::optional<DirectX::XMFLOAT2> project_anchor(const std::string& pid, const XYZ& local_mm) const;
     std::optional<XYZ> plane_hit(float x, float y, const XYZ& point_mm, const XYZ& normal) const;
     FaceHit pick_part_face(float x, float y, float scale) const;
     AssemblyFaceHit pick_assembly_face(float x, float y, float scale) const;

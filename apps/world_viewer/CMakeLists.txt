@@ -39,6 +39,12 @@ target_link_libraries(Genesis PRIVATE
     "${world}/world.lib" delayimp winmm shell32 dxgi imm32 bcrypt comdlg32 winhttp advapi32 crypt32 ole32)
 target_link_options(Genesis PRIVATE /DELAYLOAD:world.dll)
 
+# Run the same wrapping, hit testing and label placement without a GPU or a window.
+add_executable(viewer_labels_contract tests/labels_contract.cpp ui_labels.cpp)
+target_compile_options(viewer_labels_contract PRIVATE /utf-8 /W4 /permissive- /external:anglebrackets /external:W0)
+target_include_directories(viewer_labels_contract PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(viewer_labels_contract PRIVATE genesis_imgui)
+
 # Stage 4 headless contract verifying DPAPI/WinCred encrypted secret store, redaction,
 # canonical endpoint binding, and OpenAI Chat Completions / Responses payload parsing.
 add_executable(world_ai_security_contract

@@ -377,6 +377,8 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
 
     // Strict P5 reset: old trials, evaluations, trajectories, and authorizations NEVER revive!
     conn_ui.reset();
+    ui_selected_conn_id.clear();
+    inspector_tab = 0;
     power_load_ui.reset();
     last_alpha.reset();
     evaluation.clear();
@@ -722,6 +724,8 @@ std::string Client::resolved_active_part_id() const {
 
 void Client::select_part(const std::string& pid, const char* source) {
     if (!design || pid.empty() || !world::view_has_part_id(design, pid)) return;
+    inspector_tab = 0;
+    ui_selected_conn_id.clear();
     active_part_id = pid;
     viewport.selected = pid;
     record("part_selected", {{"part_id", pid}, {"source", source},
