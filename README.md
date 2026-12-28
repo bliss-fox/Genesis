@@ -7,6 +7,10 @@ C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0
 
 **Start with a pin.** Draw your own mechanism, run it with F5, then move a virtual pen along any bar. Try the pen example and predict how moving a support changes its reach under two loads.
 
+**能走出 30 mm 的直线吗？** 在「画笔」示例中点「直线 → 试算并找直线」。只用前半段选择笔位，后半段复查。再把支点 D 挪 0.05 mm，看看哪里最先越界。[试试这个问题](docs/LINKAGE.md#stroke)
+
+**Can the pen travel straight for 30 mm?** Pick a pen position using the first half of the recording. Check it on later samples and replay what happens when support D moves by 0.05 mm.
+
 **如果一台机器没能完成你给它的任务，你愿意再看它运行一次吗？**<br>
 *If a machine failed the task you set it, would you watch it run one more time?*
 

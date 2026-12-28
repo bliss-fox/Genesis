@@ -1,0 +1,8 @@
+{
+  "stroke": {
+    "direction_deg": 0,
+    "travel_mm": 30,
+    "band_mm": 0.5,
+    "split_us": 650000
+  }
+}

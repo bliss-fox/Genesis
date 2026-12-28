@@ -271,6 +271,126 @@ def test_duplicate_keys_rejected():
     assert cli(bad, ok=False)["status"] == "not_checked"
 
 
+@pytest.fixture(scope="module")
+def stroke():
+    return cli(example(), "--measure", EXAMPLES / "linkage-stroke.json")["measurement"]["stroke"]
+
+
+def test_find_then_check_a_different_part_of_the_recording(study, stroke):
+    search, frozen, check = (stroke[k] for k in ("search", "frozen", "check"))
+    assert stroke["status"] == "measured"
+    assert search["locations"] == 315
+    assert search["best_travel_mm"] == pytest.approx(31.427, abs=.001)
+    assert search["end_us"] <= search["through_us"] < check["from_us"]
+    assert frozen["marker"] == dict(bar=1, fraction=.65, normal_mm=8)
+    assert check["inside_count"] == 1 and check["not_checked_count"] == 1
+    complete, unfinished = check["passes"]
+    assert complete["status"] == "inside" and complete["sample_count"] == 176
+    assert unfinished["status"] == "not_checked" and unfinished["end_us"] == 1_300_000
+    cx, cy = frozen["center_mm"]
+    trace = []
+    for frame in study["samples"]:
+        a, b = frame["bars_mm"][1]
+        dx, dy = b[0]-a[0], b[1]-a[1]
+        trace.append((a[0]+.65*dx-8*dy/math.hypot(dx,dy), a[1]+.65*dy+8*dx/math.hypot(dx,dy)))
+    lo, hi = complete["start_us"]//400, complete["end_us"]//400
+    assert trace[lo][0] <= cx-15 < trace[lo+1][0]
+    assert trace[hi-1][0] < cx+15 <= trace[hi][0]
+    assert all(trace[i][0] <= trace[i+1][0] for i in range(lo,hi))
+    worst = max(abs(y-cy) for _,y in trace[lo:hi+1])
+    assert worst == pytest.approx(complete["max_offset_mm"])
+    assert complete["margin_mm"] == pytest.approx(.25-worst)
+    assert complete["margin_mm"] > 0
+
+
+def test_discovery_does_not_look_ahead(stroke):
+    # Shortening only the future keeps the first choice exactly identical.
+    shorter = cli(dict(example(), steps=2100), "--measure", EXAMPLES / "linkage-stroke.json")
+    result = shorter["measurement"]["stroke"]
+    assert result["search"] == stroke["search"] and result["frozen"] == stroke["frozen"]
+    assert result["status"] == "not_checked"
+    assert result["check"]["inside_count"] == 0
+    assert result["check"]["not_checked_count"] == 1
+
+
+def test_reuse_only_the_original_corridor(tmp_path, stroke):
+    fixed = {"stroke": {"frozen": stroke["frozen"]}}
+    same = cli(example(), "--measure", question(tmp_path, fixed))["measurement"]["stroke"]
+    assert "search" not in same and same["source"] == "fixed"
+    assert same["check"]["inside_count"] == 2
+    assert same["check"]["passes"][1:] == stroke["check"]["passes"]
+    wrong_bar = example()
+    wrong_bar["bars"][1].reverse()
+    bad = cli(wrong_bar, "--measure", question(tmp_path, fixed), ok=False)
+    assert "端点" in bad["diagnostic"]
+    assert bad["status"] == "not_checked"
+
+
+def test_stroke_search_can_have_no_answer_or_a_negative_check(tmp_path):
+    q = example("stroke")["stroke"]
+    r = cli(example(), "--measure", question(tmp_path, {"stroke": dict(q, bar=2)}))
+    result = r["measurement"]["stroke"]
+    assert result["status"] == "not_checked" and "frozen" not in result
+    assert result["search"]["locations"] == 105 and result["search"]["best_travel_mm"] < q["travel_mm"]
+    vertical = dict(q, bar=0, direction_deg=90, travel_mm=5)
+    r = cli(example(), "--measure", question(tmp_path, {"stroke": vertical}))
+    assert r["measurement"]["stroke"]["check"]["passes"][0]["status"] == "outside"
+    assert r["original_evaluation"]["target_status"] == "failed"
+
+
+def independent_first_peak(position, frozen):
+    """Rebuild the pen from COM motion, independently of Chrono and the exported bars."""
+    sketch = dict(example(), steps=1250)  # First 500 ms includes the complete first passage.
+    sketch["pins_mm"][3] = position
+    (ax, ay), (bx, by) = sketch["pins_mm"][1:3]
+    dx, dy = bx-ax, by-ay
+    pen = frozen["marker"]
+    assert pen["bar"] == 1 and frozen["direction_deg"] == 0
+    f, n = pen["fraction"]-.5, pen["normal_mm"]/math.hypot(dx, dy)
+    u, v = f*dx-n*dy, f*dy+n*dx
+    cx, cy = frozen["center_mm"]
+    path = []
+    for frame in reference(sketch, 20):
+        angle = frame["thetas"][1]
+        c, s = math.cos(angle), math.sin(angle)
+        x, y = frame["coms"][1]
+        path.append((x*1000+u*c-v*s, y*1000+u*s+v*c))
+    half = frozen["travel_mm"]/2
+    start = next(i for i in range(len(path)-1) if path[i][0] <= cx-half < path[i+1][0])
+    end = next(i for i in range(start+1, len(path)) if path[i][0] >= cx+half)
+    assert end-start >= 8 and all(path[i][0] <= path[i+1][0] for i in range(start, end))
+    return max(abs(y-cy) for _, y in path[start:end+1])
+
+
+def test_support_deviation_repeats_at_both_steps(tmp_path, stroke):
+    q = {"frozen": stroke["frozen"], "pin": 3, "offsets_mm": [[.05,0],[-.05,0]]}
+    report = cli(example(), question(tmp_path, q), mode="--challenge-linkage")
+    assert report["status"] == "completed" and report["attempted"] == 6 and report["compared"] == 2
+    pos, neg = report["moves"]
+    assert pos["finding"] == "counterexample" and neg["finding"] == "inside_again"
+    for row, peak in [(report["reference"], .24628), (pos, .25264), (neg, .23996)]:
+        rk_peak = independent_first_peak(row["position_mm"], stroke["frozen"])
+        assert (rk_peak > .25) == (row["observation"] == "outside")
+        for key, step in (("original_step",400), ("smaller_step",200)):
+            trial = row[key]
+            assert trial["original_evaluation"]["target_status"] == "failed"
+            assert trial["step_us"] == step
+            assert trial["first"]["max_offset_mm"] == pytest.approx(peak, abs=2e-5)
+            assert trial["first"]["max_offset_mm"] == pytest.approx(rk_peak, abs=5e-5)
+            assert ("first_outside_us" in trial["first"]) == (peak > .25)
+
+
+@pytest.mark.parametrize("change", [
+    {"bar": -1}, {"bar": 1.0}, {"direction_deg": 361}, {"travel_mm": 0}, {"band_mm": 0},
+    {"split_us": 57}, {"split_us": True}, {"output": 99}, {"frozen": {}},
+])
+def test_stroke_strict_inputs(tmp_path, change):
+    q = dict(example("stroke")["stroke"], split_us=8000)
+    q.update(change)
+    r = cli(dict(example(),steps=100), "--measure", question(tmp_path, {"stroke": q}), ok=False)
+    assert r["status"] == "not_checked" and "measurement" not in r
+
+
 def test_desktop_canvas_and_worker(study, tmp_path):
     viewer = ROOT / "build/world_viewer"
     p = subprocess.run([viewer / "viewer_linkage_contract.exe", viewer / "examples", tmp_path],

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <numbers>
 
 namespace genesis::ui {
 namespace {
@@ -62,7 +63,7 @@ struct Canvas {
         for (const auto& a : p.sketch.points) include(a);
         if (p.replay()) {
             for (const auto& f : p.run.frames) for (const auto& a : f.pins_mm) include(a);
-            for (const auto& a : p.ink) include(a);
+            for (const auto& a : p.path()) include(a);
         }
         for (const auto& a : p.kept_ink) include(a);
         const double pad = std::clamp(p.sketch.width, 4., 500.)*1.6;
@@ -177,7 +178,10 @@ struct Canvas {
     void edit(bool hover, int hit, Point target) const {
         if (p.job) return;
         const bool click = hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-        if (p.replay()) { move_pen(click); return; }
+        if (p.replay()) {
+            if (p.page == Page::trace) move_pen(click);
+            return;
+        }
         if (p.page == Page::compare) {
             if (click && hit >= 0 && hit != p.probe_pin) {
                 p.clear_comparison();
@@ -209,6 +213,33 @@ struct Canvas {
         }
     }
 
+    void channel() const {
+        const auto& r = p.stroke.result;
+        const auto& f = r.at("frozen");
+        const double a = f.at("direction_deg").get<double>()*std::numbers::pi/180;
+        const double length = .5*f.at("travel_mm").get<double>();
+        const double width = .5*f.at("band_mm").get<double>();
+        const auto center = f.at("center_mm").get<Point>();
+        const auto pt = [&](double u, double v) {
+            return screen({center[0]+u*std::cos(a)-v*std::sin(a), center[1]+u*std::sin(a)+v*std::cos(a)});
+        };
+        for (double h : {-width,width})
+            draw->AddLine(pt(-length,h),pt(length,h),IM_COL32(255,255,255,195),1.f);
+        for (double x : {-length,length}) {
+            const double tag = width + em*.55/p.scale;
+            draw->AddLine(pt(x,-tag),pt(x,tag),amber,2.2f);
+        }
+        const auto i = p.stroke.selected_pass;
+        const auto& passes = r.at("check").at("passes");
+        if (i >= 0 && passes.empty()) return;
+        const auto& portion = i < 0 ? r.at("search") : passes.at(i);
+        const auto first = portion.at("start_us").get<size_t>()/p.sketch.step_us;
+        const auto last = portion.at("end_us").get<size_t>()/p.sketch.step_us;
+        const auto col = i < 0 ? blue : portion.at("status") == "inside" ? teal :
+                         portion.at("status") == "outside" ? coral : amber;
+        trace(p.path(),first,last+1,col,3.6f);
+    }
+
     void show() const {
         ImGui::InvisibleButton("##pinboard", size, ImGuiButtonFlags_MouseButtonLeft |
             ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
@@ -235,14 +266,17 @@ struct Canvas {
         grid();
         const auto& s = p.sketch;
         trace(p.kept_ink,0,p.kept_ink.size(),IM_COL32(183,163,255,196),2.1f);
-        if (p.replay()) trace(p.ink,0,p.ink.size(),IM_COL32(255,151,106,108),2.0f);
+        if (p.replay()) trace(p.path(),0,p.path().size(),IM_COL32(255,151,106,145),2.0f);
+        const bool line_mode = p.page == Page::stroke;
+        const int active_bar = line_mode ? (p.stroke.ink.empty() ? -1 :
+            p.stroke.result.at("frozen").at("marker").at("bar").get<int>()) : p.bar;
         for (int i = 0; i < static_cast<int>(s.bars.size()); ++i) {
             const auto& edge = s.bars[i];
             const auto a = p.replay() ? p.run.frames[p.cursor].bars_mm[i][0] : location(edge[0]);
             const auto b = p.replay() ? p.run.frames[p.cursor].bars_mm[i][1] : location(edge[1]);
             const bool drive = s.input == edge[0] || s.input == edge[1];
             const bool output = s.output == edge[0] || s.output == edge[1];
-            rod(screen(a),screen(b),drive ? amber : output ? teal : blue,p.replay() && i == p.bar);
+            rod(screen(a),screen(b),drive ? amber : output ? teal : blue,p.replay() && i == active_bar);
         }
         if (p.page == Page::draw && p.drawing && hover) {
             const auto q = hit < 0 ? target : location(hit);
@@ -264,11 +298,13 @@ struct Canvas {
             draw->AddText({v.x+em,v.y-em*.5f},coral,"候选");
         }
         for (int i = 0; i < static_cast<int>(s.points.size()); ++i) point(i,hit);
-        if (p.replay()) {
-            const auto& [a,b] = p.run.frames[p.cursor].bars_mm[p.bar];
-            const auto pos = screen(p.ink[p.cursor]);
-            draw->AddLine(screen({a[0]+p.fraction*(b[0]-a[0]),a[1]+p.fraction*(b[1]-a[1])}),pos,coral,1.7f);
-            trace(p.ink,0,static_cast<size_t>(p.cursor)+1,coral,2.7f);
+        if (p.replay() && active_bar >= 0) {
+            const auto& [a,b] = p.run.frames[p.cursor].bars_mm[active_bar];
+            const auto pos = screen(p.path()[p.cursor]);
+            const auto f = line_mode ? p.stroke.result.at("frozen").at("marker").at("fraction").get<double>() : p.fraction;
+            draw->AddLine(screen({a[0]+f*(b[0]-a[0]),a[1]+f*(b[1]-a[1])}),pos,coral,1.7f);
+            if (line_mode) channel();
+            else trace(p.ink,0,static_cast<size_t>(p.cursor)+1,coral,2.7f);
             draw->AddCircleFilled(pos,em*.47f,paper);
             draw->AddCircle(pos,em*.5f,coral,20,2.6f);
             draw->AddCircleFilled(pos,em*.22f,pale);

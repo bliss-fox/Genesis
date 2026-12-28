@@ -93,7 +93,7 @@ void check_jobs(LinkagePanel& p, const fs::path& folder, const fs::path& output)
     const auto ink = world::parse_strict_json(world::read_document(folder/"linkage-ink.json"));
     p.load(ink);
     require(!p.dirty() && p.prepared && p.bom.at("example").at("total_instance_count")==4,"example BOM");
-    p.start(false);
+    p.start();
     p.change({});
     require(p.sketch.document()==ink,"a running solve changed inputs");
     wait_for(p);
@@ -124,28 +124,92 @@ void check_jobs(LinkagePanel& p, const fs::path& folder, const fs::path& output)
     require(p.cursor==3250,"cursor upper limit");
     world::save_json_document_atomic(output/"drawing.json",p.sketch.document());
     world::save_json_document_atomic(output/"readings.json",p.study());
-    p.start(true);
+    p.start(LinkagePanel::Task::compare);
     p.cancel();
     wait_for(p);
     require(p.comparisons.empty() && !p.notice.empty(),"cancelled rows reused");
     p.prediction = 3;
     p.extend = false;
-    p.start(true);
+    p.start(LinkagePanel::Task::compare);
     wait_for(p);
     require(p.comparisons.at("prediction")=="reversal" &&
             p.comparisons.at("windows").at(0).at("moves").at(0).at("finding")=="reversal","bad comparison");
+    p.select_page(LinkagePanel::Page::stroke);
+    p.stroke.split = 0;
+    p.find_stroke(false);
+    require(p.stroke.ink.empty() && p.stroke.result.at("status")=="not_checked",
+            "missing discovery interval produced a route");
+    canvas_frame(p,200,200);
+    p.stroke.split = -1;
+    p.find_stroke(false);
+    const auto& study = p.stroke.result;
+    require(p.stroke.pin==3 && p.stroke.ink.size()==p.run.frames.size() && !p.playing &&
+            p.run.frames.at(p.cursor).time_us==study.at("check").at("passes").at(0).at("peak_us"),
+            "search failed to seek to held-out peak");
+    const auto frozen = study.at("frozen");
+    p.focus_stroke(-1);
+    require(p.run.frames.at(p.cursor).time_us==study.at("search").at("start_us"),"discovery seek");
+    canvas_frame(p,400,208);
+    p.focus_stroke(1);
+    require(study.at("check").at("passes").at(1).at("status")=="not_checked","incomplete passage");
+    p.start(LinkagePanel::Task::sensitivity);
+    rejects([&]{ (void)p.study(); });
+    p.cancel();
+    wait_for(p);
+    require(p.stroke.tested.empty() && p.stroke.result.at("frozen")==frozen,"cancel changed the line");
+    p.start(LinkagePanel::Task::sensitivity);
+    wait_for(p);
+    const auto readings = p.study();
+    const auto& tested = readings.at("stroke_test");
+    require(tested.at("status")=="completed" && tested.at("moves").at(0).at("finding")=="counterexample" &&
+            tested.at("moves").at(1).at("finding")=="inside_again" &&
+            readings.at("measurement").at("stroke").at("frozen")==frozen && p.sketch.document()==ink,
+            "wrong sensitivity comparison or original changed");
+    const auto saved_cursor = p.cursor;
+    p.inspect_move(0);
+    require(p.preview && p.preview->job && !p.reproduced(),"a pending trial was offered for adoption");
+    wait_for(*p.preview);
+    require(p.reproduced() && p.preview->run.frames.at(p.preview->cursor).time_us==
+            tested.at("moves").at(0).at("original_step").at("first").at("first_outside_us"),
+            "the independent preview did not reproduce the first excursion");
+    canvas_frame(*p.preview,325,210);
+    p.preview.reset();
+    require(!p.dirty() && p.cursor==saved_cursor && p.stroke.tested==tested && p.sketch.document()==ink,
+            "preview changed the source study");
+    p.inspect_move(1);
+    wait_for(*p.preview);
+    require(p.reproduced(),"reverse position did not reproduce");
+    p.adopt_preview();
+    require(!p.preview && p.dirty() && p.sketch.points.at(3)[0]==199.95 &&
+            p.stroke.result.at("source")=="fixed" && p.stroke.result.at("frozen")==frozen &&
+            p.stroke.tested.empty(),"adoption changed the channel or kept the old comparison");
+    p.step_history(true);
+    require(!p.dirty() && p.sketch.document()==ink && p.run.frames.empty(),"preview adoption undo");
+    p.start();
+    wait_for(p);
+    p.stroke.retained = frozen;
     p.kept_ink = p.ink;
     auto next = p.sketch;
     next.width += 1;
     p.change(next);
     require(p.dirty() && !p.kept_ink.empty() && p.ink.empty() && p.timing.empty() && p.run.frames.empty() &&
-            p.comparisons.empty() && p.prediction==0,"stale trial published");
+            p.comparisons.empty() && p.prediction==0 && p.stroke.result.empty() && p.stroke.ink.empty() &&
+            p.stroke.tested.empty() && p.stroke.retained==frozen,"stale trial published");
     p.step_history(true);
     require(!p.dirty() && p.run.frames.empty(),"undo is not evidence");
-    p.start(false);
+    p.start();
     p.cancel();
     wait_for(p);
     require(!p.replay() && !p.playing,"cancelled playback");
+    p.select_page(LinkagePanel::Page::stroke);
+    p.start();
+    wait_for(p);
+    require(p.stroke.result.at("source")=="prefix_search","automatic search after solve");
+    p.find_stroke(true);
+    require(p.stroke.result.at("source")=="fixed" && p.stroke.result.at("frozen")==frozen &&
+            p.stroke.result.at("check").at("from_us")==0,"reusing a fixed route should examine all frames");
+    p.load(ink);
+    require(p.stroke.retained.empty(),"a different drawing inherited the last pen");
 }
 } // namespace
 

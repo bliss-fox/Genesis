@@ -25,7 +25,19 @@ void draw_linkage_transport(LinkagePanel& p) {
         p.seek(static_cast<int>(std::round((ImGui::GetIO().MousePos.x-start.x)*float(last)/size.x)));
     draw->PushClipRect(start,end,true);
     draw->AddRectFilled(start,end,IM_COL32(12,26,38,255),5);
-    if (p.low < p.high && p.high >= lo && p.low <= hi) {
+    if (p.page == LinkagePanel::Page::stroke) {
+        const auto& r = p.stroke.result;
+        const auto highlight = [&](const json& segment, ImU32 color) {
+            const int a = segment.at("start_us").get<int>()/p.sketch.step_us;
+            const int b = segment.at("end_us").get<int>()/p.sketch.step_us;
+            draw->AddRectFilled({x(a),start.y},{x(b),end.y},color);
+        };
+        if (r.contains("frozen")) {
+            if (r.contains("search")) highlight(r.at("search"),IM_COL32(95,155,255,88));
+            for (const auto& s : r.at("check").at("passes"))
+                highlight(s,s.at("status")=="inside" ? IM_COL32(46,190,160,88) : IM_COL32(249,151,70,90));
+        }
+    } else if (p.low < p.high && p.high >= lo && p.low <= hi) {
         draw->AddRectFilled({x(p.from),y(std::min(p.high,hi))},{end.x,y(std::max(p.low,lo))},IM_COL32(73,165,159,65));
     }
     for (int i = 1; i < 10; ++i) {
@@ -226,7 +238,7 @@ void draw_linkage_experiment(LinkagePanel& p) {
     if (invalid) explain("给出非零位移，选择与原工况不同的非负阻尼，最大 1000。",warm);
     ImGui::BeginDisabled(invalid);
     if (action(p.extend ? "运行 8 次对照" : "运行 4 次对照",true,-1)) {
-        try { p.start(true); }
+        try { p.start(LinkagePanel::Task::compare); }
         catch (const std::exception& e) { p.notice = e.what(); }
     }
     ImGui::EndDisabled();

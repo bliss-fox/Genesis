@@ -31,18 +31,31 @@ struct LinkageSketch {
 };
 
 struct LinkageJob {
+    enum class Purpose { solve, compare, sensitivity, recheck };
     std::atomic_size_t progress{}, total{};
     std::atomic_bool done{};
-    bool comparing{};
+    Purpose purpose = Purpose::solve;
     std::string error;
     world::LinkageRun run;
     nlohmann::json comparisons;
     std::jthread worker; // destroyed first, cancels and joins before result storage
 };
 
+struct StrokeStudy {
+    double direction{}, travel = 30, width = .5;
+    int split = -1, selected_pass = 0, pin{};
+    bool show_test{};
+    world::PinXY delta{.05,0};
+    nlohmann::json result, retained, tested;
+    std::vector<world::PinXY> ink;
+    std::string error;
+    void clear();
+};
+
 struct LinkagePanel {
     using Point = world::PinXY;
-    enum class Page { draw, trace, compare, parts };
+    using Task = LinkageJob::Purpose;
+    enum class Page { draw, trace, stroke, compare, parts };
     bool open{}, drawing = true, snap = true;
     int selected = -1, chain = -1, drag = -1;
     Point drag_to{}, center{};
@@ -72,9 +85,19 @@ struct LinkagePanel {
     double test_damping = .075;
     bool extend = true;
     nlohmann::json comparisons;
+    StrokeStudy stroke;
+    // One isolated read-only trial. Its controls never edit the source.
+    std::unique_ptr<LinkagePanel> preview;
+    int inspected{};
 
     bool dirty() const { return sketch != saved; }
-    bool replay() const { return page == Page::trace && !run.frames.empty(); }
+    bool replay() const { return (page == Page::trace || page == Page::stroke) && !run.frames.empty(); }
+    const std::vector<Point>& path() const { return page == Page::stroke ? stroke.ink : ink; }
+    void find_stroke(bool reuse);
+    void focus_stroke(int pass);
+    void inspect_move(int index);
+    bool reproduced() const;
+    void adopt_preview();
     void select_page(Page next);
     void load(const nlohmann::json& doc);
     void change(LinkageSketch next, unsigned control = 0);
@@ -83,7 +106,7 @@ struct LinkagePanel {
     void erase_selected();
     void finish_chain();
     void refresh();
-    void start(bool compare);
+    void start(Task task = Task::solve);
     void cancel();
     void collect();
     void seek(int i);
@@ -97,6 +120,8 @@ struct LinkagePanel {
 void draw_linkage_canvas(LinkagePanel& panel, float height);
 void draw_linkage_transport(LinkagePanel& panel);
 void draw_linkage_readings(LinkagePanel& panel);
+void draw_stroke_study(LinkagePanel& panel);
+void draw_stroke_preview(LinkagePanel& source);
 void draw_linkage_experiment(LinkagePanel& panel);
 void draw_linkage_bom(const LinkagePanel& panel);
 } // namespace genesis::ui

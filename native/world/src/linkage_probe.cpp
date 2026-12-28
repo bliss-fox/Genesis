@@ -6,14 +6,11 @@
 namespace world {
 namespace {
 
-struct Probe {
+struct Moves {
     std::size_t pin{};
     std::vector<PinXY> offsets;
-    double alternate{}, threshold = 0.5;
-    bool extend{};
 
-    Probe(const json& base, const json& q) {
-        fields(q, {"pin", "offsets_mm", "test_damping_nm_s_per_rad", "minimum_change_deg", "double_duration"});
+    Moves(const json& base, const json& q) {
         const auto id = strict_int64(q.at("pin"), "pin");
         if (id < 0 || id >= static_cast<std::int64_t>(base.at("pins_mm").size()))
             throw std::invalid_argument("移动点编号超出范围");
@@ -28,6 +25,15 @@ struct Probe {
                 throw std::invalid_argument("位移不应为零、重复或超出 ±20000 mm");
             offsets.push_back(xy);
         }
+    }
+};
+
+struct Probe : Moves {
+    double alternate{}, threshold = 0.5;
+    bool extend{};
+
+    Probe(const json& base, const json& q) : Moves(base, q) {
+        fields(q, {"pin", "offsets_mm", "test_damping_nm_s_per_rad", "minimum_change_deg", "double_duration"});
         alternate = number(q.at("test_damping_nm_s_per_rad"), "test_damping_nm_s_per_rad");
         if (alternate < 0 || alternate > 1000 || alternate == base.at("damping_nm_s_per_rad").get<double>())
             throw std::invalid_argument("对照阻尼须在 0 至 1000 之间，并与原阻尼不同");
@@ -94,11 +100,105 @@ int contrast(const json& before, json& after, double threshold) {
     return sign;
 }
 
+// Keep the same pen and the same corridor. Each perturbation and the
+// baseline are independently solved twice at the same wall-clock horizon.
+// Deliberately compare the first departure, never a best-looking later pass.
+json check_stroke_moves(const json& base, const json& query, const LinkageProgress& progress, std::stop_token stop) {
+    fields(query,{"pin","offsets_mm","frozen"});
+    const Moves moves(base,query);
+    const auto step = base.at("step_us").get<int>(), steps = base.at("steps").get<int>();
+    if (step%2 || steps > 10000 || base.at("bars").size()*steps > 60000)
+        throw std::invalid_argument("复核同一通道需要偶数微秒步长，至多 10000 步和 60000 个杆步");
+    const auto initial = base.at("pins_mm").at(moves.pin).get<PinXY>();
+    const size_t total = (moves.offsets.size()+1)*2;
+    size_t done = 0;
+    if (progress) progress(0,total);
+    json result{{"format","genesis.linkage.stroke_test"},{"format_version",1},
+        {"sketch",base},{"sketch_fingerprint",fingerprint(base)},{"probe",query},
+        {"basis","first_departure"},{"moves",json::array()}};
+    const auto trial = [&](const json& sketch, bool original) {
+        json reading{{"status","not_checked"},{"step_us",sketch.at("step_us")},
+            {"sketch_fingerprint",fingerprint(sketch)}};
+        try {
+            const auto run = run_linkage(sketch,stop);
+            const auto& doc = run.report;
+            reading["experiment_fingerprint"] = doc.at("experiment_fingerprint");
+            reading["original_evaluation"] = doc.at("original_evaluation");
+            const auto row = measure_linkage_stroke(run,{{"frozen",query.at("frozen")}});
+            if (doc.at("status") != "completed") {
+                reading["diagnostic"]=doc.at("diagnostic");
+            } else if (row.at("check").at("passes").empty()) {
+                reading["diagnostic"]="没有观察到进入通道的样本";
+            } else {
+                const auto& first = row.at("check").at("passes").front();
+                reading["first"] = first;
+                if (first.at("status") == "inside" || first.at("status") == "outside")
+                    reading["status"] = first.at("status");
+                else reading["diagnostic"] = first.value("diagnostic","首次进入后反向，未完成行程");
+            }
+        } catch (const Cancelled&) { throw; }
+        catch (const std::exception& e) {
+            if (original) throw; // reject a malformed question before trying other positions
+            reading["diagnostic"]=e.what();
+        }
+        ++done;
+        if (progress) progress(done,total);
+        return reading;
+    };
+    const auto test = [&](const PinXY& delta, bool original) {
+        const PinXY pos{initial[0]+delta[0],initial[1]+delta[1]};
+        json candidate = base;
+        if (!original) candidate["pins_mm"][moves.pin]=pos;
+        auto coarse = trial(candidate,original);
+        candidate["step_us"] = step/2;
+        candidate["steps"] = steps*2;
+        auto fine = trial(candidate,original);
+        const auto& a = coarse.at("status");
+        const auto& b = fine.at("status");
+        json row{{"offset_mm",delta},{"position_mm",pos},{"observation","not_checked"}};
+        if (a=="not_checked" || b=="not_checked") {
+            row["diagnostic"]=coarse.contains("diagnostic") ? coarse.at("diagnostic") : fine.at("diagnostic");
+        } else {
+            // Both discretizations must see an overlapping first traversal.
+            const auto& left = coarse.at("first");
+            const auto& right = fine.at("first");
+            const bool same_pass = left.at("end_us") >= right.at("start_us") &&
+                                   right.at("end_us") >= left.at("start_us");
+            if (a==b && same_pass) row["observation"]=a;
+            else row["diagnostic"]="两种步长首次进入的时间段或结论不一致";
+        }
+        row["original_step"]=std::move(coarse);
+        row["smaller_step"]=std::move(fine);
+        return row;
+    };
+    const auto baseline = test({},true);
+    result["reference"]=baseline;
+    const bool valid = baseline.at("observation")=="inside";
+    size_t compared = 0;
+    for (const auto& offset : moves.offsets) {
+        auto row = test(offset,false);
+        if (!valid || row.at("observation")=="not_checked") row["finding"]="not_checked";
+        else {
+            row["finding"] = row.at("observation")=="outside" ? "counterexample" : "inside_again";
+            ++compared;
+        }
+        result["moves"].push_back(std::move(row));
+    }
+    if (stop.stop_requested()) throw Cancelled{};
+    result["attempted"]=done;
+    result["compared"]=compared;
+    result["status"] = compared == moves.offsets.size() ? "completed" : compared ? "partial" : "not_checked";
+    if (!valid) result["diagnostic"]="原稿首次行程未能在两种步长下均留在通道内，不能判断移点是否致其越界";
+    else if (compared != moves.offsets.size()) result["diagnostic"]="部分位移未能完成对照，请查看各行诊断";
+    return result;
+}
+
 } // namespace
 
 json challenge_linkage(const json& base, const json& query, const LinkageProgress& progress, std::stop_token stop) {
     if (stop.stop_requested()) throw Cancelled{};
     prepare_linkage(base);
+    if (query.contains("frozen")) return check_stroke_moves(base,query,progress,stop);
     const Probe probe(base, query);
     const auto initial = base.at("pins_mm").at(probe.pin).get<PinXY>();
     const auto total = 2 * (probe.offsets.size()+1) * (probe.extend ? 2 : 1);

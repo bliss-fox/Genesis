@@ -209,6 +209,12 @@ void Client::draw_linkage() {
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
 
+    if (p.preview) {
+        ui::draw_stroke_preview(p);
+        ImGui::End();
+        return;
+    }
+
     const bool keys = !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId);
     const bool ctrl = keys && ImGui::GetIO().KeyCtrl;
     if (!p.job && keys) {
@@ -282,7 +288,7 @@ void Client::draw_linkage() {
         ImGui::BeginDisabled(!p.prepared);
         if (action(wide ? "运行试算   F5" : "试算 F5",true,run_w) ||
             (keys && ImGui::IsKeyPressed(ImGuiKey_F5,false))) {
-            try { p.start(false); }
+            try { p.start(); }
             catch (const std::exception& e) { p.notice = e.what(); }
         }
         ImGui::EndDisabled();
@@ -313,16 +319,16 @@ void Client::draw_linkage() {
     ImGui::BeginChild("##link-panel",{0,area.y},ImGuiChildFlags_Borders);
     ImGui::PopStyleColor();
     ImGui::BeginDisabled(bool(p.job));
-    const float tab_w = (ImGui::GetContentRegionAvail().x-3*ImGui::GetStyle().ItemSpacing.x)/4;
-    static constexpr const char* titles[]{"构形","试读","对照","清单"};
-    for (int i = 0; i < 4; ++i) {
+    const float tab_w = (ImGui::GetContentRegionAvail().x-4*ImGui::GetStyle().ItemSpacing.x)/5;
+    static constexpr const char* titles[]{"构形","试读","直线","对照","清单"};
+    for (int i = 0; i < 5; ++i) {
         if (i) ImGui::SameLine();
         if (action(titles[i],i == static_cast<int>(p.page),tab_w)) p.select_page(static_cast<Page>(i));
     }
     ImGui::EndDisabled();
     if (p.job) {
         const auto total = p.job->total.load(), done = p.job->progress.load();
-        ImGui::TextColored(mint,"%s",p.job->comparing ? "按同一工况逐项复算…" : "求解运动并复核半步误差…");
+        ImGui::TextColored(mint,"%s",p.job->purpose == LinkagePanel::Task::solve ? "求解运动并复核半步误差…" : "按同一工况逐项复算…");
         ImGui::ProgressBar(total ? float(done)/float(total) : -float(ImGui::GetTime()),{-1,0},
             total ? std::format("{} / {}",done,total).c_str() : "Chrono");
     }
@@ -340,11 +346,12 @@ void Client::draw_linkage() {
     ImGui::BeginDisabled(bool(p.job));
     if (p.page == Page::draw) fields(p);
     else if (p.page == Page::trace) draw_linkage_readings(p);
+    else if (p.page == Page::stroke) draw_stroke_study(p);
     else if (p.page == Page::compare) draw_linkage_experiment(p);
     else draw_linkage_bom(p);
-    if ((p.page == Page::trace && !p.run.frames.empty()) || (p.page == Page::compare && !p.comparisons.empty())) {
+    if (p.replay() || (p.page == Page::compare && !p.comparisons.empty())) {
         ImGui::Spacing();
-        const bool trace_page = p.page == Page::trace;
+        const bool trace_page = p.replay();
         if (ImGui::Button(trace_page ? "导出全部读数和笔迹" : "导出原稿、预测与对照",{-1,0})) {
             try {
                 const auto dest = choose_handoff_file(true,trace_page ? L"linkage.study.json" : L"linkage.challenge.json",

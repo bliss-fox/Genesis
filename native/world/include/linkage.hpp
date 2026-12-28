@@ -32,6 +32,7 @@ LINKAGE_API nlohmann::json describe_linkage(const LinkageRun& run, bool include_
 LINKAGE_API nlohmann::json measure_linkage(const LinkageRun& run, const nlohmann::json& query);
 LINKAGE_API nlohmann::json measure_linkage_passages(
     const LinkageRun& run, double low_deg, double high_deg, std::int64_t from_us = 0);
+LINKAGE_API nlohmann::json measure_linkage_stroke(const LinkageRun& run, const nlohmann::json& question);
 LINKAGE_API PinXY linkage_tracer(const LinkageFrame& frame, std::size_t bar, double fraction, double normal_mm);
 using LinkageProgress = std::function<void(std::size_t completed, std::size_t total)>;
 LINKAGE_API nlohmann::json challenge_linkage(const nlohmann::json& sketch, const nlohmann::json& probe,

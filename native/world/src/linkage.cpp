@@ -367,7 +367,7 @@ json measure_linkage_passages(const LinkageRun& run, double low, double high, Ti
 }
 
 json measure_linkage(const LinkageRun& run, const json& query) {
-    fields(query, {"band_deg", "from_us", "tracer"});
+    fields(query, {"band_deg", "from_us", "tracer", "stroke"});
     json answer = json::object();
     if (query.contains("band_deg")) {
         const auto band = coordinates<2>(query.at("band_deg"), "band_deg");
@@ -391,7 +391,8 @@ json measure_linkage(const LinkageRun& run, const json& query) {
             line["status"] = "measured";
         }
     }
-    if (answer.empty()) throw std::invalid_argument("请选择角区计时或杆上标记");
+    if (query.contains("stroke")) answer["stroke"] = measure_linkage_stroke(run,query.at("stroke"));
+    if (answer.empty()) throw std::invalid_argument("请选择角区计时、杆上标记或直线行程");
     return answer;
 }
 

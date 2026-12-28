@@ -29,11 +29,11 @@ inline bool scalar(const char* label, double& value, const char* format = "%.3f"
     value = v;
     return true;
 }
-inline bool pair(const char* name, double& x, double& y) {
+inline bool pair(const char* name, double& x, double& y, const char* format = "%.2f") {
     ImGui::PushID(name);
-    bool changed = scalar("##x",x,"%.2f",5.1f);
+    bool changed = scalar("##x",x,format,5.1f);
     ImGui::SameLine();
-    changed |= scalar("##y",y,"%.2f",5.1f);
+    changed |= scalar("##y",y,format,5.1f);
     ImGui::SameLine();
     ImGui::TextUnformatted(name);
     ImGui::PopID();

@@ -111,7 +111,7 @@ void LinkageSketch::remove(int i) {
 }
 
 void LinkagePanel::select_page(Page next) {
-    if (next != Page::trace) playing = false;
+    if (next != Page::trace && next != Page::stroke) playing = false;
     if (next != Page::draw) finish_chain();
     if (next != page) pen_drag = false;
     page = next;
@@ -123,6 +123,7 @@ void LinkagePanel::load(const json& doc) {
     undo.clear();
     redo.clear();
     kept_ink.clear();
+    stroke = {};
     editing = 0;
     sketch = saved = std::move(next);
     finish_chain();
@@ -209,6 +210,7 @@ void LinkagePanel::clear_comparison() {
 }
 
 void LinkagePanel::refresh() {
+    preview.reset();
     run = {};
     prepared = {};
     bom = timing = {};
@@ -216,11 +218,14 @@ void LinkagePanel::refresh() {
     notice.clear();
     timing_error.clear();
     ink.clear();
+    stroke.clear();
+    stroke.split = -1;
     clear_comparison();
     cursor = from = 0;
     playhead = 0;
     playing = pen_drag = false;
     probe_pin = selected >= 0 ? selected : sketch.output;
+    stroke.pin = probe_pin;
     bar = std::clamp(bar, 0, std::max(0, static_cast<int>(sketch.bars.size())-1));
     if (sketch.bars.empty()) return;
     try {
@@ -231,17 +236,21 @@ void LinkagePanel::refresh() {
     }
 }
 
-void LinkagePanel::start(bool compare) {
+void LinkagePanel::start(Task purpose) {
     if (job || !prepared) return;
     const auto doc = sketch.document();
-    const json probe{{"pin", probe_pin}, {"offsets_mm", json::array({offset})},
+    json probe{{"pin", probe_pin}, {"offsets_mm", json::array({offset})},
         {"test_damping_nm_s_per_rad", test_damping}, {"double_duration", extend}};
+    if (purpose == Task::sensitivity) {
+        const auto [x,y] = stroke.delta;
+        probe = {{"pin",stroke.pin},{"offsets_mm",{{x,y},{-x,-y}}},{"frozen",stroke.result.at("frozen")}};
+    }
     auto pending = std::make_unique<LinkageJob>();
     auto* task = pending.get();
-    task->comparing = compare;
+    task->purpose = purpose;
     task->worker = std::jthread([task, doc, probe](std::stop_token stop) {
         try {
-            if (task->comparing) {
+            if (task->purpose == Task::compare || task->purpose == Task::sensitivity) {
                 task->comparisons = world::challenge_linkage(doc, probe, [task](size_t done, size_t total) {
                     task->total = total;
                     task->progress = done;
@@ -257,20 +266,24 @@ void LinkagePanel::start(bool compare) {
     job = std::move(pending);
     playing = false;
     notice.clear();
-    if (compare) {
+    if (purpose == Task::sensitivity) {
+        stroke.tested = {};
+    } else if (purpose == Task::compare) {
         comparisons = {};
         select_page(Page::compare);
     } else {
         run = {};
         ink.clear();
+        stroke.clear();
         timing = {};
         cursor = from = 0;
         playhead = 0;
-        select_page(Page::trace);
+        if (page != Page::stroke) select_page(Page::trace);
     }
 }
 
 void LinkagePanel::cancel() {
+    if (preview) preview->cancel();
     if (job) job->worker.request_stop();
 }
 
@@ -283,7 +296,9 @@ void LinkagePanel::collect() {
         notice = "已取消，未采用这次试验";
     } else if (!task->error.empty()) {
         notice = task->error;
-    } else if (task->comparing) {
+    } else if (task->purpose == Task::sensitivity) {
+        stroke.tested = std::move(task->comparisons);
+    } else if (task->purpose == Task::compare) {
         comparisons = std::move(task->comparisons);
         static constexpr const char* ideas[]{"unspecified", "larger_both", "smaller_both", "reversal"};
         comparisons["prediction"] = ideas[prediction];
@@ -297,6 +312,7 @@ void LinkagePanel::collect() {
         fit = true;
         retrace();
         measure();
+        if (page == Page::stroke) find_stroke(task->purpose == Task::recheck);
     }
 }
 
@@ -336,6 +352,87 @@ void LinkagePanel::measure() {
     }
 }
 
+void StrokeStudy::clear() {
+    show_test = false;
+    selected_pass = 0;
+    ink.clear();
+    error.clear();
+    result = tested = {};
+}
+
+void LinkagePanel::find_stroke(bool reuse) {
+    if (job || run.frames.empty()) return;
+    stroke.clear();
+    try {
+        json q;
+        if (reuse) q = {{"frozen",stroke.retained}};
+        else {
+            const auto split = stroke.split < 0 ? sketch.steps/2 : stroke.split;
+            q = {{"travel_mm",stroke.travel},{"band_mm",stroke.width},
+                 {"direction_deg",stroke.direction},{"split_us",run.frames.at(split).time_us}};
+        }
+        stroke.result = world::measure_linkage_stroke(run,q);
+        if (!stroke.result.contains("frozen")) return;
+        const auto& marker = stroke.result.at("frozen").at("marker");
+        const auto i = marker.at("bar").get<size_t>();
+        const auto f = marker.at("fraction").get<double>(), h = marker.at("normal_mm").get<double>();
+        for (const auto& t : run.frames) stroke.ink.push_back(world::linkage_tracer(t,i,f,h));
+        fit = true;
+        if (!stroke.result.at("check").at("passes").empty()) focus_stroke(0);
+        else if (!reuse) focus_stroke(-1);
+        else seek(0);
+    } catch (const std::exception& e) {
+        stroke.clear();
+        stroke.error = e.what();
+    }
+}
+
+void LinkagePanel::focus_stroke(int pass) {
+    stroke.selected_pass = pass;
+    const auto& r = stroke.result;
+    const auto& segment = pass < 0 ? r.at("search") : r.at("check").at("passes").at(pass);
+    const auto t = segment.value("first_outside_us",segment.value("peak_us",segment.at("start_us").get<int>()));
+    seek(t/sketch.step_us);
+}
+
+void LinkagePanel::inspect_move(int index) {
+    if (job || preview) return;
+    const auto& row = stroke.tested.at("moves").at(index);
+    if (row.at("observation")=="not_checked") return;
+    auto copy = sketch;
+    copy.points.at(stroke.pin) = row.at("position_mm").get<Point>();
+    auto other = std::make_unique<LinkagePanel>();
+    other->load(copy.document());
+    other->stroke.retained = stroke.result.at("frozen");
+    other->select_page(Page::stroke);
+    other->start(Task::recheck);
+    playing = false;
+    inspected = index;
+    preview = std::move(other);
+}
+
+bool LinkagePanel::reproduced() const {
+    if (!preview || preview->job || !preview->stroke.result.contains("check")) return false;
+    const auto& passes = preview->stroke.result.at("check").at("passes");
+    const auto& expected = stroke.tested.at("moves").at(inspected).at("original_step");
+    return !passes.empty() && expected.at("experiment_fingerprint")==preview->run.report.at("experiment_fingerprint")
+        && expected.at("first")==passes.front();
+}
+
+void LinkagePanel::adopt_preview() {
+    if (!reproduced()) return;
+    auto copy = std::move(preview);
+    selected = stroke.pin;
+    change(std::move(copy->sketch));
+    stroke.retained = copy->stroke.retained;
+    run = std::move(copy->run);
+    select_page(Page::stroke);
+    retrace();
+    measure();
+    find_stroke(true);
+    notice = "已把这个位置放入草图，通道保持不动。Ctrl+Z 可撤销。";
+}
+
 json LinkagePanel::study() const {
     if (run.frames.empty() || job) throw std::logic_error("请先完成试算");
     json out = world::describe_linkage(run, true);
@@ -345,6 +442,8 @@ json LinkagePanel::study() const {
         q["from_us"] = run.frames.at(from).time_us;
     }
     out["measurement"] = world::measure_linkage(run, q);
+    if (!stroke.result.empty()) out["measurement"]["stroke"] = stroke.result;
+    if (!stroke.tested.empty()) out["stroke_test"] = stroke.tested;
     if (!timing_error.empty())
         out["measurement"]["passages"] = {{"status", "not_checked"}, {"diagnostic", timing_error}};
     return out;

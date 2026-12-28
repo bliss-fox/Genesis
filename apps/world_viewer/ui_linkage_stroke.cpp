@@ -1,0 +1,294 @@
+#include "ui_linkage.hpp"
+#include "ui_linkage_tools.hpp"
+#include <format>
+#include <numbers>
+
+namespace genesis::ui {
+namespace {
+using namespace linkage_ui;
+using nlohmann::json;
+
+void profile(LinkagePanel& p, const json& segment) {
+    const auto& f = p.stroke.result.at("frozen");
+    const auto center = f.at("center_mm").get<world::PinXY>();
+    const auto a = f.at("direction_deg").get<double>()*std::numbers::pi/180;
+    const double limit = .5*f.at("band_mm").get<double>();
+    const int begin = segment.at("start_us").get<int>()/p.sketch.step_us;
+    const int end = segment.at("end_us").get<int>()/p.sketch.step_us;
+    double range = limit;
+    std::vector<double> samples;
+    for (int i=begin; i<=end; ++i) {
+        const auto& xy = p.stroke.ink[i];
+        const double d = (xy[1]-center[1])*std::cos(a)-(xy[0]-center[0])*std::sin(a);
+        samples.push_back(d);
+        range=std::max(range,std::abs(d));
+    }
+    ImGui::TextColored(muted,"横向偏差放大   /   允许 ±%.5g mm",limit);
+    const auto origin = ImGui::GetCursorScreenPos();
+    const ImVec2 size{ImGui::GetContentRegionAvail().x,em()*4.6f};
+    const ImVec2 bottom{origin.x+size.x, origin.y+size.y};
+    const auto x = [&](int i) { return origin.x+float(i-begin)*size.x/float(end-begin); };
+    const auto y = [&](double v) { return origin.y+size.y*float(.5-.42*v/range); };
+    auto* dl = ImGui::GetWindowDrawList();
+    ImGui::InvisibleButton("##deviation",size);
+    if (ImGui::IsItemActive()) {
+        const double ratio = std::clamp((ImGui::GetIO().MousePos.x-origin.x)/size.x,0.f,1.f);
+        p.seek(begin+static_cast<int>(std::round((end-begin)*ratio)));
+    }
+    dl->AddRectFilled(origin,bottom,IM_COL32(8,22,33,255),4);
+    dl->AddRectFilled({origin.x,y(limit)},{bottom.x,y(-limit)},IM_COL32(44,134,116,48));
+    for (double side : {-limit,limit})
+        dl->AddLine({origin.x,y(side)},{bottom.x,y(side)},IM_COL32(113,202,176,185));
+    dl->AddLine({origin.x,y(0)},{bottom.x,y(0)},IM_COL32(154,177,187,85));
+    for (int i=begin; i<=end; ++i) {
+        const auto v = samples[i-begin];
+        const auto color = std::abs(v) > limit ? IM_COL32(250,116,92,255) : IM_COL32(122,207,255,255);
+        dl->AddRectFilled({x(i)-1.1f,y(v)-1.1f},{x(i)+1.1f,y(v)+1.1f},color);
+    }
+    if (p.cursor>=begin && p.cursor<=end) {
+        dl->AddLine({x(p.cursor),origin.y},{x(p.cursor),bottom.y},IM_COL32(255,207,112,245),2);
+        ImGui::Text("当前偏差  %+.6f mm",samples[p.cursor-begin]);
+    } else ImGui::TextDisabled("拖动偏差图，逐帧看这段运动");
+}
+
+void sensitivity(LinkagePanel& p) {
+    auto& d = p.stroke;
+    ImGui::TextColored(muted,"移动一点，笔位和通道都保持不变");
+    ImGui::SetNextItemWidth(em()*4.5f);
+    if (ImGui::BeginCombo("移动点",std::format("{}",char('A'+d.pin)).c_str())) {
+        for (int i=0; i<static_cast<int>(p.sketch.points.size()); ++i)
+            if (ImGui::Selectable(std::format("{}",char('A'+i)).c_str(),i==d.pin) && i!=d.pin) {
+                d.pin=i;
+                d.tested={};
+            }
+        ImGui::EndCombo();
+    }
+    if (pair("位移 X / Y  mm",d.delta[0],d.delta[1],"%.6g")) d.tested={};
+    const auto [x,y] = d.delta;
+    ImGui::Text("正向 (%+.5g, %+.5g)   反向 (%+.5g, %+.5g)",x,y,-x,-y);
+    const bool valid = (x || y) && std::abs(x)<=20000 && std::abs(y)<=20000;
+    if (!valid) explain("给出非零位移，分量不能超出 ±20000 mm。",warm);
+    ImGui::BeginDisabled(!valid);
+    if (action("复核三种位置  ·  各算两种步长",true,-1)) {
+        try { p.start(LinkagePanel::Task::sensitivity); }
+        catch (const std::exception& e) { p.notice=e.what(); }
+    }
+    ImGui::EndDisabled();
+    if (d.tested.empty()) {
+        explain("从零时刻起，只看每次试算第一次进入通道的行程。移动点会同时改变相邻杆的长度、质量和惯量。");
+        return;
+    }
+    const auto row = [&](const char* name, const json& r, int index) {
+        if (r.contains("diagnostic")) {
+            explain(name+std::string("  未检  ")+r.at("diagnostic").get<std::string>(),warm);
+            return;
+        }
+        const bool outside = r.at("observation")=="outside";
+        ImGui::PushID(index);
+        if (index>=0) {
+            if (ImGui::SmallButton("回放")) {
+                try { p.inspect_move(index); }
+                catch (const std::exception& e) { p.notice=e.what(); }
+            }
+            ImGui::SameLine();
+        } else ImGui::Indent(em()*2.8f);
+        ImGui::TextColored(outside ? red : mint,"%s  %s   %.5f / %.5f",name,outside ? "越界":"带内",
+            r.at("original_step").at("first").at("max_offset_mm").get<double>(),
+            r.at("smaller_step").at("first").at("max_offset_mm").get<double>());
+        if (index<0) ImGui::Unindent(em()*2.8f);
+        ImGui::PopID();
+    };
+    ImGui::SeparatorText("从头复算  /  首次进入");
+    ImGui::TextDisabled("最大偏差 mm   %d / %d μs    允许 %.5g",p.sketch.step_us,p.sketch.step_us/2,d.width*.5);
+    row("原稿",d.tested.at("reference"),-1);
+    row("正向",d.tested.at("moves").at(0),0);
+    row("反向",d.tested.at("moves").at(1),1);
+    if (d.tested.contains("diagnostic")) explain(d.tested.at("diagnostic").get<std::string>(),warm);
+    explain("点回放在副本中复算，查看首次越界或偏差最大的那一帧。");
+    explain("移动点还改变相邻杆的尺寸和惯量。两种步长同意也不能确定实际加工公差。");
+}
+
+void observations(LinkagePanel& p) {
+    const auto& r = p.stroke.result;
+    const auto& f = r.at("frozen");
+    const auto& pen = f.at("marker");
+    const auto [a,b] = f.at("edge").get<LinkageSketch::Edge>();
+    const auto& c = r.at("check");
+    ImGui::TextColored(mint,"杆 %c%c   比例 %.3f   偏距 %.3f mm",'A'+a,'A'+b,
+        pen.at("fraction").get<double>(),pen.at("normal_mm").get<double>());
+    ImGui::Text("带内 %d   越界 %d   反向 %d   未检 %d",c.at("inside_count").get<int>(),c.at("outside_count").get<int>(),
+        c.at("reversed_count").get<int>(),c.at("not_checked_count").get<int>());
+    const auto& passes = c.at("passes");
+    const auto choose = [&](int i, const json& s, const char* label) {
+        ImGui::PushID(i);
+        const bool picked = ImGui::Selectable(std::format("{}    {:g} 至 {:g} ms",label,
+            s.at("start_us").get<double>()*.001,s.at("end_us").get<double>()*.001).c_str(),p.stroke.selected_pass==i);
+        if (picked) p.focus_stroke(i);
+        ImGui::PopID();
+    };
+    if (r.contains("search")) choose(-1,r.at("search"),"发现");
+    for (int i=0; i<static_cast<int>(passes.size()); ++i) {
+        const auto& status = passes.at(i).at("status");
+        choose(i,passes.at(i),status=="inside"?"带内":status=="outside"?"越界":status=="reversed"?"反向":"未检");
+    }
+    const int i = p.stroke.selected_pass;
+    if (i>=0 && passes.empty()) return;
+    const auto& sel = i<0 ? r.at("search") : passes.at(i);
+    if (i>=0) {
+        if (sel.contains("diagnostic")) explain(sel.at("diagnostic").get<std::string>(),warm);
+        ImGui::Text("最大偏差 %.5f mm   %d 帧",sel.at("max_offset_mm").get<double>(),sel.at("sample_count").get<int>());
+    }
+    profile(p,sel);
+}
+void question(LinkagePanel& p) {
+    auto& d = p.stroke;
+    ImGui::SeparatorText("能不能沿直线送一段？");
+    bool changed = scalar("向前的距离  mm",d.travel,"%.5g");
+    changed |= scalar("通道总宽  mm",d.width,"%.5g");
+    changed |= scalar("方向  °",d.direction,"%.4g");
+    if (!p.run.frames.empty()) {
+        if (ImGui::SmallButton("在当前帧分段")) { d.split=p.cursor; changed=true; }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("等分")) { d.split=-1; changed=true; }
+        ImGui::SameLine();
+        ImGui::TextDisabled("%.2f ms",(d.split<0 ? p.sketch.steps/2 : d.split)*p.sketch.step_us*.001);
+    }
+    if (changed) d.clear();
+    ImGui::BeginDisabled(!p.prepared);
+    if (action(p.run.frames.empty() ? "试算并找直线" : "只在前段找，后段复查",true,-1)) {
+        if (!p.run.frames.empty()) p.find_stroke(false);
+        else {
+            try { p.start(); } catch (const std::exception& e) { p.notice=e.what(); }
+        }
+    }
+    if (!d.retained.empty()) {
+        if (ImGui::Button("复查固定通道",{-1,0})) {
+            d.travel=d.retained.at("travel_mm").get<double>();
+            d.width=d.retained.at("band_mm").get<double>();
+            d.direction=d.retained.at("direction_deg").get<double>();
+            if (!p.run.frames.empty()) p.find_stroke(true);
+            else {
+                try { p.start(LinkagePanel::Task::recheck); }
+                catch (const std::exception& e) { p.notice=e.what(); }
+            }
+        }
+    }
+    ImGui::EndDisabled();
+    if (!d.error.empty()) explain(d.error,red);
+    const auto& r = d.result;
+    if (r.contains("search")) {
+        const auto& s = r.at("search");
+        ImGui::TextColored(mint,"%d 个笔位  ·  最长 %.3f mm",s.at("locations").get<int>(),s.at("best_travel_mm").get<double>());
+    }
+    if (r.contains("diagnostic")) explain(r.at("diagnostic").get<std::string>(),warm);
+    if (!r.contains("frozen")) {
+        explain("0° 向右，90° 向上。每根杆上试 105 个虚拟笔位，选采样点连续向前且横向变化不超过带宽的最长一段。");
+        explain("笔位和通道只用前段确定。在之后的记录里检查同一个地方，不重新对齐。");
+    }
+}
+
+void summary(const LinkagePanel& p) {
+    const auto& f = p.stroke.result.at("frozen");
+    ImGui::TextColored(mint,"行程 %g mm   总宽 %g mm   %g°",f.at("travel_mm").get<double>(),
+        f.at("band_mm").get<double>(), f.at("direction_deg").get<double>());
+    const auto& report = p.run.report;
+    const auto& status = report.at("original_evaluation").at("target_status");
+    const bool goal = p.sketch.min_span>0 || p.sketch.min_rotation>0;
+    ImGui::TextColored(goal ? warm : muted,"输出跨度 %.2f°   原目标%s",
+        report.at("trajectory").at("load_summary").at("swing_deg").get<double>(),
+        goal ? (status=="failed"?"未达标":status=="passed"?"已达标":"未检") : "未设置");
+}
+} // namespace
+
+void draw_stroke_study(LinkagePanel& p) {
+    auto& d = p.stroke;
+    if (!d.result.contains("frozen")) {
+        question(p);
+        return;
+    }
+    const auto& r = d.result;
+    summary(p);
+    const float half = .5f*(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x);
+    if (action("原稿读数",!d.show_test,half)) d.show_test=false;
+    ImGui::SameLine();
+    if (action("挪一点试试",d.show_test,half)) d.show_test=true;
+    if (d.show_test) {
+        sensitivity(p);
+        return;
+    }
+    if (r.contains("search")) {
+        const auto& s = r.at("search");
+        ImGui::Text("%d 个笔位  ·  最长 %.3f mm",s.at("locations").get<int>(),s.at("best_travel_mm").get<double>());
+        ImGui::TextColored(muted,"蓝色为发现段。只统计 %g ms 之后。",s.at("through_us").get<double>()*.001);
+    } else explain("本次从头复查固定通道，未重新选线。",warm);
+    if (r.contains("diagnostic")) explain(r.at("diagnostic").get<std::string>(),warm);
+    observations(p);
+    if (ImGui::Button("固定供下次复查")) {
+        d.retained=r.at("frozen");
+        p.notice="已固定。改动后，在直线页点「复查固定通道」。";
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("移笔到这里")) {
+        const auto& marker=r.at("frozen").at("marker");
+        p.bar=marker.at("bar").get<int>();
+        p.fraction=marker.at("fraction").get<double>();
+        p.normal=marker.at("normal_mm").get<double>();
+        p.retrace();
+        p.select_page(LinkagePanel::Page::trace);
+    }
+    if (ImGui::Button("换个条件再找")) d.clear();
+    explain("虚拟笔没有质量，不校核实体安装与帧间运动。");
+}
+
+void draw_stroke_preview(LinkagePanel& source) {
+    auto& p = *source.preview;
+    p.collect();
+    p.tick(ImGui::GetIO().DeltaTime);
+    if (ImGui::Button("返回原稿   Esc") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        source.preview.reset();
+        return;
+    }
+    ImGui::SameLine();
+    const auto pin = source.stroke.pin;
+    const auto [x,y] = p.sketch.points.at(pin);
+    ImGui::TextColored(warm,"%s回放   /   %c  移至 (%.7g, %.7g) mm    原稿未改动",
+        source.inspected==0 ? "正向":"反向",'A'+pin,x,y);
+    const auto space = ImGui::GetContentRegionAvail();
+    const auto height = space.y-2*ImGui::GetFrameHeightWithSpacing()-em()*4.35f;
+    ImGui::BeginChild("##preview-canvas",{std::max(em()*10,space.x-em()*23),space.y});
+    draw_linkage_canvas(p,std::max(4*em(),height));
+    if (p.replay()) draw_linkage_transport(p);
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("##read-only",{0,space.y},ImGuiChildFlags_Borders);
+    bool adopt = false;
+    if (p.job) {
+        ImGui::Text("原步长重算中   ·   按 Esc 取消");
+        ImGui::ProgressBar(-float(ImGui::GetTime()),{-1,0},"Chrono");
+    } else if (!source.reproduced()) {
+        explain("未能复现选中行的首次行程，不能采用。",red);
+        for (const auto* info : {&p.problem,&p.notice,&p.stroke.error})
+            if (!info->empty()) explain(*info,warm);
+    } else {
+        summary(p);
+        ImGui::SeparatorText("保持原通道  /  从头核对");
+        observations(p);
+        const auto& first = p.stroke.result.at("check").at("passes").front();
+        if (first.contains("first_outside_us")) {
+            ImGui::TextColored(red,"首段超出 %.6f mm", -first.at("margin_mm").get<double>());
+            if (ImGui::Button("首次越界")) p.focus_stroke(0);
+            ImGui::SameLine();
+        } else ImGui::TextColored(mint,"首段余量 %.6f mm",first.at("margin_mm").get<double>());
+        if (ImGui::Button("首段偏差最大处")) {
+            p.stroke.selected_pass = 0;
+            p.seek(first.at("peak_us").get<int>()/p.sketch.step_us);
+        }
+        explain("回到原稿会保留对照。采用后可撤销草图修改，原对照需重算。");
+        adopt = action("只把这个位置放到草图",false,-1);
+        if (ImGui::CollapsingHeader("同版 BOM")) draw_linkage_bom(p);
+    }
+    ImGui::EndChild();
+    if (adopt) source.adopt_preview();
+}
+
+} // namespace genesis::ui
