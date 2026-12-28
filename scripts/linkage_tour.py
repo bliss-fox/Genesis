@@ -247,11 +247,15 @@ def payload(evidence):
 
 
 def render(data, page="index"):
-    require(page in ("index", "relay", "choice", "explore", "offsets"), "Unknown notebook page")
+    require(page in ("index", "relay", "choice", "explore", "offsets", "solids"), "Unknown notebook page")
     template = (ASSETS / (page + ".html")).read_text(encoding="utf-8")
-    files = ["notebook.js"] if page == "explore" else ["measurement.js", "paint.js", "notebook.js"]
+    files = ["notebook.js"] if page in ("explore", "solids") else ["measurement.js", "paint.js", "notebook.js"]
+    if page == "solids":
+        files.append("solid_view.js")
     if page == "choice":
         files.append("timing.js")
+    if page == "offsets":
+        files.append("offset_ring.js")
     files.append("lab.js" if page == "index" else page + ".js")
     scripts = "\n".join((ASSETS / name).read_text(encoding="utf-8") for name in files)
     styles = (ASSETS / "lab.css").read_text(encoding="utf-8")

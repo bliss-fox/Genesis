@@ -73,7 +73,7 @@ def catalog(selected, recorded=False):
         else:
             schema = obj({
                 "source": {"type": "string", "enum": sources},
-                "sketch": {"type": "object", "description": "Inline genesis.linkage v1 input. Inspect ink for an example."},
+                "sketch": {"type": "object", "description": "Inline genesis.linkage v1 or v2. Inspect ink for a flat drawing or bored for layers and through-holes."},
                 **{key: PARAMS[key] for key in keys if key != "window" or recorded},
             }, REQUIRED.get(name, ()))
             schema["oneOf"] = [{"required": ["source"]}, {"required": ["sketch"]}]

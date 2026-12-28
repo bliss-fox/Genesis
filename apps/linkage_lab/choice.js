@@ -47,7 +47,9 @@ function showStructure() {
     char(i),x,y,[s.fixed.includes(i)?"固定":"活动",s.input===i?"施加力矩":"",s.output===i?"输出阻尼":""].filter(Boolean).join(" · ")
   ])));
   text("links",s.bars.map((_,i)=>barName(s,i)).join("、")+"。动杆总质量 "+d.mass_g.toFixed(3)+" g。");
-  text("material","杆宽 "+s.width_mm+" mm，厚 "+s.thickness_mm+" mm，密度 "+s.density_kg_m3+" kg/m³。");
+  text("material","杆宽 "+s.width_mm+" mm，厚 "+s.thickness_mm+" mm，密度 "+s.density_kg_m3+" kg/m³。"+
+    (s.stack?"通孔直径 "+s.stack.bore_diameter_mm+" mm，相邻层净距 "+s.stack.gap_mm+
+      " mm，底板和各杆层号 "+s.stack.layers.join("、")+"。按理想转轴试算，未建模销轴或孔壁接触。":"共面无孔。"));
   const m=d.reading.frozen.marker;
   const fit=d.pen_source==="route_fit"?"前段选笔":"记录笔位";
   text("equipment","输入 "+char(s.input)+"，输出 "+char(s.output)+"。"+fit+"在 "+barName(s,m.bar)+
@@ -279,7 +281,7 @@ function setup() {
     const b=button("",()=>selectDrawing(i)), s=d.trace.sketch;
     b.className="drawing";
     const canvas=el("canvas"); canvas.dataset.index=i;
-    const caption=s.bars.length+" 根动杆 · "+d.loops+" 闭环";
+    const caption=s.stack?"通孔 "+s.stack.bore_diameter_mm+" mm":s.bars.length+" 根动杆 · "+d.loops+" 闭环";
     const title=el("b");
     title.append(el("span",nameOf(i),"key"),caption);
     b.append(canvas,title,

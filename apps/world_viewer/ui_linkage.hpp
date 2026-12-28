@@ -11,6 +11,12 @@ namespace genesis::ui {
 struct LinkageSketch {
     using Point = world::PinXY;
     using Edge = std::array<int, 2>;
+    struct Stack {
+        double diameter = 6, gap = 1;
+        std::vector<int> layers{0}; // frame, then one entry per bar
+        bool operator==(const Stack&) const = default;
+    };
+    std::optional<Stack> stack;
     std::vector<Point> points;
     std::vector<Edge> bars;
     std::vector<int> fixed;
@@ -27,6 +33,9 @@ struct LinkageSketch {
     bool grounded(int i) const;
     bool unique_axis(int i) const;
     void support(int i);
+    void assign_layers();
+    int layer_for_edge(int i) const;
+    void erase_bar(int i);
     void remove(int i);
     void choose_axes();
 };

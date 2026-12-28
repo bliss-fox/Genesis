@@ -507,6 +507,7 @@ json connection_to_json(const Connection& c) {
                                exact_json_number(c.local_anchor_b_mm[2])}},
         {"status", c.status == ConnectionStatus::valid ? "valid" : "invalid"}
     };
+    if (c.paired_bores) out["axis_reference"] = "paired_bores";
     if (c.type == ConnectionType::revolute || c.type == ConnectionType::prismatic ||
         c.type == ConnectionType::cylindrical) {
         out["axis"] = {exact_json_number(c.axis[0]),
@@ -843,7 +844,7 @@ Connection parse_connection_json(
     try {
         fields(c, {"id", "type", "part_a_id", "part_b_id",
                    "local_anchor_a_mm", "local_anchor_b_mm",
-                   "axis", "relative_rotation_deg", "limits_mm", "limits_deg",
+                   "axis", "axis_reference", "relative_rotation_deg", "limits_mm", "limits_deg",
                    "status", "invalid_reason"});
     } catch (const std::exception& ex) {
         throw std::invalid_argument(loc_early + " 包含非法字段：" + ex.what());
@@ -892,6 +893,11 @@ Connection parse_connection_json(
         throw std::invalid_argument(loc + " 缺少或非法的零件引用：" + ex.what());
     }
     const std::string loc_full = format_loc(conn.id, conn.part_a_id, conn.part_b_id);
+    if (c.contains("axis_reference")) {
+        if (conn.type != ConnectionType::revolute || text(c, "axis_reference") != "paired_bores")
+            throw std::invalid_argument(loc_full + " 仅旋转副可显式引用 paired_bores 成对通孔");
+        conn.paired_bores = true;
+    }
     const auto ita = part_map.find(conn.part_a_id);
     if (ita == part_map.end()) {
         throw std::invalid_argument(loc_full + " 引用了不存在的零件 part_a_id：" + conn.part_a_id);

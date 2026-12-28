@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 
 from linkage_lab import EXAMPLES, Lab, document, encode, engine_call
+from linkage_layout import changed_sketch
 from linkage_tour import attachments, pack_motion, render, require
 
 
@@ -20,6 +21,37 @@ def example_studies():
             sketch["pins_mm"][1] = [27, 16]
         trial = Lab().run(request["name"], dict(options, sketch=sketch))
         require(trial.study is not None, f"Missing study for {name}")
+        yield trial.study
+
+
+def bore_drawings():
+    """The flat sketch and an explicit series of experimental bore sizes."""
+    relay = document(EXAMPLES / "linkage-relay.json")
+    flat = changed_sketch(relay, document(EXAMPLES / "linkage-offsets.json")["edits"])
+    bored = document(EXAMPLES / "linkage-bored.json")
+    stack = bored.pop("stack")
+    require(bored == dict(flat, format_version=2), "Stacked and flat geometry must use the same drawing")
+    yield flat
+    for diameter in (4, 5, 6, 7, 8):
+        yield dict(bored, stack=dict(stack, bore_diameter_mm=diameter))
+
+
+def bore_studies(question):
+    """Fit one pen on the flat sketch. Hold its local coordinates for all five bore sizes."""
+    route = document(EXAMPLES / "linkage-route.json")
+    lab = Lab()
+    pen = {"bar": 1}
+    for sketch in bore_drawings():
+        trial = lab.run("genesis_probe_pen", {
+            "sketch": sketch, "pin": question["pin"], "offsets_mm": question["offsets_mm"],
+            "stroke": {"route": route, **pen},
+        })
+        require(trial.study and "stroke_test" in trial.study, "Could not reproduce the bore experiment")
+        marker = trial.study["stroke_test"]["probe"]["frozen"]["marker"]
+        if "stack" not in sketch:
+            pen = {"marker": marker}
+        else:
+            require(marker == pen["marker"], "Pen drifted between drawings")
         yield trial.study
 
 
@@ -80,21 +112,29 @@ def comparison(group, question, evidence):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("studies", type=Path, nargs="*", help="Two to six recorded linkage trials")
-    parser.add_argument("--examples", action="store_true", help="Generate the six example studies")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--examples", action="store_true", help="Generate the six example studies")
+    mode.add_argument("--bores", action="store_true", help="Compare a flat sketch with five drilled copies")
     parser.add_argument("--window", type=Path, help="Timing and displacement conditions")
     parser.add_argument("--out", type=Path, required=True, help="New directory, including all selected data")
     args = parser.parse_args()
     folder = args.out.resolve()
     require(not folder.exists(), "Use a new output directory")
-    if args.examples:
+    if args.bores:
+        if args.studies or args.window:
+            parser.error("--bores uses the common example window and its own six drawings")
+        question = document(EXAMPLES / "linkage-layouts.json")["window"]
+        studies = bore_studies(question)
+    elif args.examples:
         if args.studies:
             parser.error("Choose --examples or your own studies")
         studies = example_studies()
+        question = document(args.window or EXAMPLES / "linkage-window.json")
     else:
         if not args.window or not 2 <= len(args.studies) <= 6:
             parser.error("Provide --window and two to six full studies, or choose --examples")
         studies = (document(path) for path in args.studies)
-    question = document(args.window or EXAMPLES / "linkage-window.json")
+        question = document(args.window)
     group = verify_group(studies, question)
     save_group(folder, group, question)
     html = render(comparison(group, question, folder / "Evidence"), "choice")

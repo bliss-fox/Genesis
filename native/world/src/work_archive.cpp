@@ -175,6 +175,7 @@ int work_archive_format_version(const View& view) {
         if (cp) parts.push_back(cp->part);
     }
     const Simulation sim = parse_simulation(view->input.at("simulation"));
+    if (std::ranges::any_of(view->connections, &Connection::paired_bores)) return 10;
     if (view->state == DesignState::assembly && view->input.contains("target"))
         return view->input.at("target").contains("handoff") ? 9 : 8;
     if (assembly_uses_stage4_automation(view->sensors, view->controller)) {
@@ -513,11 +514,11 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (!doc.contains("format_version"))
         throw std::invalid_argument("缺少或非法的存档格式版本 format_version");
     const auto fmt_ver = strict_int64(doc.at("format_version"), "format_version");
-    if (fmt_ver < 1 || fmt_ver > 9)
-        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（支持 v1–v9）", fmt_ver));
+    if (fmt_ver < 1 || fmt_ver > 10)
+        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（支持 v1–v10）", fmt_ver));
     const bool has_handoff = doc.contains("target") && doc.at("target").contains("handoff");
-    if ((fmt_ver == 9) != has_handoff)
-        throw std::invalid_argument("仅 v9 存档允许且必须包含 target.handoff 工件交接目标");
+    if (fmt_ver < 10 && (fmt_ver == 9) != has_handoff)
+        throw std::invalid_argument("v9 存档必须包含 target.handoff 工件交接目标，旧版本不支持");
 
     const std::string work_id = text(doc, "work_id");
     std::string saved_session;
@@ -591,7 +592,7 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
                 sim_wrapper[key] = doc.at(key);
             }
         }
-        if (criteria.empty() || !integrity.contains("experiment_criteria_fingerprint") ||
+        if ((criteria.empty() && fmt_ver < 10) || !integrity.contains("experiment_criteria_fingerprint") ||
             fingerprint(criteria) != text(integrity, "experiment_criteria_fingerprint"))
             throw std::invalid_argument(std::format("v{} 存档缺少有效的试算验收条件或指纹", fmt_ver));
     } else if (doc.contains("target") || integrity.contains("experiment_criteria_fingerprint")) {
@@ -762,6 +763,12 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
                 throw std::invalid_argument(std::format("v{} 存档不含连接且发号表为空，请使用 v2 格式", fmt_ver));
             }
         }
+        const bool paired = std::ranges::any_of(parsed_conns, &Connection::paired_bores);
+        if (fmt_ver == 10 && !paired)
+            throw std::invalid_argument(has_handoff ? "无成对通孔转轴的工件交接存档应使用 v9，不能改标为 v10" :
+                                                      "v10 作品须至少声明一个成对通孔转轴");
+        if (fmt_ver != 10 && paired)
+            throw std::invalid_argument("显式成对通孔转轴需要 v10 作品");
         const auto topology = validate_connections_and_topology(parsed_parts, parsed_props, frame_id, parsed_conns);
 
         std::optional<DriveSpec> parsed_drive;

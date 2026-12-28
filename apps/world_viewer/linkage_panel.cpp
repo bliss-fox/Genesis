@@ -16,6 +16,10 @@ json LinkageSketch::document() const {
         {"damping_nm_s_per_rad", damping}, {"gravity_y_m_s2", gravity}, {"step_us", step_us}, {"steps", steps}};
     if (min_span != 0) doc["min_swing_deg"] = min_span;
     if (min_rotation != 0) doc["min_input_rotation_deg"] = min_rotation;
+    if (stack) {
+        doc["format_version"] = 2;
+        doc["stack"] = {{"layers",stack->layers},{"gap_mm",stack->gap},{"bore_diameter_mm",stack->diameter}};
+    }
     return doc;
 }
 
@@ -62,8 +66,24 @@ LinkageSketch LinkageSketch::read(const json& doc) {
     s.steps = clock_value("steps");
     s.min_span = doc.value("min_swing_deg", 0.);
     s.min_rotation = doc.value("min_input_rotation_deg", 0.);
+    if (doc.contains("stack")) {
+        const auto& v = doc.at("stack");
+        auto& stack = s.stack.emplace();
+        stack.gap = v.at("gap_mm").get<double>();
+        stack.diameter = v.at("bore_diameter_mm").get<double>();
+        const auto& layers = v.at("layers");
+        if (!layers.is_array() || layers.size() != bars.size()+1)
+            throw std::invalid_argument("按底板、各杆次序每件给一层");
+        stack.layers.clear();
+        for (const auto& layer : layers) {
+            if (!layer.is_number_integer() || layer < 0 || layer > 32 ||
+                (stack.layers.empty() != (layer == 0)))
+                throw std::invalid_argument("底板须为第 0 层，动杆层号须为 1 至 32 的整数");
+            stack.layers.push_back(layer.get<int>());
+        }
+    }
     if (!doc.at("format_version").is_number_integer() || s.document() != doc)
-        throw std::invalid_argument("请使用连杆草图 v1，检查字段、量纲和整数类型");
+        throw std::invalid_argument("请使用连杆草图 v1 或分层草图 v2，检查字段、量纲和整数类型");
     return s;
 }
 
@@ -98,10 +118,34 @@ void LinkageSketch::support(int i) {
     choose_axes();
 }
 
+int LinkageSketch::layer_for_edge(int i) const {
+    // A starting arrangement only. Nonadjacent bars can still intersect.
+    std::array<bool,33> used{};
+    for (int j = 0; j < i; ++j) {
+        const auto [a,b] = bars[j];
+        const auto [c,d] = bars[i];
+        if (a == c || a == d || b == c || b == d) used[stack->layers[j+1]] = true;
+    }
+    return static_cast<int>(std::find(used.begin()+1,used.end(),false)-used.begin());
+}
+
+void LinkageSketch::assign_layers() {
+    if (!stack) stack.emplace();
+    stack->layers = {0};
+    for (int j = 0; j < static_cast<int>(bars.size()); ++j)
+        stack->layers.push_back(layer_for_edge(j));
+}
+
+void LinkageSketch::erase_bar(int i) {
+    bars.erase(bars.begin()+i);
+    if (stack) stack->layers.erase(stack->layers.begin()+i+1);
+}
+
 void LinkageSketch::remove(int i) {
     points.erase(points.begin() + i);
     std::erase(fixed, i);
-    std::erase_if(bars, [=](const Edge& v) { return v[0] == i || v[1] == i; });
+    for (int j = static_cast<int>(bars.size())-1; j >= 0; --j)
+        if (bars[j][0] == i || bars[j][1] == i) erase_bar(j);
     for (auto& j : fixed) if (j > i) --j;
     for (auto& e : bars) for (auto& j : e) if (j > i) --j;
     for (auto* p : {&input, &output}) {
@@ -192,6 +236,8 @@ void LinkagePanel::connect(Point point, int hit) {
             return e == LinkageSketch::Edge{chain, hit} || e == LinkageSketch::Edge{hit, chain};
         })) { notice = "这两个点之间已有杆"; return; }
         next.bars.push_back({chain, hit});
+        if (next.stack)
+            next.stack->layers.push_back(next.layer_for_edge(static_cast<int>(next.bars.size())-1));
         if (next.bars.size() == 2) bar = 1;
         next.choose_axes();
     }

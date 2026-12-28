@@ -23,6 +23,8 @@ C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0
 
 **真能装在一起吗？** 打开「清单 → 检查初始实体干涉」，逐对读出[重叠体积与间距](docs/LINKAGE.md#interference)。理想平面运动可以成立，几件实体仍可能占用同一空间。
 
+**分层、开孔后再试。** 用[三维实体回放](docs/LINKAGE.md#bores)切换共面稿和五种孔径。再做一轮[圆周位移复查](docs/LINKAGE_AGENT.md#circle)，直接定位到两种步长出现分歧的那一次经过。
+
 **给智能体一个可复查的问题。** 不接模型也可以直接运行[问题文件](docs/LINKAGE_AGENT.md)，保留原图、摘要和完整试验。可选的本机 MCP 接口能在副本中试一张改图，不能写入作品。还可以[生成离线实验手记](docs/LINKAGE_AGENT.md#notebook)，让另一位创作者拖动笔尖，带走新的问题。
 
 **如果一台机器没能完成你给它的任务，你愿意再看它运行一次吗？**<br>
@@ -59,7 +61,7 @@ flowchart LR
     W --> E["独立物理评价<br/>Energy & Trajectory"]
 ```
 
-- **世界内核 (`native/world/`)**：C++20 共享库 `world.dll` + 无窗口 CLI `world_release.exe`。管理不可变版本设计、原子事务历史、永久零件/连接编号、同版 BOM、严格 JSON 校验、`genesis.work` v1–v9 可编辑存档、快照传感器与确定性 ZOH 软 PLC，以及独立交接判定、方案对照和外部读数复核。
+- **世界内核 (`native/world/`)**：C++20 共享库 `world.dll` + 无窗口 CLI `world_release.exe`。管理不可变版本设计、原子事务历史、永久零件/连接编号、同版 BOM、严格 JSON 校验、`genesis.work` v1–v10 可编辑存档、快照传感器与确定性 ZOH 软 PLC，以及独立交接判定、方案对照和外部读数复核。
 - **几何与 CAD 互通 (OCCT 7.9.3, LGPL-2.1 动态链接)**：确定性 B-Rep 拉伸/解析曲线/孔·槽·盲腔/边圆角·倒角/自定义工作平面/6-DOF 位姿、精确质量/质心/惯量张量积分，以及 STEP AP242 导入导出、glTF 2.0（`.glb`/`.gltf`）与 STL 导出。
 - **正向多体动力学 (Project Chrono 10.0, BSD-3)**：双精度 Bullet（`CH_USE_BULLET_DOUBLE=ON`）接触与库仑干摩擦（NSC + SMC）、五类空间运动副与行程硬限位、线性/扭转弹簧、齿轮/皮带/丝杠耦合、正向电机速度-转矩包络曲线、独立半步校核与能量收支核算。
 - **原生现代客户端 (`apps/world_viewer/`)**：Windows x64 DX12 原生客户端 `Genesis.exe`（Wicked Engine DX12 + MIT Dear ImGui Docking + ImPlot），内置停靠工作区、3D 平移/旋转 Gizmo、同版 BOM、实时遥测曲线、自动化·PLC 面板与 WinHTTP/DPAPI 加密多零件 AI 辅助对照。

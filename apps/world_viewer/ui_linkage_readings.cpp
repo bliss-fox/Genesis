@@ -303,8 +303,15 @@ void draw_linkage_interference(LinkagePanel& p) {
     explain(std::format("原位 {} 对   重叠 {}   接触或待定 {}   未检 {}",
         result.at("pair_count").get<size_t>(), overlap, uncertain, missing),
         overlap ? red : (missing || uncertain ? warm : mint));
-    explain(overlap ? "同一空间里有多个实体。试制前还需分层、留间隙并设计销孔。" :
+    explain(overlap ? "存在实体重叠。请检查层号、净距与孔位。" :
                       "这里只看初始位置。尚未检查运动中的碰撞与制造间隙。");
+    const auto bounds = result.find("ideal_bounds");
+    if (bounds != result.end()) {
+        if (bounds->contains("pairs"))
+            explain(std::format("理想平面包络可确认 {} / {} 对分离。只计当前孔板，未含销轴、装配误差。",
+                bounds->at("bounded_count").get<size_t>(), bounds->at("pairs").size()));
+        else explain("包络未检  " + bounds->value("diagnostic",""),warm);
+    }
     if (!ImGui::CollapsingHeader("逐对读数  ·  OCCT")) return;
     std::unordered_map<std::string,std::string> labels;
     for (const char* side : {"project", "example"})
@@ -327,6 +334,16 @@ void draw_linkage_interference(LinkagePanel& p) {
             explain(name + "  " + pair.value("diagnostic","未检"), warm);
     }
     explain("逐对体积可能重复覆盖同一空间，不作合计。");
+    if (bounds == result.end() || !bounds->contains("pairs")) return;
+    ImGui::SeparatorText("理想平面包络 · 仅在固定层高和支点下");
+    for (const auto& pair : bounds->at("pairs")) {
+        const auto& ids = pair.at("part_ids");
+        const auto name = label(ids.at(0)) + " / " + label(ids.at(1));
+        if (pair.at("status") == "bounded_apart") {
+            const auto method = pair.at("method") == "z_intervals" ? "层间" : "定轴圆";
+            explain(std::format("{}  {}下界 {:.6f} mm",name,method,pair.at("lower_bound_mm").get<double>()));
+        } else explain(name+"  "+pair.at("diagnostic").get<std::string>(),warm);
+    }
 }
 
 void draw_linkage_bom(const LinkagePanel& p) {

@@ -20,6 +20,32 @@
 <h1 id="heading">往哪边偏，会先碰到边界？</h1><p id="question"></p></div>
 <div id="summary"></div></div>
 <noscript>请在浏览器启用 JavaScript 查看本地记录。</noscript>
+<section class="dial" id="dial" hidden aria-label="按方向查看同一半径上的采样结果">
+  <div class="compass">
+    <canvas id="compass" width="630" height="630" role="img" aria-label="方向分布，零度向右，逆时针为正"></canvas>
+  </div>
+  <div class="selectAngle">
+    <div class="row"><span class="slug" id="spin"></span><span class="caption">示值角从 +X 逆时针计</span></div>
+    <div class="angleNav">
+      <button id="prevAngle" class="line" aria-label="上一个方向">‹</button>
+      <select id="degrees" aria-label="选择偏移方向"></select>
+      <button id="nextAngle" class="line" aria-label="下一个方向">›</button>
+      <span id="angleVerdict" role="status"></span>
+    </div>
+    <input type="range" id="angleRange" min="0" step="1" aria-label="逐方向查看">
+    <div class="countRow" id="directionCounts"></div>
+    <div class="row"><button id="nextException" class="text">下一处需复查的方向 →</button>
+      <button id="atOrigin" class="text">回到原位</button></div>
+    <p class="caption">点圆周、拖动滑块或选角度查看。统计仅含圆周上的离散方向，未覆盖圆内、点间或连续公差。</p>
+  </div>
+  <div class="closest">
+    <div class="row"><h3 id="dirTitle">逐次比较</h3><span class="caption">横偏峰值 · mm</span></div>
+    <div id="dirData"></div>
+    <p class="caption" id="dirNote"></p>
+    <div class="row"><button id="detailButton" class="primary">定位到原帧 ↓</button>
+      <a href="#top" id="frameAddress" class="text">本次读数的链接</a></div>
+  </div>
+</section>
 <div class="groups" id="groups" aria-label="要复查的位移组"></div>
 <section class="work">
 <div class="control">

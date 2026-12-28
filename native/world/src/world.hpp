@@ -238,6 +238,8 @@ struct Connection {
     std::optional<std::array<double, 2>> limits_deg;
     ConnectionStatus status = ConnectionStatus::valid;
     std::string invalid_reason;
+    // An explicit ideal Z-axis through two separated, coaxial plate bores.
+    bool paired_bores = false;
 };
 
 struct SpringSpec {

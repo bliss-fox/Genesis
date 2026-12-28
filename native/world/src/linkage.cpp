@@ -37,9 +37,10 @@ struct Sketch {
     explicit Sketch(const json& s) {
         fields(s, {"format", "format_version", "example", "pins_mm", "bars", "fixed", "input", "output",
                    "width_mm", "thickness_mm", "density_kg_m3", "torque_nm", "damping_nm_s_per_rad",
-                   "gravity_y_m_s2", "step_us", "steps", "min_swing_deg", "min_input_rotation_deg"});
-        if (text(s, "format") != "genesis.linkage" || strict_int64(s.at("format_version"), "format_version") != 1)
-            throw std::invalid_argument("无法识别连杆草图版本");
+                   "gravity_y_m_s2", "step_us", "steps", "min_swing_deg", "min_input_rotation_deg", "stack"});
+        const auto version = strict_int64(s.at("format_version"), "format_version");
+        if (text(s, "format") != "genesis.linkage" || version != (s.contains("stack") ? 2 : 1))
+            throw std::invalid_argument("连杆草图 v1 不含分层，v2 必须给出 stack 层位与通孔");
         if (!s.at("example").is_boolean()) throw std::invalid_argument("请声明 example 布尔值");
         const auto& points = s.at("pins_mm");
         if (!points.is_array() || points.size() < 2 || points.size() > 26)
@@ -94,6 +95,52 @@ struct Sketch {
         }
     }
 
+    // Each bar has two end bores. A free end can carry an unused bore.
+    // The common pin is an ideal rotation axis, not another rigid body.
+    void drill(const json& stack, double half, double thickness, json& parts, json& joints) const {
+        fields(stack, {"bore_diameter_mm", "gap_mm", "layers"});
+        const double diameter = bounded(stack, "bore_diameter_mm", 0.01, 500);
+        const double pitch = thickness + bounded(stack, "gap_mm", 0.01, 500);
+        if (diameter >= 2*half - 2e-6)
+            throw std::invalid_argument("通孔须完全留在杆宽内，不能切到外边缘");
+        const auto& layers = stack.at("layers");
+        if (!layers.is_array() || layers.size() != parts.size())
+            throw std::invalid_argument("layers 按底板、各杆次序每件给一层");
+        std::vector<double> heights;
+        for (Index k = 0; k < parts.size(); ++k) {
+            const auto level = strict_int64(layers.at(k), "layer");
+            if ((k == 0 && level != 0) || (k != 0 && (level < 1 || level > 32)))
+                throw std::invalid_argument("底板须为第 0 层，动杆层号须为 1 至 32 的整数");
+            heights.push_back(static_cast<double>(level)*pitch);
+            // Use the same exact representation as the archive writer.
+            parts.at(k)["pose"]["position_mm"][2] = exact_json_number(heights.back());
+            parts.at(k)["features"] = json::array();
+        }
+        Index next = 0;
+        for (Index i = 0; i < pins.size(); ++i) {
+            const auto& group = incident[i];
+            std::set<double> used;
+            for (const auto k : group) {
+                if (!used.insert(heights[k]).second)
+                    throw std::invalid_argument("同一转轴上的各件须在不同层，检查点 " + pin_name(i));
+                auto& holes = parts.at(k).at("features");
+                for (const auto& f : holes) {
+                    const auto a = f.at("center_mm").get<PinXY>();
+                    if (std::hypot(a[0]-pins[i][0], a[1]-pins[i][1]) <= diameter + 1e-6)
+                        throw std::invalid_argument("同一件上的两个通孔相交或接触，检查点 " + pin_name(i));
+                }
+                holes.push_back({{"type", "hole"}, {"center_mm", pins[i]}, {"radius_mm", diameter/2}});
+            }
+            for (Index j = 1; j < group.size(); ++j) {
+                auto& joint = joints.at(next++);
+                const double half_dz = (heights[group[j]] - heights[group[0]])/2;
+                joint["axis_reference"] = "paired_bores";
+                joint["local_anchor_a_mm"][2] = half_dz;
+                joint["local_anchor_b_mm"][2] = -half_dz;
+            }
+        }
+    }
+
     json design(const json& s) const {
         const double half = bounded(s, "width_mm", 0.5, 500) * 0.5;
         const double thickness = bounded(s, "thickness_mm", 0.1, 500);
@@ -102,7 +149,7 @@ struct Sketch {
         json items = json::array(), parts = json::array(), joints = json::array();
         const auto part = [&](std::string title, const json& outline) {
             const auto id = std::format("part-{:02}", parts.size() + 1);
-            const auto code = std::format("LK-{:02}", parts.size() + 1);
+            const auto code = std::format("{}-{:02}", s.contains("stack") ? "LKB" : "LK", parts.size() + 1);
             items.push_back({{"bom_id", id}, {"name", title}, {"part_number", code}, {"category", "加工件"},
                              {"planned_qty", 1}, {"is_example", example}});
             parts.push_back({{"id", id}, {"bom_id", id}, {"part_number", code}, {"is_example", example},
@@ -138,7 +185,8 @@ struct Sketch {
         }
         const double torque = bounded(s, "torque_nm", -1000, 1000);
         const double damping = bounded(s, "damping_nm_s_per_rad", 0, 1000);
-        const auto bom_version = "LK-" + fingerprint(parts).substr(0, 12);
+        if (s.contains("stack")) drill(s.at("stack"), half, thickness, parts, joints);
+        const auto bom_version = (s.contains("stack") ? "LKB-" : "LK-") + fingerprint(parts).substr(0, 12);
         return {{"mode", "planar"}, {"frame_part_id", "part-01"}, {"parts", std::move(parts)},
                 {"connections", std::move(joints)}, {"bom", {{"version", bom_version}, {"items", std::move(items)}}},
                 {"drive", {{"connection_id", motor}, {"torque_nm", std::abs(torque)},
@@ -175,8 +223,8 @@ View compile(const json& doc, const Sketch& sketch) {
     return view;
 }
 
-// All sketch solids have the identity initial pose. Project their material
-// endpoints from the OCCT centre and the actual Chrono body orientation.
+// Sketch poses are initially aligned in XY. A pin may lie in a bore.
+// Project its axis from the OCCT centre and the actual body orientation.
 PinXY endpoint(const BodyFrame& body, const PinXY& com0, const PinXY& initial) {
     const auto& q = body.rotation_wxyz;
     const double x = initial[0] - com0[0], y = initial[1] - com0[1];

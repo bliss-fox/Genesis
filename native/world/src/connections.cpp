@@ -33,6 +33,27 @@ Eigen::Matrix3d skew3(const Eigen::Vector3d& v) {
     return S;
 }
 
+// The empty centre of a circular through-hole is a valid axis datum only
+// when requested explicitly. Restrict the stock and cuts so the entire rim
+// exists, including after a feature or outline edit.
+std::optional<double> through_bore(const Part& p, const Vec3& anchor) {
+    if (p.brep_data || !p.profile.type.empty() || p.workplane.active ||
+        !p.cuts_mm.empty() || part_is_nonplanar_3d(p)) return std::nullopt;
+    constexpr double margin = 1e-6; // numerical separation, in mm
+    const auto bore = std::ranges::find_if(p.features, [&](const FeatureSpec& f) {
+        return f.center_mm[0] == anchor[0] && f.center_mm[1] == anchor[1];
+    });
+    if (bore == p.features.end() || bore->radius_mm <= margin ||
+        !point_in_polygon_strict(p.outline_mm, anchor[0], anchor[1], bore->radius_mm + margin))
+        return std::nullopt;
+    for (const auto& f : p.features) {
+        if (f.type != "hole" || f.depth_mm) return std::nullopt;
+        if (&f != &*bore && std::hypot(f.center_mm[0] - anchor[0], f.center_mm[1] - anchor[1])
+                           <= f.radius_mm + bore->radius_mm + margin) return std::nullopt;
+    }
+    return bore->radius_mm;
+}
+
 }  // namespace
 
 std::string check_connection_geometry_reason(const Connection& conn, const Part& part_a, const Part& part_b) {
@@ -49,7 +70,20 @@ std::string check_connection_geometry_reason(const Connection& conn, const Part&
         !part_is_nonplanar_3d(part_a) && !part_is_nonplanar_3d(part_b) &&
         !part_a.brep_data.has_value() && !part_b.brep_data.has_value();
 
-    if (is_planar_legacy) {
+    if (conn.paired_bores) {
+        if (!is_planar_legacy || conn.type != ConnectionType::revolute)
+            return "成对通孔仅支持平行板上的平面 Z 轴旋转副";
+        const auto ra = through_bore(part_a, conn.local_anchor_a_mm);
+        const auto rb = through_bore(part_b, conn.local_anchor_b_mm);
+        if (!ra || !rb || *ra != *rb)
+            return std::format("连接 {} 需要两块平板上同径、完整、互不相交的圆通孔，连接轴必须通过孔心", conn.id);
+        const double dz = part_b.pose.position_mm[2] - part_a.pose.position_mm[2];
+        if (std::abs(dz) <= (part_a.thickness_mm + part_b.thickness_mm) / 2 + connection_midplane_tol_mm)
+            return std::format("连接 {} 的两块孔板须分层且留有正间距", conn.id);
+        if (std::abs(conn.local_anchor_a_mm[2] - dz / 2) > connection_midplane_tol_mm ||
+            std::abs(conn.local_anchor_b_mm[2] + dz / 2) > connection_midplane_tol_mm)
+            return std::format("连接 {} 的参考点应在两板中面之间的中点", conn.id);
+    } else if (is_planar_legacy) {
         if (std::abs(conn.local_anchor_a_mm[2]) > connection_midplane_tol_mm) {
             return std::format("连接 {} 在零件 {} 上的局部连接点偏离中面 z=0（|z|={:.6f} mm > {:.1e} mm）",
                                conn.id, part_a.id, std::abs(conn.local_anchor_a_mm[2]), connection_midplane_tol_mm);
@@ -73,6 +107,8 @@ std::string check_connection_geometry_reason(const Connection& conn, const Part&
     if (!finite_vec3(wa) || !finite_vec3(wb)) {
         return std::format("连接 {} 的世界坐标连接点溢出", conn.id);
     }
+    if (conn.paired_bores && std::hypot(wa[0] - wb[0], wa[1] - wb[1]) > 1e-6)
+        return std::format("连接 {} 两端的通孔不同轴", conn.id);
 
     if (conn.type == ConnectionType::prismatic || conn.type == ConnectionType::cylindrical) {
         const Eigen::Vector3d d(wb[0] - wa[0], wb[1] - wa[1], wb[2] - wa[2]);

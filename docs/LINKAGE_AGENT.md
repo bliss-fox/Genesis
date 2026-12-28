@@ -39,7 +39,7 @@
 
 > 先用 genesis_inspect 读 ink 的原始输入。别提前告诉我运行结果，让我猜挪动支点会怎样。再用 genesis_compare 比较移动 D 和不动 D 两种情况，向左、向上各移 20 mm，把阻尼换成 0.075 再各做一次。把时长翻倍后，原先的观察还成立吗？保留原目标、失败条件和所有未检项。最后请提出一个能推翻自己看法的新试验。
 
-每次提供一种输入。用 `source` 指定 `ink`、`start`、`branch`、`relay`、`echo`、`quick` 或人工载入的 `selected`，也可用 `sketch` 传入 [v1 草图](LINKAGE.md)。点和杆均从 0 编号，时间为整数微秒，坐标和位移为毫米，角度为度，阻尼单位 N·m·s/rad。工具参数均不接受文件路径。前四项默认可见，第五项需在启动时显式选择一份完整记录。
+每次提供一种输入。用 `source` 指定 `ink`、`start`、`branch`、`relay`、`echo`、`quick`、`bored` 或人工载入的 `selected`，也可用 `sketch` 传入 [v1 草图](LINKAGE.md)或 [v2 分层稿](LINKAGE.md#bores)。点和杆均从 0 编号，时间为整数微秒，坐标和位移为毫米，角度为度，阻尼单位 N·m·s/rad。工具参数均不接受文件路径。前五项默认可见，第六项需在启动时显式选择一份完整记录。
 
 | 工具 | 额外参数与证据 |
 |---|---|
@@ -47,6 +47,7 @@
 | `genesis_observe` | 可选 `measurement` 和最多 8 个 `times_us`。角区、起始帧、虚拟笔、直线搜索见 [观测格式](LINKAGE.md)。只接受实际帧，不内插。 |
 | `genesis_compare` | 位置编号 `pin`、1 至 8 个不重复非零 `offsets_mm`、另一档 `test_damping_nm_s_per_rad`。可选 `minimum_change_deg` 和 `double_duration`。未分辨的小变化保留为 `unresolved`。 |
 | `genesis_probe_pen` | `stroke`、`pin`、`offsets_mm`。可选沿杆的比例间隔 `fraction_step` 和每侧个数 `each_side`。通道宽 `band_mm` 是总宽。后段报告带内、越界、反向、分歧、未检和无法逐次配对的位置。 |
+| `genesis_check_interference` | 只读原位 OCCT 交集与间距。对分层图另读 `ideal_bounds`。保留 `swept_motion` 和 `fabrication` 的未检状态。参考[孔板问题](../native/world/examples/ask-bores.json)。 |
 | `genesis_try_layout` | 仅 `source: selected`。给出 `edits`、`pen` 和 `window`，在已有双步长试笔记录的副本上复算一次新提议。分别读 `baseline.window.status`、`window.status` 与 `original_evaluation`。[改图步骤](#layouts) |
 
 ### 读摘要时
@@ -175,3 +176,25 @@ $e = ".\build\pen-notebook\Evidence"
 可以重复传入 `--pair 完整记录.json 节拍题.json`。每组必须有相同草图、试验指纹、笔位、通道、移动点与时间要求。问题中未测的位置留空。用页面底部的输入框另存单点问题，配合同组完整记录交给 `linkage_lab.py` 执行。原目标属于当前位移和步长的副本。回放仅覆盖入口到出口的实际采样，包含两端包围帧。
 
 页面可单独打开，包含所选记录。生成目录的 `Evidence/Frames` 另存各运动副本的原始压缩 JSON。校验脚本重读完整记录、每帧的端点、笔尖位置、横偏、越界帧数和峰值时刻，不负责独立求解。不要把一致性核对当成模型精度或实际加工的保证。
+
+<a id="circle"></a>
+
+## 把实体改动带回原来的问题
+
+试用[第 125 张连杆图](#layouts)，先分层、钻通孔，保持输入、阻尼、总时长、世界通道、虚拟笔位和节拍。笔在共面稿的前段选定，后五次不再找笔。6 份原记录依次为共面、孔径 4、5、6、7、8 mm。各图只用原位和 D 水平 ±0.20 mm 做第一轮对照。要求两次各不少于 55 ms，1100 ms 内走完。输出带宽为 0.50 mm。
+
+```powershell
+$p = ".\.venv\Scripts\python.exe"
+& $p scripts\linkage_lab.py native\world\examples\ask-bores.json
+& $p scripts\linkage_choice.py --bores --out build\hole-choice
+& $p tests\verify_linkage_choice.py build\hole-choice --replay
+$a = "build\hole-choice\Evidence"
+& $p scripts\linkage_offsets.py --circle "$a\6\study.json" "$a\window.json" --radius-mm 0.20 --step-deg 5 --out build\hole-circle
+& $p tests\verify_linkage_offsets.py build\hole-circle
+```
+
+共面稿及 8 mm 稿在这些水平采样里满足。其余四种孔径在向左偏移时，两档步长有分歧。6 mm 稿第一次经过，含入口包围帧的横偏峰值分别为 0.255651 和 0.245838 mm。两档行程内的样本都没有越界。共面稿原位有 5 对实体交叠。8 mm 只是一张值得补测的图。原输出摆幅目标仍未达到。
+
+`--circle` 接受可复验的完整试笔记录和配套时间问题。可自定正半径与 5 至 120 度间能整除 360 的整数步距。只替换位移列表，笔位和问题保留。零度指向 +X，角度从 +X 逆时针增加。点圆周上的标记，或选「下一处需复查的方向」，再选经过次序与步长，定位真实峰值。「本次读数的链接」定位到同一组、支点、经过次序及步长。完整原件在 `Evidence`。
+
+本例 72 个方向分 9 组，另有共用原位。8 mm 稿在 69 个方向的两档采样都满足，145° 的第一次、160° 和 190° 的第二次有分歧。400 μs 的包围帧横偏峰值分别约 0.250810、0.253802 和 0.251952 mm，200 μs 的判定均在带内。圆周统计不计原位。其余半径、点之间、实际间隙与负载尚无结论。

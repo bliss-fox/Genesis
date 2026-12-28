@@ -365,6 +365,9 @@ json run_assembly_impl(
             springs, couplings, contacts, design_mode, &simulation) ||
             assembly_uses_stage4_automation(sensors, controller);
 
+        const bool layered = std::ranges::any_of(conns, &Connection::paired_bores);
+        if (layered && use_stage2)
+            throw std::invalid_argument("成对通孔转轴只支持理想平面试算，未建模销轴、孔壁接触或空间动力学");
         if (!use_stage2 || design_mode == "planar") {
             if (simulation.gravity_m_s2[2] != 0.0) {
                 throw std::invalid_argument(
@@ -424,7 +427,7 @@ json run_assembly_impl(
             {"design_fingerprint", fingerprint(design)},
             {"simulation_fingerprint", fingerprint(config)},
             {"experiment_fingerprint", fingerprint(input)},
-            {"frame", use_stage2 ? "world_3d" : "world_xy_midplane_z0"},
+            {"frame", use_stage2 ? "world_3d" : layered ? "world_xy_parallel_planes" : "world_xy_midplane_z0"},
             {"clock", {{"requested_step_us", config.at("step_us")},
                        {"actual_step_us", simulation.step_ns / 1000}}},
             {"backend", {{"name", "Project Chrono"}, {"version", CHRONO_VERSION},

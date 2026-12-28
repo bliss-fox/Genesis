@@ -16,7 +16,7 @@ from linkage_layout import limits, proposed_trial
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "native/world/examples"
 ENGINE = ROOT / "build/world/world_release.exe"
-EXAMPLE_NAMES = ("ink", "start", "branch", "relay", "quick", "echo")
+EXAMPLE_NAMES = ("ink", "start", "branch", "relay", "quick", "echo", "bored")
 MAX_BYTES = 64 * 1024 * 1024
 
 
@@ -60,7 +60,7 @@ def select(obj, *keys):
 
 def engine_call(mode, source, *, question=None, window=None, samples=False, stop=None):
     """Use only the fixed native CLI. No process arguments come from the model."""
-    if mode not in ("--linkage", "--challenge-linkage", "--revisit-linkage"):
+    if mode not in ("--linkage", "--challenge-linkage", "--revisit-linkage", "--check-interference"):
         raise ValueError("Unsupported experiment")
     if window is not None and (mode != "--revisit-linkage" or question is not None):
         raise ValueError("Timing requires a separate question on a recorded experiment")
@@ -101,7 +101,8 @@ def engine_call(mode, source, *, question=None, window=None, samples=False, stop
         result = document(output)
         # Some unsuccessful comparisons contain useful rows and diagnostics.
         if proc.returncode and result.get("format") not in {
-            "genesis.linkage.challenge", "genesis.linkage.stroke_test", "genesis.linkage.study"
+            "genesis.linkage.challenge", "genesis.linkage.stroke_test", "genesis.linkage.study",
+            "genesis.static_interference"
         }:
             raise ValueError(result.get("diagnostic", "The engine did not finish the experiment."))
         return result
@@ -236,6 +237,9 @@ TOOLS = {
                         ("pin", "offsets_mm", "test_damping_nm_s_per_rad", "double_duration", "minimum_change_deg")),
     "genesis_probe_pen": ("Search an early segment, freeze a world corridor, and independently test later pen strokes.",
                           ("pin", "offsets_mm", "stroke", "fraction_step", "each_side")),
+    "genesis_check_interference": ("Inspect each initial OCCT solid pair. For drilled plates also inspect "
+                                   "ideal_bounds under fixed layer and pivot assumptions. Neither verifies "
+                                   "swept contact, pin fit or fabrication.", ()),
     "genesis_try_layout": ("Test one copy of the selected recording. Set absolute pin positions in mm. "
                            "Keep the pen's local coordinates or refit it on the same bar before testing. "
                            "Check window.status separately from the original target and reproducibility.",
@@ -305,6 +309,11 @@ class Lab:
                  set(args) != {"source", "edits", "pen", "window"} or args["pen"] not in ("keep", "refit")):
             raise ValueError("Provide source=selected, edits, pen (keep or refit), and window")
         sketch, verified = self.source(args, stop)
+        if name == "genesis_check_interference":
+            result = engine_call("--check-interference", sketch, stop=stop)
+            if verified and result["bom"] != self.selected["bom"]:
+                raise ValueError("The selected recording and static check use different assemblies")
+            return Experiment(result)
         if name == "genesis_try_layout":
             return self.try_layout(args["edits"], args["pen"], verified["window"], stop)
         if name == "genesis_inspect":

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Genesis · 实体回放</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header><div class="wrap bar">
+<a class="brand" href="#top" aria-label="Genesis 首页"><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><path d="M6 23 15 6 28 17 18 27Z" stroke="currentColor" stroke-width="3" fill="none"/><g stroke="currentColor" stroke-width="2.5" fill="var(--paper)"><circle cx="6" cy="23" r="4"/><circle cx="15" cy="6" r="4"/><circle cx="28" cy="17" r="4"/><circle cx="18" cy="27" r="4"/></g><circle cx="15" cy="6" r="2.7" fill="var(--ember)"/></svg>GENESIS</a>
+<span class="edition">实验手记 <b>06</b></span>
+<nav><a href="#ledger">初始干涉</a><a href="#source">清单与原件</a><!--BRIEF--></nav>
+<span class="badge" id="type"></span>
+</div></header>
+<main class="wrap" id="top">
+<div class="intro">
+  <div><div class="slug">从运动草图到实体　/　按求解样本回放</div>
+  <h1>开孔后，它怎么动？</h1><p id="question"></p></div>
+  <div class="result"><small>初始正体积重叠 · 零件对</small><strong id="count"></strong><span id="scope"></span></div>
+</div>
+<noscript>请在浏览器启用 JavaScript 查看本地记录。</noscript>
+<div class="row variations"><div id="versions" class="switch" role="group" aria-label="切换草图"></div><span class="caption" id="material"></span></div>
+<section class="desk">
+  <div class="instrument">
+    <div class="strip">
+      <span class="signal" id="sample"></span>
+      <button class="glass" id="orbit">斜视</button><button class="glass" id="topView">俯视</button><button class="glass" id="side">侧视</button>
+      <button class="glass" id="smaller" aria-label="缩小">−</button><button class="glass" id="larger" aria-label="放大">＋</button>
+    </div>
+    <div class="stage"><canvas id="view" role="img" aria-label="三维实体运动，拖动旋转，滚轮缩放"></canvas></div>
+    <div id="legend"></div>
+    <div class="transport">
+      <div class="read"><span id="reading"></span><span class="mono" id="time"></span></div>
+      <div class="timeline">
+        <button id="play" aria-label="播放">▶</button>
+        <button id="prev" class="icon" aria-label="上一帧">‹</button>
+        <input type="range" id="cursor" min="0" value="0" step="1" aria-label="按样本定位">
+        <button id="next" class="icon" aria-label="下一帧">›</button>
+        <select id="rate" aria-label="回放速度"><option value=".1">0.1×</option><option value=".25" selected>0.25×</option><option value="1">1×</option></select>
+        <button class="glass" id="home">初始</button>
+      </div>
+    </div>
+  </div>
+  <aside class="card">
+    <div class="row"><h2 id="selection"></h2><span class="badge" id="state"></span></div>
+    <p id="layout"></p>
+    <div class="stats"><div><span>运动件质量</span><strong id="mass"></strong></div><div><span>全程输出摆幅</span><strong id="swing"></strong></div></div>
+    <p id="target"></p>
+    <div id="finding">
+      <h3>只看初始姿态</h3>
+      <p id="interpretation"></p>
+      <div id="pairs"></div>
+      <p class="caption" id="active" role="status"></p>
+      <button id="restore" class="text">显示全部零件</button>
+    </div>
+  </aside>
+</section>
+<div class="below"><span>拖动旋转，滚轮缩放，按住 Shift 拖动平移。双击恢复斜视。</span><a class="text" href="#ledger">查看精确读数 ↓</a></div>
+<div id="warning">有限力矩驱动，理想转轴约束。回放不含接触响应、实体销轴、轴套与承载校核。初始净距不能证明运动全程无碰撞。</div>
+<section class="section" id="ledger">
+  <div class="sec-head"><span class="serial">01</span><div><h2>哪些件占了同一块空间？</h2><p>用 OCCT 在起始位置求实体交集与距离。选一对即可回到第一帧，只显示这两件。</p></div></div>
+  <div id="audit"></div>
+  <section class="envelopes" id="envelopes" hidden>
+    <div><h3>转起来以后，这一对还有多远？</h3>
+      <p id="boundScope"></p><div id="boundPairs"></div>
+      <p class="caption">只假定各板刚性、层高固定、支点不移动。包络含形状容差与数值余量。下界比实际最小距离更保守。包络重合时，仍需另查。</p>
+    </div>
+    <div><canvas id="diagram" width="920" height="400" role="img" aria-label="所选零件对的理想几何包络"></canvas>
+      <div id="boundResult"></div>
+    </div>
+  </section>
+  <h3>每件的几何与质量</h3><p class="caption">Z 为初始质心高度。体积与质量来自原始实体，回放网格仅用于显示。最前一行为固定底板。</p>
+  <div id="bodies"></div>
+  <details id="bom"><summary>同版物料清单</summary><div id="parts"></div></details>
+</section>
+<section class="section files" id="source">
+  <div><h2>拿走这版设计</h2><p id="origin"></p><p>STEP 已回读并核对名称、体积和质心。GLB 为起始网格。完整姿态、逐件回读误差保留在本地证据目录。</p></div>
+  <div><div class="filegrid">
+    <a download data-file="sketch.json">草图 JSON ↓</a><a download data-file="assembly.genesis.json">装配作品 ↓</a>
+    <a download data-file="assembly.step">精确实体 STEP ↓</a><a download data-file="assembly.glb">初始模型 GLB ↓</a>
+    <a download data-file="initial.json">干涉记录 JSON ↓</a>
+  </div><pre id="evidence"></pre></div>
+</section>
+<footer><strong>GENESIS</strong><span>实体回放</span><a href="#top">回到顶部 ↑</a></footer>
+</main>
+<script id="data" type="application/json">/*MOTION*/</script>
+<script>/*SCRIPT*/</script>
+</body>
+</html>

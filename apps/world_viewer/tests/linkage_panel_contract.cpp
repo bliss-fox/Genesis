@@ -450,6 +450,31 @@ void check_same_route(LinkagePanel& p, const fs::path& folder) {
     require(p.interference.empty(),"an edited sketch retained the previous interference result");
     p.load(read("linkage-ink.json"));
     require(p.stroke.route.empty(),"a separate drawing inherited a question");
+    const auto bored = read("linkage-bored.json");
+    auto flat = bored;
+    flat.erase("stack");
+    flat["format_version"] = 1;
+    p.load(flat);
+    auto layered = p.sketch;
+    layered.assign_layers();
+    p.change(std::move(layered));
+    require(p.prepared && p.dirty() && p.sketch.document() == bored, "drilling changed sketch or placement");
+    require(world::view_data(p.prepared).at("frame") == "world_xy_parallel_planes", "wrong plate frame");
+    p.start(LinkagePanel::Task::interference);
+    wait_for(p);
+    require(p.interference.at("status")=="separated" && p.interference.at("bom")==p.bom &&
+            p.interference.at("ideal_bounds").at("bounded_count")==6, "stacked inspection");
+    p.step_history(true);
+    require(p.sketch.document()==flat && p.interference.empty() && !p.dirty(), "layering undo");
+    p.step_history(false);
+    require(p.sketch.document()==bored && p.interference.empty(), "layering redo carried readings");
+    p.load(bored);
+    require(!p.dirty() && p.prepared && p.sketch.document()==bored, "drilling reopen");
+    auto fewer = p.sketch;
+    fewer.erase_bar(1);
+    require(fewer.stack->layers.size()==3 && fewer.stack->layers.back()==1, "removed wrong plate");
+    fewer.remove(1);
+    require(fewer.stack->layers.size()==2 && fewer.bars.size()==1, "orphaned plate");
 }
 } // namespace
 

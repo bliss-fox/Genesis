@@ -6,6 +6,9 @@
 
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
+#include <map>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
@@ -42,6 +45,109 @@ std::string occt_message(const Standard_Failure& error) {
     std::ostringstream out;
     error.Print(out);
     return out.str();
+}
+
+// Independent of the static boolean and of sampled dynamics. For ideal planar
+// rigid motions, Z intervals are invariant. An arm hinged directly to the frame
+// also stays inside the disk enclosing its entire XY bounding box at that pivot.
+struct Envelope {
+    double z_lo, z_hi;
+    std::optional<Vec3> pivot;
+    double radius = 0;
+};
+
+Envelope envelope(const Body& body, const std::optional<Vec3>& pivot) {
+    Bnd_Box box;
+    BRepBndLib::AddOptimal(body.shape, box, false, true);
+    if (box.IsVoid() || box.IsOpen()) throw std::runtime_error("无法取得有限实体包围盒");
+    double x1,y1,z1,x2,y2,z2;
+    box.Get(x1,y1,z1,x2,y2,z2);
+    if (!std::ranges::all_of(std::array{x1,y1,z1,x2,y2,z2}, [](double x){return std::isfinite(x);}))
+        throw std::runtime_error("实体包围盒不是有限值");
+    // Expand even a tolerance-aware OCCT box. Keep finite precision out of
+    // the last reported nanometre and away from marginal classifications.
+    const double guard = body.tolerance_mm + 1e-6;
+    Envelope result{z1-guard, z2+guard, pivot};
+    if (pivot) {
+        const auto& p = *pivot;
+        const auto x = std::max(std::abs(x1-p[0]), std::abs(x2-p[0]));
+        const auto y = std::max(std::abs(y1-p[1]), std::abs(y2-p[1]));
+        result.radius = std::hypot(x,y) + guard;
+    }
+    return result;
+}
+
+json ideal_bounds(const View& view, const std::vector<Body>& bodies, const json& pairs,
+                  std::stop_token stop) {
+    constexpr auto scope = "ideal_parallel_planes_fixed_pivots";
+    const auto skip = [&](const std::string& why) -> json {
+        return {{"scope",scope},{"status","not_checked"},{"diagnostic",why}};
+    };
+    if (view->design_mode != "planar" || view->frame_part_id.empty() || view->contacts.enabled ||
+        !view->topology.disconnected_part_ids.empty() || view->topology.invalid_connection_count)
+        return skip("仅检查有固定底板的连通理想平面孔板机构");
+    std::map<std::string,Vec3> fixed;
+    for (const auto& c : view->connections) {
+        if (!c.paired_bores || c.status != ConnectionStatus::valid ||
+            c.type != ConnectionType::revolute || c.axis != Vec3{0,0,1})
+            return skip("需要全部为有效的平行 Z 轴成对通孔旋转副");
+        const auto* a = view->find_part(c.part_a_id);
+        const auto* b = view->find_part(c.part_b_id);
+        if (!a || !b || a->part.pose.has_3d_rotation || b->part.pose.has_3d_rotation)
+            return skip("仅检查无空间转角的孔板");
+        const auto p = pose_local_to_world_mm(a->part.pose, c.local_anchor_a_mm);
+        const auto q = pose_local_to_world_mm(b->part.pose, c.local_anchor_b_mm);
+        if (p != q) return skip("支点坐标未完全重合，未对含装配误差的图作包络推断");
+        if (c.part_a_id == view->frame_part_id) fixed.emplace(c.part_b_id, p);
+        if (c.part_b_id == view->frame_part_id) fixed.emplace(c.part_a_id, p);
+    }
+    std::vector<Envelope> extents;
+    for (std::size_t i=0; i<bodies.size(); ++i) {
+        if (stop.stop_requested()) throw std::runtime_error("已取消包络检查");
+        const auto& id = view->parts[i]->part.id;
+        std::optional<Vec3> pivot;
+        if (fixed.contains(id)) pivot = fixed.at(id);
+        extents.push_back(envelope(bodies[i], pivot));
+    }
+    auto rows = json::array();
+    std::size_t bounded = 0;
+    for (std::size_t i=0; i<extents.size(); ++i) {
+        for (std::size_t j=i+1; j<extents.size(); ++j) {
+            const auto& a=extents[i];
+            const auto& b=extents[j];
+            const auto& initial = pairs.at(rows.size());
+            json row{{"part_ids",initial.at("part_ids")}};
+            const double z = std::max(a.z_lo-b.z_hi,b.z_lo-a.z_hi);
+            double lower = z;
+            if (z > 0) {
+                row["method"] = "z_intervals";
+                row["intervals_mm"] = {{a.z_lo,a.z_hi},{b.z_lo,b.z_hi}};
+            } else if (a.pivot && b.pivot) {
+                const auto& p=*a.pivot;
+                const auto& q=*b.pivot;
+                const double span = std::hypot(p[0]-q[0],p[1]-q[1]);
+                row["method"] = "fixed_pivot_disks";
+                row["pivots_mm"] = {{p[0],p[1]},{q[0],q[1]}};
+                row["radii_mm"] = {a.radius,b.radius};
+                row["axis_distance_mm"] = span;
+                lower = span-a.radius-b.radius;
+            }
+            if (initial.at("status") != "separated") {
+                row["status"] = "not_checked";
+                row["diagnostic"] = "未确认初始分离，保留原位结果";
+            } else if (lower >= 1e-6 && lower <= initial.at("distance_mm").get<double>()) {
+                row["status"] = "bounded_apart";
+                row["lower_bound_mm"] = std::floor(lower*1e6)/1e6;
+                ++bounded;
+            } else {
+                row["status"] = "inconclusive";
+                row["diagnostic"] = "无法由分层或固定轴圆包络确认分离，不能据此推断碰撞";
+            }
+            rows.push_back(std::move(row));
+        }
+    }
+    return {{"scope",scope}, {"status",bounded==pairs.size() ? "bounded_apart" : "inconclusive"},
+            {"bounded_count",bounded}, {"pairs",std::move(rows)}};
 }
 
 json inspect(const Body& a, const Body& b) {
@@ -138,6 +244,16 @@ json check_static_interference(const View& view, const CadPairProgress& progress
         }
     }
     if (stop.stop_requested()) throw std::runtime_error("已取消初始干涉检查");
+    if (std::ranges::any_of(view->connections, &Connection::paired_bores)) {
+        try {
+            out["ideal_bounds"] = ideal_bounds(view,bodies,pairs,stop);
+        } catch (const Standard_Failure& err) {
+            out["ideal_bounds"] = {{"status","not_checked"},{"diagnostic",occt_message(err)}};
+        } catch (const std::runtime_error& err) {
+            out["ideal_bounds"] = {{"status","not_checked"},{"diagnostic",err.what()}};
+        }
+        if (stop.stop_requested()) throw std::runtime_error("已取消包络检查");
+    }
     out["overlap_count"] = overlaps;
     out["contact_or_uncertain_count"] = uncertain;
     out["not_checked_count"] = unchecked;

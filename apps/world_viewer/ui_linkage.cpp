@@ -11,6 +11,59 @@ using ui::LinkagePanel;
 using ui::LinkageSketch;
 using Page = LinkagePanel::Page;
 
+void layers(LinkagePanel& p) {
+    const auto& s = p.sketch;
+    if (s.bars.empty() && !s.stack) return;
+    if (!s.stack) {
+        if (action("试分层并开孔  ·  可撤销", false, -1)) {
+            auto next = s;
+            next.assign_layers();
+            p.change(std::move(next));
+        }
+        explain("试用尺寸：孔径 6 mm，层间距 1 mm。改动会重算实体并清空旧读数。");
+        return;
+    }
+    ImGui::SeparatorText("分层与通孔");
+    auto next = s;
+    auto& stack = *next.stack;
+    ImGuiID edited = 0;
+    if (scalar("通孔直径  mm",stack.diameter,"%.5g")) edited = ImGui::GetItemID();
+    if (scalar("相邻层净距  mm",stack.gap,"%.5g")) edited = ImGui::GetItemID();
+    if (edited) {
+        p.change(std::move(next),edited);
+        return;
+    }
+    if (ImGui::Button("按共轴关系排层")) {
+        next.assign_layers();
+        p.change(std::move(next));
+        return;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("恢复共面无孔")) {
+        next.stack.reset();
+        p.change(std::move(next));
+        return;
+    }
+    explain("底板为第 0 层。共用转轴的各件须分层，其他同层件仍需检查。");
+    for (int i=0; i<static_cast<int>(s.bars.size()); ++i) {
+        const auto [a,b] = s.bars[i];
+        auto& level = stack.layers[i+1];
+        ImGui::SetNextItemWidth(8*em());
+        const auto name = std::format("{}{}  层号##layer{}",char('A'+a),char('A'+b),i);
+        if (ImGui::InputInt(name.c_str(),&level,1,1)) {
+            level = std::clamp(level,1,32);
+            p.change(std::move(next),ImGui::GetItemID());
+            return;
+        }
+        if (p.prepared) {
+            const auto& g = world::view_data(p.prepared).at("parts_geometry").at(i+1);
+            ImGui::SameLine();
+            ImGui::TextDisabled("Z %.4g mm",g.at("com_m").at(2).get<double>()*1000);
+        }
+    }
+    explain("通孔会改变质量与惯量。转轴仍是理想约束，未建模实体销轴、轴承或孔壁接触。");
+}
+
 void fields(LinkagePanel& p) {
     const auto& s = p.sketch;
     const auto edit = [&](const char* label, double LinkageSketch::*member, const char* fmt) {
@@ -113,7 +166,7 @@ void fields(LinkagePanel& p) {
                 ImGui::PopID();
                 if (remove) {
                     auto next = s;
-                    next.bars.erase(next.bars.begin()+i);
+                    next.erase_bar(i);
                     next.choose_axes();
                     p.finish_chain();
                     p.change(std::move(next));
@@ -272,9 +325,10 @@ void Client::draw_linkage() {
     if (ImGui::Button(wide ? "试试示例" : "示例")) ImGui::OpenPopup("##examples");
     if (ImGui::BeginPopup("##examples")) {
         try {
-            for (const auto& [name,filename] : std::array<std::pair<const char*,const char*>,3>{{
+            for (const auto& [name,filename] : std::array<std::pair<const char*,const char*>,4>{{
                 {"画笔   /   挪动支座会怎样？","linkage-ink.json"},
                 {"起步   /   每次都一样快吗？","linkage-start.json"},
+                {"分层   /   孔径会影响运动吗？","linkage-bored.json"},
                 {"分叉   /   关掉电机，让它落下","linkage-branch.json"}}}) {
                 if (ImGui::MenuItem(name)) load_linkage_file(exe_dir/"examples"/filename);
             }
@@ -428,6 +482,7 @@ void Client::draw_linkage() {
                 }
             } catch (const std::exception& e) { p.notice = e.what(); }
         }
+        layers(p);
         draw_linkage_bom(p);
     }
     if (p.replay() || (p.page == Page::compare && !p.comparisons.empty())) {

@@ -41,10 +41,19 @@ def prism(sketch, edge):
     width, depth, rho = [Decimal(str(sketch[k])) for k in ("width_mm", "thickness_mm", "density_kg_m3")]
     length = ((x2 - x1)**2 + (y2 - y1)**2).sqrt() + width
     volume = length * width * depth
+    polar = volume * (length**2 + width**2) / 12
+    if "stack" in sketch:
+        # The two cylindrical cuts are symmetric about the original COM.
+        # Shift each cylinder's own polar inertia to the bar centre.
+        pi = Decimal("3.1415926535897932384626433832795028841971693993751")
+        r = Decimal(str(sketch["stack"]["bore_diameter_mm"])) / 2
+        removed = 2 * pi * r**2 * depth
+        volume -= removed
+        polar -= removed * (r**2 / 2 + ((length - width) / 2)**2)
     mass = volume * rho / 10**9
     return dict(
         volume_mm3=float(volume), mass_kg=float(mass),
-        iz_com_kg_m2=float(mass * (length**2 + width**2) / (12 * 10**6)),
+        iz_com_kg_m2=float(polar * rho / 10**15),
         com_world_m=(float((x1+x2)/2000), float((y1+y2)/2000)),
     )
 

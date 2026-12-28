@@ -58,6 +58,16 @@ def audit(folder):
     page = json.loads(body.split('<script id="data" type="application/json">', 1)[1].split("</script>", 1)[0])
     evidence = folder/"Evidence"
     records = page["records"]
+    if "circle" in page:
+        plan = load(evidence/"circle.json")
+        points = [r["offset_mm"] for group in page["groups"] for r in group["positions"][1:]]
+        check(plan == page["circle"] and plan["offsets_mm"] == points, "Wrong directional index")
+        check(plan["radius_mm"] > 0 and len(points)*plan["step_deg"] == 360, "Incomplete circle")
+        for n, (x, y) in enumerate(points):
+            theta = radians(n*plan["step_deg"])
+            check(isclose(x/plan["radius_mm"], cos(theta), abs_tol=1e-13, rel_tol=0)
+                  and isclose(y/plan["radius_mm"], sin(theta), abs_tol=1e-13, rel_tol=0),
+                  "Wrong recorded direction")
     used = set()
     seen = missing = 0
     for n, group in enumerate(page["groups"], 1):

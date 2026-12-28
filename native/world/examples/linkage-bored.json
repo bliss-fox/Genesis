@@ -1,0 +1,24 @@
+{
+  "format": "genesis.linkage",
+  "format_version": 2,
+  "example": true,
+  "pins_mm": [[0, 0], [24, 20], [236, 12], [200, -85]],
+  "bars": [[0, 1], [1, 2], [2, 3]],
+  "fixed": [0, 3],
+  "input": 0,
+  "output": 3,
+  "width_mm": 16,
+  "thickness_mm": 6,
+  "density_kg_m3": 2700,
+  "torque_nm": 0.022,
+  "damping_nm_s_per_rad": 0.026,
+  "gravity_y_m_s2": -9.81,
+  "step_us": 400,
+  "steps": 3250,
+  "min_swing_deg": 90,
+  "stack": {
+    "bore_diameter_mm": 6,
+    "gap_mm": 1,
+    "layers": [0, 1, 2, 1]
+  }
+}

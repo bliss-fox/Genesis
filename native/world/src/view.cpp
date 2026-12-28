@@ -103,6 +103,14 @@ std::shared_ptr<CompiledPart> rekey_compiled_part(const CompiledPart& src, const
     return cp;
 }
 
+const char* view_frame(const json& design) {
+    const auto joints = design.find("connections");
+    if (joints != design.end() && std::ranges::any_of(*joints, [](const json& joint) {
+        return joint.contains("axis_reference") && joint.at("axis_reference") == "paired_bores";
+    })) return "world_xy_parallel_planes";
+    return "world_xy_midplane_z0";
+}
+
 json build_assembly_view_data(const json& input, std::size_t revision, std::size_t max_geom_rev,
                               const std::vector<std::shared_ptr<const CompiledPart>>& parts,
                               const TopologyReport& topology) {
@@ -134,7 +142,7 @@ json build_assembly_view_data(const json& input, std::size_t revision, std::size
         {"simulation", sim},
         {"simulation_fingerprint", sfp},
         {"experiment_fingerprint", efp},
-        {"frame", "world_xy_midplane_z0"},
+        {"frame", view_frame(design)},
         {"parts_geometry", std::move(parts_geom)},
         {"parts_mesh", std::move(parts_mesh)},
         {"assembly_geometry_key", fingerprint(key_list)},
@@ -727,7 +735,7 @@ void validate_view(const json& input, const json& data) {
     const bool identity = rev_valid && (revision == 1 ? !data.contains("revision_fingerprint") :
         data.value("revision_fingerprint", "") == fingerprint({revision, data.at("experiment_fingerprint")}));
     const std::string state = data.value("state", "hinged");
-    const bool common_ok = data.at("frame") == "world_xy_midplane_z0" && identity &&
+    const bool common_ok = data.at("frame") == detail::view_frame(input.at("design")) && identity &&
         data.at("design") == input.at("design") && data.at("simulation") == input.at("simulation") &&
         data.at("design_fingerprint") == fingerprint(input.at("design")) &&
         data.at("simulation_fingerprint") == fingerprint(input.at("simulation")) &&

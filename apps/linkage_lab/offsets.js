@@ -9,7 +9,7 @@ const time=v=>v/1000+" ms";
 const msRange=v=>v?v.map(t=>t/1000).join(" – "):"—";
 const rangeText=r=>Number.isFinite(r)?r.toFixed(6)+" mm":"—";
 const display=(s)=>el("span",names[s]||names.not_checked,"badge "+(klass[s]||""));
-let g=0,p=0,hit=0,method=0;
+let g=0,p=0,hit=0,method=0,dial;
 let group,locationRow,passage,trace,ink,box,points,cursor=0,timer=0,trail=true;
 function init() {
   text("type",lab.example?"示例 · 单独计数":"项目 · 所选原稿");
@@ -20,17 +20,27 @@ function init() {
   for (const [i,set] of groups.entries()) {
     const entry=button("",()=>changeGroup(i));
     const count=set.positions.length-1;
-    entry.append(el("span","第 "+(i+1)+" 组 · 原位"+(count?" + "+count+" 个位置":"")),display(set.status));
+    const name=lab.circle?"第 "+(i+1)+" 组":"第 "+(i+1)+" 组 · 原位"+(count?" + "+count+" 个位置":"");
+    entry.append(el("span",name),display(set.status));
     $("groups").append(entry);
   }
+  if(lab.circle) dial=directionDial(lab.circle);
+  window.addEventListener("hashchange",restoreAddress);
+  if(!restoreAddress()) {
+    if(dial) dial.start();
+    else changeGroup(0);
+  }
+}
+
+function restoreAddress() {
   const match=location.hash.match(/^#g(\d+)-p(\d+)-c(\d+)-s([12])$/);
   if (match) {
     const [a,b,c,d]=match.slice(1).map(Number);
     if (groups[a-1]?.positions[b]&&c>=1&&c<=q.encounters) {
-      changeGroup(a-1,b,c-1,d-1); return;
+      changeGroup(a-1,b,c-1,d-1); return true;
     }
   }
-  changeGroup(0);
+  return false;
 }
 
 function changeGroup(i,site=null,entry=0,phase=0) {
@@ -39,7 +49,8 @@ function changeGroup(i,site=null,entry=0,phase=0) {
   const first=rows.findIndex(r=>r.status!=="within_samples");
   const index=site??(first<0?Math.min(1,rows.length-1):first);
   const marks=rows.filter(r=>r.status==="within_samples").length;
-  nodes("summary",el("strong",marks+" / "+rows.length),el("p","样本内满足的位置，含原位"));
+  const prefix=lab.circle?"第 "+(g+1)+" 组 · ":"";
+  nodes("summary",el("strong",marks+" / "+rows.length),el("p",prefix+"样本内满足的位置，含原位"));
   const scale=Math.max(...rows.map(r=>Math.hypot(...r.offset_mm)))||1;
   const sites=[], options=[];
   for (const [j,r] of rows.entries()) {
@@ -109,6 +120,7 @@ function changeSite(index,entry=null,phase=0) {
 function selectPass(i,j) {
   pause();
   hit=i; method=j;
+  dial?.update();
   const entry=locationRow.encounters[i], reading=entry?.[wire[j]];
   $("pass").value=String(i);
   switcher("method",wire.map((k,n)=>entry?.[k]?.step_us?entry[k].step_us+" μs":n?"小步长":"原步长"),
@@ -147,7 +159,9 @@ function selectPass(i,j) {
   text("old","本位置本步长的原目标"+label+(Number.isFinite(swing?.actual)?
     " · 摆幅 "+swing.actual.toFixed(4)+"°，要求 ≥ "+swing.required+"°":""));
   text("original","当前显示第 "+(g+1)+" 组，"+offsets(locationRow.offset_mm)+"，步长 "+reading.step_us+
-    " μs 的装配。虚拟笔不增加实物零件。原始采样文件为 Evidence/"+raw.path+"。");
+    " μs 的装配。"+(raw.sketch.stack?"通孔直径 "+raw.sketch.stack.bore_diameter_mm+" mm，层号 "+
+      raw.sketch.stack.layers.join("、")+"。未建模销轴或孔壁接触。":"")+
+    "虚拟笔不增加实物零件。原始采样文件为 Evidence/"+raw.path+"。");
   showParts(raw.bom);
   $("cursor").max=String(clip.frames.length-1);
   locate(passage.peak_us);

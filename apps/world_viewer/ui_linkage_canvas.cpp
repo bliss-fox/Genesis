@@ -290,6 +290,15 @@ struct Canvas {
             const bool drive = s.input == edge[0] || s.input == edge[1];
             const bool output = s.output == edge[0] || s.output == edge[1];
             rod(screen(a),screen(b),drive ? amber : output ? teal : blue,p.replay() && i == active_bar);
+            if (s.stack && p.page == Page::parts) {
+                const auto u = screen(a), v = screen(b);
+                const auto text = std::format("{}{} / {} 层",char('A'+edge[0]),char('A'+edge[1]),
+                                              s.stack->layers[i+1]);
+                const auto sz = ImGui::CalcTextSize(text.c_str());
+                const float x = (u.x+v.x-sz.x)/2, y = (u.y+v.y-sz.y)/2;
+                draw->AddRectFilled({x-5,y-3},{x+sz.x+5,y+sz.y+3},paper,4);
+                draw->AddText({x,y},pale,text.c_str());
+            }
         }
         if (p.page == Page::draw && p.drawing && hover) {
             const auto q = hit < 0 ? target : location(hit);
@@ -345,8 +354,9 @@ struct Canvas {
             draw->AddText({x,y},color,text.c_str());
         };
         if (!s.points.empty()) {
-            const std::string title = std::format("{}   /   {} 点  {} 杆     输入 {}   输出 {}",
+            std::string title = std::format("{}   /   {} 点  {} 杆     输入 {}   输出 {}",
                 s.example ? "示例" : "我的草图", s.points.size(), s.bars.size(), char('A'+s.input), char('A'+s.output));
+            if (s.stack) title += std::format("   /   分层  孔径 {:g} mm",s.stack->diameter);
             stamp(min.x+em,min.y+em,pale,title);
             if (!p.kept_ink.empty()) stamp(min.x+em,min.y+em*2.75f, IM_COL32(201,180,255,255),"紫线 · 留下的笔迹");
             if (p.replay()) {

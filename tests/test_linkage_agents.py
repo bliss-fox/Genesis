@@ -98,7 +98,8 @@ def test_stdio_bounds_and_read_only_tools(tmp_path):
         assert rpc.next()["error"]["code"] == -32600
         tools = rpc.request("tools/list")["result"]["tools"]
         assert {x["name"] for x in tools} == {
-            "genesis_inspect", "genesis_observe", "genesis_compare", "genesis_probe_pen"}
+            "genesis_inspect", "genesis_observe", "genesis_compare", "genesis_probe_pen",
+            "genesis_check_interference"}
         for t in tools:
             assert t["annotations"]["readOnlyHint"] and not t["annotations"]["openWorldHint"]
             assert t["inputSchema"]["additionalProperties"] is False
@@ -106,6 +107,15 @@ def test_stdio_bounds_and_read_only_tools(tmp_path):
         assert "error" in rpc.request("tools/call", name="export")
         raw = rpc.tool("genesis_inspect", source="ink")
         assert raw["status"] == "input_only" and raw["sketch"] == example()
+        raw = rpc.tool("genesis_inspect", source="bored")
+        assert raw["status"] == "input_only" and raw["sketch"] == example("bored")
+        check = rpc.tool("genesis_check_interference", source="bored")
+        assert check["scope"] == "initial_world_placement" and check["status"] == "separated"
+        assert check["pair_count"] == 6 and check["swept_motion"] == check["fabrication"] == "not_checked"
+        plain = rpc.tool("genesis_check_interference", sketch=example("quick"))
+        assert plain["status"] == "overlap" and plain["overlap_count"] == 5
+        rpc.tool("genesis_check_interference", source="bored", out=str(tmp_path), fail=True)
+        rpc.tool("genesis_check_interference", sketch=dict(example("bored"), format_version=1), fail=True)
         path = tmp_path / "no-exports"
         for kwargs in [
             {"source": str(PEN)}, {"source": "selected"}, {"source": "ink", "out": str(path)},

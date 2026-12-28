@@ -5,6 +5,7 @@ reproduced by the native engine. Clips contain actual samples of the locked pen.
 """
 import argparse
 import gzip
+import math
 from pathlib import Path
 import sys
 
@@ -120,11 +121,51 @@ def example_pairs():
         yield trial.study, window
 
 
-def generate(inputs, folder, *, example=False):
+def circle_offsets(radius, step):
+    require(math.isfinite(radius) and radius > 0, "Supply a finite, positive radius in mm")
+    require(isinstance(step, int) and 5 <= step <= 120 and 360 % step == 0,
+            "Choose a step from 5 to 120 degrees that divides 360")
+    offsets = []
+    for degrees in range(0, 360, step):
+        angle = math.radians(degrees)
+        # Cardinal axes have exactly zero transverse displacement.
+        offsets.append([0.0 if degrees in (90, 270) else radius*math.cos(angle),
+                        0.0 if degrees in (0, 180) else radius*math.sin(angle)])
+    return offsets
+
+
+def circle_pairs(source, question, offsets):
+    """Verify the reference, then hold the local pen even at the new support locations."""
+    study = document(source)
+    verified = engine_call("--revisit-linkage", study, window=document(question))
+    require(verified["status"] == "reproduced" and verified["window"]["positions"],
+            "Choose a verified two-step pen recording and its original window")
+    reading = verified["window"]
+    base = reading["question"]
+    lab = Lab()
+    for i in range(0, len(offsets), 8):
+        moves = offsets[i:i+8]
+        print(f"Measuring {i+1}–{i+len(moves)} of {len(offsets)}", flush=True)
+        trial = lab.run("genesis_probe_pen", {
+            "sketch": study["sketch"], "pin": base["pin"], "offsets_mm": moves,
+            "stroke": {"route": reading["route"], "marker": reading["frozen"]["marker"]},
+        })
+        require(trial.study and "stroke_test" in trial.study, trial.answer.get("diagnostic") or "Missing study")
+        require(trial.study["stroke_test"]["probe"]["frozen"] == reading["frozen"],
+                "The pen or corridor changed")
+        yield trial.study, dict(base, offsets_mm=moves)
+
+
+def generate(inputs, folder, *, example=False, circle=None):
     require(not folder.exists(), "Use a new output directory")
     sources = []
     conditions = None
-    pairs = example_pairs() if example else ((document(a), document(b)) for a, b in inputs)
+    if circle:
+        source, question, radius, step = circle
+        moves = circle_offsets(radius, step)
+        pairs = circle_pairs(source, question, moves)
+    else:
+        pairs = example_pairs() if example else ((document(a), document(b)) for a, b in inputs)
     for study, q in pairs:
         result = engine_call("--revisit-linkage", study, window=q)
         require(result["status"] == "reproduced" and result["window"]["positions"],
@@ -136,6 +177,10 @@ def generate(inputs, folder, *, example=False):
         require(conditions == current, "Use the same drawing, pen, route, support and timing question")
         sources.append((study, reading))
     require(sources, "Provide at least one study and timing question")
+    if circle:
+        measured = [p["offset_mm"] for _, reading in sources for p in reading["positions"][1:]]
+        require(measured == moves, "Missing or reordered directions")
+
     evidence = folder / "Evidence"
     evidence.mkdir(parents=True, exist_ok=False)
     (evidence / "Frames").mkdir()
@@ -152,6 +197,9 @@ def generate(inputs, folder, *, example=False):
     data = {"example": sources[0][0]["sketch"]["example"], "groups": groups, "records": records,
             "route": sources[0][1]["route"], "frozen": sources[0][1]["frozen"],
             "files": attachments(evidence, (), names, ())}
+    if circle:
+        data["circle"] = {"radius_mm": radius, "step_deg": step, "offsets_mm": moves}
+        (evidence/"circle.json").write_bytes(encode(data["circle"]))
     (folder / "index.html").write_text(render(data, "offsets"), encoding="utf8")
     return data
 
@@ -161,10 +209,22 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--pair", nargs=2, action="append", type=Path, metavar=("STUDY", "WINDOW"))
     mode.add_argument("--example", action="store_true", help="Recreate the three direction tests")
+    mode.add_argument("--circle", nargs=2, type=Path, metavar=("STUDY", "WINDOW"),
+                      help="Repeat the same frozen pen experiment around the support")
+    parser.add_argument("--radius-mm", type=float)
+    parser.add_argument("--step-deg", type=int)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     output = args.out.resolve()
-    data = generate(args.pair, output, example=args.example)
+    if args.circle:
+        if args.radius_mm is None or args.step_deg is None:
+            parser.error("--circle requires --radius-mm and --step-deg")
+        circle = (*args.circle, args.radius_mm, args.step_deg)
+    else:
+        if args.radius_mm is not None or args.step_deg is not None:
+            parser.error("--radius-mm and --step-deg apply only to --circle")
+        circle = None
+    data = generate(args.pair, output, example=args.example, circle=circle)
     print(len(data["records"]), "verified traces")
     print(output / "index.html")
 
