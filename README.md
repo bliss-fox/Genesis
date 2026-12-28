@@ -13,6 +13,8 @@ C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0
 
 **把试验交给另一个人。** 导出全部读数，对方从空白工作台点「草图 / 试验记录」。应用核对原题和每一帧，再让对方换笔、换角区、量一段你没打算量的运动。[重开一份记录](docs/LINKAGE.md#revisit)
 
+**给智能体一个可复查的问题。** 不接模型也可以直接运行[问题文件](docs/LINKAGE_AGENT.md)，保留原图、摘要和完整试验。可选的本机 MCP 接口只开放观察和对照。
+
 **如果一台机器没能完成你给它的任务，你愿意再看它运行一次吗？**<br>
 *If a machine failed the task you set it, would you watch it run one more time?*
 

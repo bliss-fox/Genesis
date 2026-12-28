@@ -1,0 +1,8 @@
+{
+  "name": "genesis_observe",
+  "arguments": {
+    "source": "selected",
+    "measurement": {"band_deg": [10, 35], "from_us": 650000},
+    "times_us": [650000, 842800]
+  }
+}

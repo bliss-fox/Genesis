@@ -1,0 +1,11 @@
+{
+  "name": "genesis_observe",
+  "arguments": {
+    "source": "start",
+    "measurement": {
+      "band_deg": [10, 35],
+      "tracer": {"bar": 1, "fraction": 0.5, "normal_mm": 0}
+    },
+    "times_us": [0, 500000, 1000000]
+  }
+}
