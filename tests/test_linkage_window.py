@@ -192,3 +192,43 @@ assert(single.last<800000 && single.positions.every(p=>p.encounters.length===1),
 assert(frozen===JSON.stringify(source),"original record changed");
 """
     run_js(tmp_path, json.dumps(answers).encode(), script)
+
+
+def test_offset_clips_keep_unmeasured_positions_empty(paired, tmp_path, monkeypatch):
+    from physics_reference import ROOT
+    from verify_linkage_offsets import audit
+
+    monkeypatch.syspath_prepend(str(ROOT/"scripts"))
+    import linkage_offsets
+
+    path = question(tmp_path, paired)
+    q = dict(example("window"), offsets_mm=[[.2, 0], [0, .3]])
+    window = tmp_path/"test-window.json"
+    window.write_text(json.dumps(q), encoding="utf8")
+    folder = tmp_path/"offsets"
+    before = path.read_bytes()
+    data = linkage_offsets.generate([(path, window)], folder)
+    assert path.read_bytes() == before
+    assert data["groups"][0]["status"] == "not_checked"
+    empty = data["groups"][0]["positions"][2]
+    assert empty["status"] == "not_checked" and empty["diagnostic"]
+    assert empty["traces"] == [] and empty["encounters"] == []
+    original = data["records"][0]
+    assert original["original_evaluation"] == paired["original_evaluation"]
+    assert original["bom"] == paired["bom"]
+    report = audit(folder)
+    assert report["displayed_clips"] == 8 and report["traces"] == 4
+    assert report["unmeasured_positions"] == 1 and report["distinct_clip_frames"] > 400
+    with pytest.raises(ValueError, match="new output"):
+        linkage_offsets.generate([(path, window)], folder)
+    # A clip includes exactly the bracket endpoints. Altering even one
+    # interval must prevent it being paired with the old frame sequence.
+    clip = original["clips"][0]
+    entry = data["groups"][0]["positions"][0]["encounters"][0]["original_step"]
+    with pytest.raises(ValueError, match="Unmatched timing"):
+        linkage_offsets.clip(original, clip["passage"], dict(entry, duration_us=[0, 0]))
+    r = json.loads((folder/"Evidence/1/reading.json").read_bytes())
+    conditions = linkage_offsets.shared_conditions(paired, r)
+    changed = dict(r, question=dict(q, finish_by_us=q["finish_by_us"]-100))
+    assert conditions != linkage_offsets.shared_conditions(paired, changed)
+    assert conditions == linkage_offsets.shared_conditions(paired, dict(r, question=dict(q, offsets_mm=[])))

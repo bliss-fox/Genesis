@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Genesis · 往哪边偏</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header><div class="wrap bar">
+<a class="brand" href="#top" aria-label="Genesis 首页"><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><path d="M6 23 15 6 28 17 18 27Z" stroke="currentColor" stroke-width="3" fill="none"/><g stroke="currentColor" stroke-width="2.5" fill="var(--paper)"><circle cx="6" cy="23" r="4"/><circle cx="15" cy="6" r="4"/><circle cx="28" cy="17" r="4"/><circle cx="18" cy="27" r="4"/></g><circle cx="15" cy="6" r="2.7" fill="var(--ember)"/></svg>GENESIS</a>
+<span class="edition">实验手记 <b>05</b></span>
+<nav><a href="#ledger">逐次读数</a><a href="#source">清单与原件</a><!--BRIEF--></nav>
+<span class="badge" id="type"></span>
+</div></header>
+<main class="wrap" id="top">
+<div class="intro"><div><div class="slug">观察一个反例　/　固定一支笔</div>
+<h1 id="heading">往哪边偏，会先碰到边界？</h1><p id="question"></p></div>
+<div id="summary"></div></div>
+<noscript>请在浏览器启用 JavaScript 查看本地记录。</noscript>
+<div class="groups" id="groups" aria-label="要复查的位移组"></div>
+<section class="work">
+<div class="control">
+  <div class="row"><h2 id="support">选择位置</h2><span class="caption">位移 · mm</span></div>
+  <div class="field" id="field"><div class="axis-x"></div><div class="axis-y"></div>
+    <span class="y">+Y</span><span class="x">+X</span>
+    <div class="circle" id="circle"></div>
+    <div id="sites"></div>
+  </div>
+  <div class="row"><label for="positions">支座坐标改变量</label><select id="positions"></select></div>
+  <p class="caption" id="magnitude"></p>
+  <p class="caption">圆圈标出当前位移的长度。只看求解过的点。并排点太近时可用下拉菜单切换。</p>
+  <div class="key"><b>● 满足</b><b>× 未满足</b><b>± 分歧</b><b>· 未检或待定</b></div>
+</div>
+<div id="instrument" class="instrument">
+  <div class="strip"><span class="signal" id="live">原生读数</span><b id="sampleTime"></b>
+    <button class="glass" id="trail" aria-pressed="true">笔迹</button></div>
+  <div class="stage"><canvas id="view" aria-label="当前行程中真实采样的连杆位置"></canvas></div>
+  <div class="transport">
+    <div class="read"><span id="extent"></span><span id="tipXY"></span></div>
+    <div class="timeline"><button id="play" aria-label="播放">▶</button>
+    <button class="icon" id="back" aria-label="上一帧">‹</button>
+    <input type="range" id="cursor" min="0" value="0" step="1" aria-label="移动到另一采样帧">
+    <button class="icon" id="forw" aria-label="下一帧">›</button>
+    <select id="speed" aria-label="回放速度"><option value=".01">0.01×</option><option value=".025" selected>0.025×</option><option value=".05">0.05×</option><option value=".1">0.1×</option></select></div>
+  </div>
+  <div id="blocked" hidden></div>
+</div>
+<div class="analysis">
+  <div class="row"><h2>横偏放大看</h2><span id="status" class="badge"></span></div>
+  <div class="row knobs"><select id="pass" aria-label="第几次进入"></select><div class="switch" id="method"></div></div>
+  <div class="row"><span class="caption">横偏 · mm</span><span id="limit" class="caption"></span></div>
+  <canvas id="plot" aria-label="笔尖沿通道的横偏，点按选帧"></canvas>
+  <div class="readings"><div><span>含包围帧峰值</span><b id="peak"></b></div><div><span>行程内越界</span><b id="outside"></b></div></div>
+  <div class="row focus"><button class="text" id="highest">定位峰值</button><button class="text" id="inTravel">看行程内最大</button><button class="text" id="firstBad">首次越界</button></div>
+  <p id="why" aria-live="polite"></p>
+  <p id="where"></p>
+</div>
+</section>
+<div class="below"><span id="old"></span><a class="text" href="#source">查看同版清单 ↓</a></div>
+<section class="section" id="ledger">
+<div class="sec-head"><span class="serial">01</span><div>
+<h2>换小一步，结论还成立吗？</h2>
+<p>选一个位置，再点表中的次数看该次经过。时间单位为毫秒。区间由前后采样帧限定，行程内计数不含通道外的包围帧。</p></div></div>
+<div id="compare"></div>
+<details><summary>为什么峰值在通道外也要保留？</summary>
+<p>离散采样可能正好跨过入口。原生检查连同入口前、出口后的包围帧一起核对。某帧纵向还没进入行程，横偏已经大于半宽，整段仍会报越界。请同时看行程内越界帧数、峰值时间和更小步长的读数。</p>
+<p>本页复用每个支座位置的实际运动，只截取被完整包围的经过。图中橙色标出横偏超出带宽的样本，当前点外的橙色圆环表示纵向位置在行程外。没有完整配对时保留诊断，不补点。时间改小也不能证明帧间连续满足。</p></details>
+<div id="allSites"></div>
+</section>
+<section class="section" id="source">
+<div class="sec-head"><span class="serial">02</span><div>
+<h2>先把原件和问题分开保存</h2><p id="original"></p></div></div>
+<details id="bom"><summary>同版物料清单</summary><div id="parts"></div></details>
+<div class="files"><div><h3 id="which"></h3><div id="downloads" class="filegrid">
+<a id="studyFile" href="Evidence/1/study.json" download>完整记录</a>
+<a id="windowFile" href="Evidence/1/window.json" download>本组问题</a>
+<a id="readingFile" href="Evidence/1/reading.json" download>原生读数</a>
+<button id="csv" class="text">本段采样 CSV</button></div>
+<p class="caption">每组都有一份完整记录、一个独立问题和读数。分享页面也会分享这些数据。</p></div>
+<div><h3>另问一次</h3><p>输入新的相对位移（mm），生成一份保留当前图与笔的试验问题。新位置必须由本机重新求解。</p>
+<div class="ask"><label>Δx <input id="dx" type="number" step="any"></label>
+<label>Δy <input id="dy" type="number" step="any"></label>
+<button class="primary" id="propose">保存问题</button></div><p class="caption" id="message" role="status"></p></div>
+</div>
+<details><summary>怎么在本机继续？</summary><p>将本组完整记录和新问题放入已完成构建的仓库根目录，在新目录里求解。</p><pre id="command"></pre>
+<p>原记录未测过的位置仍会显示未检。检查新读数的 window.status 和原目标。解压版的 Evidence/Frames 保留各个运动副本的原始采样。</p></details>
+</section>
+<footer><strong>GENESIS</strong><span>一份原稿　/　多个方向</span><a href="#top">回到顶部 ↑</a></footer>
+</main>
+<script id="data" type="application/json">/*MOTION*/</script>
+<script>/*SCRIPT*/</script>
+</body>
+</html>

@@ -247,7 +247,7 @@ def payload(evidence):
 
 
 def render(data, page="index"):
-    require(page in ("index", "relay", "choice", "explore"), "Unknown notebook page")
+    require(page in ("index", "relay", "choice", "explore", "offsets"), "Unknown notebook page")
     template = (ASSETS / (page + ".html")).read_text(encoding="utf-8")
     files = ["notebook.js"] if page == "explore" else ["measurement.js", "paint.js", "notebook.js"]
     if page == "choice":

@@ -86,7 +86,7 @@ for (const mutate of [
 def test_generated_data_cannot_terminate_a_script(tmp_path):
     check = r"""
 from linkage_tour import render
-for page in ("index", "relay", "choice", "explore"):
+for page in ("index", "relay", "choice", "explore", "offsets"):
     html = render({"name": "</script><img onerror=alert(1)>"}, page)
     assert html.count("</script>") == 2
     assert "/*MOTION*/" not in html and "<img" not in html and r"\u003c/script>" in html

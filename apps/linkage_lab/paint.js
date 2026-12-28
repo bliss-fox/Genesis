@@ -204,7 +204,8 @@ function profile(canvas, trace, cursor, pen, frozen, pass, sharedRange = 0) {
   const {c, width, height} = surface(canvas);
   const x0 = 51, w = Math.max(width-x0-12,1), mid = (height-15)/2, amplitude = mid-9;
   const step = trace.sketch.step_us;
-  const start = pass.start_us/step, end = pass.end_us/step;
+  const origin = trace.frames[0][0];
+  const start = (pass.start_us-origin)/step, end = (pass.end_us-origin)/step;
   const limit = frozen.band_mm/2, range = Math.max(pass.max_offset_mm*1.04, limit*1.16, sharedRange);
   const a = frozen.direction_deg*Math.PI/180, ca = Math.cos(a), sa = Math.sin(a);
   const samples = [];
