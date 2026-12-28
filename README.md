@@ -3,11 +3,29 @@
 **以物理规律为基础的工程探索平台 · A physics sandbox for engineering and invention**<br>
 C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0.72.156 (DX12) · Dear ImGui + ImPlot
 
-**从一个支点开始。** 直接在启动画布上点两下，画出一根杆，按 F5 松手试一试。把笔尖拖到别处，看看会画出什么。也可以打开「试试示例 → 画笔」，在「对照」页先猜挪动支座的结果。[第一次动手](docs/LINKAGE.md) · [桌面操作](apps/world_viewer/README.md#linkage)
+**如果一台机器没能完成你给它的任务，你愿意再看它运行一次吗？**<br>
+*If a machine failed the task you set it, would you watch it run one more time?*
 
-**摆过一次，能一直摆下去吗？** 在「试试示例 → 摆幅」按 F5。全程达标，最后一段只摆了约 0.05°。试着[把扭矩调高，改变计时起点](docs/LINKAGE.md#swing)，再与「改稿」比较。
+我想让人从空白工作台出发，亲手造出引擎开发者从未预设的机器——移动一个支点、改变零件尺寸、增加约束或调整负载，都由真实几何与多体物理给出诚实反馈。
 
-**Start with a pin.** Draw your own mechanism, run it with F5, then move a virtual pen along any bar. Try the pen example and predict how moving a support changes its reach under two loads.
+A drawing starts with two clicks. The same experiment can be questioned again by another person or a local agent. The original goal stays visible when a new observation changes what you want to build.
+
+[构建并启动 / Build and run](#run) · [第一次动手 / First drawing](docs/LINKAGE.md) · [产品方向 / Product decisions](docs/ROADMAP.md#first-user)
+
+## 第一次打开 · First session
+
+| 想做什么 | 在 Windows 桌面试一试 |
+| --- | --- |
+| 画自己的机构 | 空白画布上点一个支点，再点一个端点。按 **F5**。改变力矩或阻尼，再看同一根杆。[怎么接下一根杆](docs/LINKAGE.md#画自己的机构) |
+| 找出改变结论的起点 | 选「换个起点，还摆得到 90° 吗？」。三个固定时段都满足，启动后 1722.8 ms 开始的一段只摆了 64.67°。拖动时间窗，再看「试试示例 → 改稿」。[核对条件](docs/LINKAGE.md#swing) |
+| 交给别人重试 | 在「试读」底部另存所选摆幅问题。对方在连杆画布按 **Ctrl+O** 打开[小问题文件](native/world/examples/ask-swing-picked.json)即可重新求解。若要逐帧核对先前结果，另存[完整读数](docs/LINKAGE.md#revisit)。 |
+
+**Try the timing experiment.** Click twice on the empty canvas and press F5. The second example on the right asks whether a 90° swing survives a change of start time. A saved question can be opened in the drawing canvas or passed to the [local observation tool](docs/LINKAGE_AGENT.md#swing).
+
+这里的摆幅是离散输出角的最大值减最小值。例子中的恒力矩和理想关节尚未经过实物验证。原始驱动不足以维持三段摆幅。改稿同时改变了输入力矩与支点，不能把两者的影响混在一起。
+
+<details>
+<summary>从一段笔迹走到开孔实体 · From a pen trace to drilled parts</summary>
 
 **能走出 30 mm 的直线吗？** 在「画笔」示例中点「直线 → 试算并找直线」。只用前半段选择笔位，后半段复查。再把支点 D 挪 0.05 mm，看看哪里最先越界。[试试这个问题](docs/LINKAGE.md#stroke)
 
@@ -27,10 +45,10 @@ C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0
 
 **分层、开孔后再试。** 桌面点「看实体 → 侧视」，按 F5 看分层的板件运动。也能用[离线三维回放](docs/LINKAGE.md#bores)切换共面稿和五种孔径。再做一轮[圆周位移复查](docs/LINKAGE_AGENT.md#circle)，直接定位到两种步长出现分歧的那一次经过。
 
-**给智能体一个可复查的问题。** 不接模型也可以直接运行[问题文件](docs/LINKAGE_AGENT.md)，保留原图、摘要和完整试验。可选的本机 MCP 接口能在副本中试一张改图，不能写入作品。还可以[生成离线实验手记](docs/LINKAGE_AGENT.md#notebook)，让另一位创作者拖动笔尖，带走新的问题。
+</details>
 
-**如果一台机器没能完成你给它的任务，你愿意再看它运行一次吗？**<br>
-*If a machine failed the task you set it, would you watch it run one more time?*
+<details>
+<summary>比较两站交接与测量条件 · Inspect the handoff between stations</summary>
 
 [一次搬运失败引出的新用途 · A new use for a failed transfer](docs/ROADMAP.md#discovery)
 
@@ -44,9 +62,9 @@ C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0
 
 **One reading.** Compare a second simulation in the review panel and enter the instrument limits. Check whether the suggested time still distinguishes the other plausible predictions.
 
-我想让人从空白工作台出发，亲手造出引擎开发者从未预设的机器——移动一个支点、改变零件尺寸、增加约束或调整负载，都由真实几何与多体物理给出诚实反馈。
+</details>
 
-I want people to start from an empty workbench and build mechanisms the engine’s authors never anticipated—where every edit to geometry, joints, drives, or loads is governed by real physics rather than scripted templates.
+**给智能体一个可复查的问题。** 不接模型也可以直接运行[问题文件](docs/LINKAGE_AGENT.md)，保留原图、摘要和完整试验。可选的本机 MCP 接口能在副本中试一张改图，不能写入作品。还可以[生成离线实验手记](docs/LINKAGE_AGENT.md#notebook)，让另一位创作者拖动笔尖，带走新的问题。
 
 [架构基线 / Architecture](docs/ARCHITECTURE.md) · [开发路线图 / Roadmap](docs/ROADMAP.md) · [架构决策 / Decisions](docs/DECISIONS.md) · [工程契约 / Contributing](AGENTS.md) · [构建与运行 / Run](#run)
 
@@ -95,7 +113,7 @@ flowchart LR
 .\build\world\world_release.exe native\world\examples\plate.json
 ```
 
-**环境检查与无窗回归测试（~40s）**：
+**环境检查与无窗回归测试**
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\check_env.py
