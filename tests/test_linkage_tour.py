@@ -86,7 +86,7 @@ for (const mutate of [
 def test_generated_data_cannot_terminate_a_script(tmp_path):
     check = r"""
 from linkage_tour import render
-for page in ("index", "relay"):
+for page in ("index", "relay", "choice"):
     html = render({"name": "</script><img onerror=alert(1)>"}, page)
     assert html.count("</script>") == 2
     assert "/*MOTION*/" not in html and "<img" not in html and r"\u003c/script>" in html
@@ -99,6 +99,9 @@ for page in ("index", "relay"):
     sentinel = dest / "index.html"
     sentinel.write_text("keep")
     p = subprocess.run([sys.executable, SCRIPTS / "linkage_tour.py", "--out", dest], capture_output=True)
+    assert p.returncode and sentinel.read_text() == "keep"
+    p = subprocess.run([sys.executable, SCRIPTS / "linkage_choice.py", "--examples", "--out", dest],
+                       capture_output=True)
     assert p.returncode and sentinel.read_text() == "keep"
 
 
@@ -133,3 +136,26 @@ def test_late_checks_keep_partial_and_exterior_peaks_separate():
     assert [p["status"] for p in result] == ["inside", "outside", "not_checked"]
     assert result[1]["peak"] == .35 and result[1]["travel"] == .01 and result[1]["outside"] == 0
     assert crossings(one+two+cut, len(one), route) == result[1:]
+
+def test_comparison_retains_incomplete_data_and_rejects_incompatible_studies():
+    code = r"""
+import linkage_choice as group
+def study(route="A", step=400, example=True, complete=True):
+    return {"format":"genesis.linkage.study", "sketch":{"step_us": step, "example": example},
+            "route": route, "complete": complete}
+def replay(mode, record, window):
+    assert mode=="--revisit-linkage" and window=={"query":1}
+    positions = [{"status":"not_checked"}] if record["complete"] else []
+    return {"status":"reproduced", "window":{"positions":positions, "route":record["route"]}}
+group.engine_call = replay
+q = {"query":1}
+assert len(group.verify_group([study(),study()],q))==2
+for rows in ([study()], [study()]*7, [study(),study("B")], [study(),study(step=200)],
+             [study(),study(example=False)], [study(),study(complete=False)], [study(),{}]):
+    try:
+        group.verify_group(rows,q)
+    except ValueError:
+        continue
+    raise AssertionError(rows)
+"""
+    subprocess.run([sys.executable, "-c", code], cwd=SCRIPTS, check=True)

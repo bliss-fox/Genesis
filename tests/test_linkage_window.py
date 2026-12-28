@@ -92,6 +92,7 @@ def test_window_arguments_are_strict(tmp_path):
         result = ask(tmp_path, study, dict(example("window"), **extra), ok=False)
         assert result["status"] == "not_checked" and "window" not in result
 
+
 def test_second_loop_uses_the_output_shaft_and_converges(tmp_path):
     from linkage_reference import independent_loops
     from test_linkage import prism
@@ -120,3 +121,44 @@ def test_second_loop_uses_the_output_shaft_and_converges(tmp_path):
         errors.append(peak)
     # A guard for this specimen only. It is not a general error bound.
     assert errors[0] < .04 and errors[1] < .4*errors[0]
+
+def test_browser_preview_tracks_native_boundaries_without_changing_a_record(paired, tmp_path):
+    from test_linkage_tour import ASSETS, run_js
+
+    baseline = example("window")
+    cases = [baseline, dict(baseline, min_duration_us=55000),
+             dict(baseline, finish_by_us=1123100, min_duration_us=50430)]
+    answers = [ask(tmp_path, paired, q)["window"] for q in cases]
+    assert [a["status"] for a in answers] == ["within_samples", "missed", "disagreement"]
+    script = (ASSETS / "timing.js").read_text(encoding="utf-8") + r"""
+const results=JSON.parse(require("fs").readFileSync(0,"utf8")), source=results[0];
+const frozen=JSON.stringify(source), q=source.question;
+function assert(value,why) { if(!value) throw Error(why); }
+for (const r of results) {
+  const v=timePreview(source,r.question);
+  assert(v.status===r.status && v.last===1123200 && v.shortest===50400,"wrong result");
+  v.positions.forEach((p,i)=>{
+    const raw=r.positions[i];
+    assert(p.status===raw.status,"wrong position");
+    p.encounters.forEach((a,j)=>{
+      const b=raw.encounters[j];
+      assert(a.status===b.status,"wrong pair");
+      for (const phase of ["original_step","smaller_step"])
+        for (const key of ["status","deadline","duration"])
+          assert(a[phase][key]===b[phase][key],"wrong step");
+    });
+  });
+}
+const absent={offset_mm:[3,0],encounters:[],status:"not_checked"};
+const missing=timePreview({...source,positions:[...source.positions,absent]},q);
+assert(missing.status==="not_checked" && missing.peak===null && missing.last===null,"unknown is not zero");
+const first=source.positions[0].encounters[0];
+const no={...first,status:"not_checked",diagnostic:"no pair"};
+assert(checkPair(no,q).status==="not_checked","cannot restore a missing pair");
+const reverse={...first,status:"disagreement",original_step:{band:"reversed",step_us:400}};
+assert(checkPair(reverse,q).status==="disagreement","cannot hide a reversal");
+const single=timePreview(source,{...q,encounters:1});
+assert(single.last<800000 && single.positions.every(p=>p.encounters.length===1),"wrong prefix");
+assert(frozen===JSON.stringify(source),"original record changed");
+"""
+    run_js(tmp_path, json.dumps(answers).encode(), script)

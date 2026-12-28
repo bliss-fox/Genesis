@@ -247,14 +247,16 @@ def payload(evidence):
 
 
 def render(data, page="index"):
-    require(page in ("index", "relay"), "Unknown notebook page")
+    require(page in ("index", "relay", "choice"), "Unknown notebook page")
     template = (ASSETS / (page + ".html")).read_text(encoding="utf-8")
-    scripts = "\n".join((ASSETS / name).read_text(encoding="utf-8")
-                        for name in ("measurement.js", "paint.js", "notebook.js",
-                                     "lab.js" if page == "index" else "relay.js"))
+    files = ["measurement.js", "paint.js", "notebook.js"]
+    if page == "choice":
+        files.append("timing.js")
+    files.append("lab.js" if page == "index" else page + ".js")
+    scripts = "\n".join((ASSETS / name).read_text(encoding="utf-8") for name in files)
     styles = (ASSETS / "lab.css").read_text(encoding="utf-8")
-    if page == "relay":
-        styles += "\n" + (ASSETS / "relay.css").read_text(encoding="utf-8")
+    if page != "index":
+        styles += "\n" + (ASSETS / (page + ".css")).read_text(encoding="utf-8")
     for tag, source in (("/*STYLE*/", styles), ("/*SCRIPT*/", '(() => {\n"use strict";\n' + scripts + '\n})();')):
         require(template.count(tag) == 1, "Invalid template")
         template = template.replace(tag, source)

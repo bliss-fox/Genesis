@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Genesis · 先试哪一台</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header><div class="wrap bar">
+<a class="brand" href="#top" aria-label="Genesis 首页"><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><path d="M6 23 15 6 28 17 18 27Z" stroke="currentColor" stroke-width="3" fill="none"/><g stroke="currentColor" stroke-width="2.5" fill="var(--paper)"><circle cx="6" cy="23" r="4"/><circle cx="15" cy="6" r="4"/><circle cx="28" cy="17" r="4"/><circle cx="18" cy="27" r="4"/></g><circle cx="15" cy="6" r="2.7" fill="var(--ember)"/></svg>GENESIS</a>
+<span class="edition">实验手记 <b>03</b></span>
+<nav><a href="#partsHead">清单与草图</a><a href="#save">带走问题</a><!--BRIEF--></nav>
+<span id="class" class="type"></span>
+</div></header>
+<main class="wrap" id="top">
+<div class="intro">
+<div><div class="slug">试制以前　/　同一条通道</div>
+<h1>只做一台，先试哪张图？</h1>
+<p id="prompt"></p><p class="conditions" id="where"></p></div>
+<div class="hand"><b id="case"></b><span id="sample"></span></div>
+</div>
+<div id="options" aria-label="原位草图"></div>
+
+<section id="forecast" class="card">
+<div class="first"><div><h2>先留一句自己的判断</h2>
+<p>点草图，看看它的结构。可以留个猜想，也可以直接看试算。页面只在本地保留这次选择。</p></div>
+<button class="primary" id="skip">直接看试算　→</button></div>
+<div class="guessline">
+<label id="prediction" for="before">我倾向</label>
+<input id="before" type="text" maxlength="360" placeholder="我看重什么？什么结果会让我改主意？（可选）">
+<button id="guess" class="line">记下选择，再看读数</button>
+</div>
+</section>
+<noscript>请启用本地 JavaScript 以查看实验数据。</noscript>
+<div id="after" hidden>
+<div class="controls">
+<div class="knob"><label for="limitTime"><span>最晚出通道</span> <input type="number" id="limitTime" aria-label="最晚出通道毫秒数" inputmode="decimal"> ms</label>
+<input type="range" id="finish" step="1" aria-label="最晚出通道"></div>
+<div class="knob"><label for="minimumTime"><span>每次至少</span> <input type="number" id="minimumTime" aria-label="最短用时毫秒数" inputmode="decimal"> ms</label>
+<input type="range" id="minimum" min="0" step="1" aria-label="最短用时"></div>
+<div class="count"><label for="count">从分界后第一次起</label><select id="count"></select></div>
+<button class="line" id="reset">恢复原题</button>
+</div>
+<div class="trail"><span id="evidence"></span><span id="status" role="status"></span></div>
+<p class="invalid" id="badTime" role="alert" hidden></p>
+<div class="contest">
+<section class="listsheet">
+<div class="listhead"><h2>哪些条件改变了选择？</h2><span class="caption">单位 mm、ms</span></div>
+<div class="listrow titles"><span>图</span><span>最晚出口</span><span>最短用时</span><span>最大横偏</span><span>各位置合看</span></div>
+<div id="list"></div>
+<div class="note"><b id="margin"></b><p class="caption" id="meaning"></p></div>
+</section>
+
+<section class="movie">
+<div class="scene"><canvas id="motion" role="img" aria-label="所选草图原位的仿真运动"></canvas>
+<div class="strip"><span id="letter"></span><span id="playing"></span><span class="mono" id="time"></span></div>
+<span class="pen" id="pen"></span></div>
+<div class="transport"><div class="timeline">
+<button id="play" aria-label="播放">▶</button>
+<button class="icon" id="prev" aria-label="上一帧">‹</button>
+<input type="range" id="cursor" min="0" step="1" aria-label="原位运动时刻">
+<button class="icon" id="next" aria-label="下一帧">›</button>
+<button id="last" class="glass">定位出口</button></div></div>
+</section>
+</div>
+<p class="caption" id="goals"></p>
+<div class="section" id="compare">
+<div class="sec-head"><span class="serial">01</span><div><h2 id="timingHead"></h2>
+<p>每行的一对线对应原步长和半步长。实线是入口后、出口前的采样区间。展开下表查看各次读数。</p></div></div>
+<div class="axis" id="intervals"></div>
+<div class="legend"><span>通道内的时间区间</span><span>不满足</span><span>未检或有分歧</span><span>截止时刻</span></div>
+<details id="detail"><summary>逐次查看两种步长的时间区间、越界位置和缺口</summary>
+<div id="auditTable"></div></details>
+<details><summary>怎样计算这些读数？</summary>
+<p id="rule"></p>
+<p>一段包围帧从 a 到 b，步长 h。入口用 [a, a+h]，出口用 [b−h, b]，用时取 [b−a−2h, b−a]。只在出口上限和用时下限均满足要求时接受这一段的计时。跨门槛、缺数据、反向或步长分歧单列。未走完的行程不顺延到下一次。</p>
+<p>横偏含入口与出口的包围帧。只有两档步长都在带内且满足计时，才将该段记为样本内满足。全图汇总取指定次数、全部选定位移与两种步长的最不利端点。未检由缺失、反向或未能配对的记录引起。逐次表保留已有的反例。</p>
+<p>改变条件只在已有区间上试读。最初的几何、驱动和任务评价不变。不能用离散判定替代安装、帧间精度、真实负载、传感器或实物验证。</p>
+</details>
+</div>
+</div>
+
+<section class="section" id="partsHead">
+<div class="sec-head"><span class="serial">02</span><div><h2 id="structure"></h2><p id="design"></p></div></div>
+<div class="geometry"><div id="pins"></div><div><h3>这张图怎样连接</h3><p id="links"></p><p id="material"></p><p id="equipment"></p></div></div>
+<details id="bom"><summary>同版物料清单</summary><div id="parts"></div></details>
+</section>
+<section class="section" id="save">
+<div class="sec-head"><span class="serial">03</span><div><h2>把这道题继续问下去</h2>
+<p>可以单独保存判断，也可以只带走试验。私人文字只出现在你选择保存的个人手记里。</p></div></div>
+<div class="files">
+<div id="memo">
+<h3 id="prior">还没看过读数</h3>
+<p id="priorNote"></p>
+<textarea id="change" rows="3" maxlength="1000" aria-label="现在的倾向和下一次测量" placeholder="我现在倾向哪张图，最想去量什么？"></textarea>
+<div class="actions"><button id="personal" class="primary">另存个人手记</button><button class="text" id="back">回到方案 ↑</button></div>
+</div>
+<div><h3 id="picked">试验与数据</h3>
+<div class="filegrid">
+<a href="Evidence/route.json" download>通道文件</a><a href="Evidence/window.json" download>原节拍题</a>
+<a id="sketch" download>所选草图</a><a id="record" download>所选记录</a>
+<a id="native" download>原题判定</a><button class="text" id="windowFile">当前节拍题</button>
+</div>
+<button id="tool" class="line">保存智能体问题</button>
+<p class="caption">完整记录在桌面复算。把当前问题交给本机命令时，请一并带上记录。这里没有向模型发送任何数据。</p></div></div>
+<details><summary>用命令行核对修改后的条件</summary>
+<p>把所选记录、当前节拍题或智能体问题另存到 Genesis 仓库根目录。已构建引擎后，按下载的文件名运行。</p>
+<pre id="commands"></pre>
+<p>复算一致只说明记录可复现。请分别核对原始目标和 window.status 的结果。更换草图或用户文件时，应先核实有权分享其中的内容。</p></details>
+</section>
+<footer><strong>GENESIS</strong><span>节拍对照　/　原始观测与个人判断分开保存</span><a href="#top">回到顶部 ↑</a></footer>
+</main>
+<script id="data" type="application/json">/*MOTION*/</script>
+<script>/*SCRIPT*/</script>
+</body>
+</html>

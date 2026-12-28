@@ -81,7 +81,14 @@ def page(file):
     files = data.pop("files")
     markup = html.split("<script", 1)[0]
     required = {field.split('"', 1)[0] for field in markup.split('href="')[1:] if field.startswith("Evidence/")}
-    traces = data["traces"] if "traces" in data else [t for d in data["designs"] for t in d["recordings"]]
+    if "drawings" in data:
+        traces = [d["trace"] for d in data["drawings"]]
+        required.update(f"Evidence/{i}/{kind}.json" for i in range(1, len(traces)+1)
+                        for kind in ("reading", "sketch"))
+    elif "designs" in data:
+        traces = [t for d in data["designs"] for t in d["recordings"]]
+    else:
+        traces = data["traces"]
     required.update(t["file"] for t in traces)
     if "designs" in data:
         required.update(("Evidence/cross-ink/study.json", "Evidence/cross-relay/study.json"))
