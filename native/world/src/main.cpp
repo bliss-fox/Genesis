@@ -8,6 +8,7 @@
 #include "cad_io.hpp"
 #include "document.hpp"
 #include "experiment.hpp"
+#include "linkage.hpp"
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <fstream>
@@ -48,6 +49,8 @@ world::View load_view_from_json_arg(const wchar_t* input_arg) {
     if (world::is_work_archive_json(parsed)) {
         return world::load_work_archive_json(parsed).view;
     }
+    if (parsed.is_object() && parsed.value("format", "") == "genesis.linkage")
+        return world::prepare_linkage(parsed);
     if (parsed.is_object() && parsed.contains("parts") && parsed.at("parts").is_array()) {
         return world::prepare_assembly_view(parsed);
     }
@@ -110,6 +113,8 @@ int wmain(int argc, wchar_t** argv) {
                 "--export-step <in.json> <out.step> | --export-gltf <in.json> <out.glb|out.gltf> | "
                 "--export-stl <in.json> <out.stl> [--ascii] | --compile-part <part.json> | "
                 "--save-work <in.json> <out.json> [--work-id <id>] | --load-work <work.json> | "
+                "--linkage <sketch.json | -> [--samples] [--measure <question.json>] | "
+                "--challenge-linkage <sketch.json | -> <probe.json> | "
                 "--study-handoff <assembly.json> <questions-or-study.json> [part-id] | "
                 "--review-handoff <assembly.json> <questions-or-study.json> <observations.json> [--instrument <file>] | "
                 "--probe-handoff <assembly.json> <probes.json> | "
@@ -225,6 +230,25 @@ int wmain(int argc, wchar_t** argv) {
                 {"part_count", world::view_part_count(view)},
                 {"byte_size", static_cast<std::size_t>(std::filesystem::file_size(out_path))}
             };
+        } else if (cmd == L"--challenge-linkage") {
+            if (argc != 4) throw std::invalid_argument("--challenge-linkage <sketch.json | -> <probe.json>");
+            const auto sketch = world::parse_strict_json(read_input_arg(argv[2]));
+            result = world::challenge_linkage(sketch, world::parse_strict_json(read_input_arg(argv[3])));
+        } else if (cmd == L"--linkage") {
+            if (argc < 3) throw std::invalid_argument("--linkage <sketch.json | -> [--samples] [--measure <question.json>]");
+            bool samples = false;
+            json query;
+            for (int i = 3; i < argc; ++i) {
+                const std::wstring_view arg = argv[i];
+                if (arg == L"--samples" && !samples) samples = true;
+                else if (arg == L"--measure" && i+1 < argc && query.is_null()) {
+                    query = world::parse_strict_json(read_input_arg(argv[++i]));
+                    if (!query.is_object() || query.empty()) throw std::invalid_argument("需要连杆测量问题");
+                } else throw std::invalid_argument("未知或重复的连杆选项");
+            }
+            const auto run = world::run_linkage(world::parse_strict_json(read_input_arg(argv[2])));
+            result = world::describe_linkage(run, samples);
+            if (!query.is_null()) result["measurement"] = world::measure_linkage(run, query);
         } else if (cmd == L"--analyze-assembly") {
             if (argc != 3) throw std::invalid_argument("--analyze-assembly requires <in.json | ->");
             const std::string raw = read_input_arg(argv[2]);
@@ -323,7 +347,9 @@ int wmain(int argc, wchar_t** argv) {
         result = {{"records", json::array()}, {"evaluation", {{"status", "incomplete"}}},
                   {"trajectory", {{"status", "incomplete"}}},
                   {"diagnostic", error.what()}};
-        if (argc > 1 && (std::wstring_view(argv[1]) == L"--study-handoff" ||
+        if (argc > 1 && (std::wstring_view(argv[1]) == L"--linkage" ||
+                         std::wstring_view(argv[1]) == L"--challenge-linkage" ||
+                         std::wstring_view(argv[1]) == L"--study-handoff" ||
                          std::wstring_view(argv[1]) == L"--probe-handoff" ||
                          std::wstring_view(argv[1]) == L"--review-handoff" ||
                          std::wstring_view(argv[1]) == L"--compare-handoffs")) {

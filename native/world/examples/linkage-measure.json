@@ -1,0 +1,5 @@
+{
+  "band_deg": [10, 35],
+  "from_us": 0,
+  "tracer": {"bar": 1, "fraction": 0.55, "normal_mm": 30}
+}
