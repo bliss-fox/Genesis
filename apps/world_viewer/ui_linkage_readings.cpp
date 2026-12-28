@@ -1,0 +1,305 @@
+#include "ui_linkage.hpp"
+#include "ui_linkage_tools.hpp"
+#include <format>
+
+namespace genesis::ui {
+using namespace linkage_ui;
+using nlohmann::json;
+
+void draw_linkage_transport(LinkagePanel& p) {
+    const float u = em();
+    auto* draw = ImGui::GetWindowDrawList();
+    const auto start = ImGui::GetCursorScreenPos();
+    const ImVec2 size{ImGui::GetContentRegionAvail().x, u*3.8f};
+    const auto& load = p.run.report.at("trajectory").at("load_summary");
+    const double lo = load.at("min_angle_deg").get<double>();
+    const double hi = load.at("max_angle_deg").get<double>();
+    const auto last = static_cast<int>(p.run.frames.size()) - 1;
+    const auto x = [&](int i) { return start.x + size.x * float(i) / float(last); };
+    const auto y = [&](double a) {
+        return start.y+size.y*(.91f-.82f*float((a-lo)/std::max(.0001,hi-lo)));
+    };
+    const ImVec2 end{start.x+size.x,start.y+size.y};
+    ImGui::InvisibleButton("##time",size);
+    if (ImGui::IsItemActive())
+        p.seek(static_cast<int>(std::round((ImGui::GetIO().MousePos.x-start.x)*float(last)/size.x)));
+    draw->PushClipRect(start,end,true);
+    draw->AddRectFilled(start,end,IM_COL32(12,26,38,255),5);
+    if (p.low < p.high && p.high >= lo && p.low <= hi) {
+        draw->AddRectFilled({x(p.from),y(std::min(p.high,hi))},{end.x,y(std::max(p.low,lo))},IM_COL32(73,165,159,65));
+    }
+    for (int i = 1; i < 10; ++i) {
+        const float q = start.x+size.x*(i*.1f);
+        draw->AddLine({q,start.y},{q,end.y},IM_COL32(108,155,198,46));
+    }
+    // Plot the measured output angles. Seeking always lands on a real sample.
+    std::vector<ImVec2> vertices;
+    for (int i = 0; i < last; i+=4095) {
+        vertices.clear();
+        for (int j = i; j <= std::min(last,i+4095); ++j) vertices.push_back({x(j),y(p.run.frames[j].output_deg)});
+        draw->AddPolyline(vertices.data(),static_cast<int>(vertices.size()),IM_COL32(118,212,211,255),0,1.7f);
+    }
+    const float marker = x(p.cursor);
+    draw->AddLine({marker,start.y},{marker,end.y},IM_COL32(255,188,91,255),2);
+    draw->AddCircleFilled({marker,y(p.run.frames[p.cursor].output_deg)},4,IM_COL32(254,217,148,255));
+    draw->PopClipRect();
+    if (action(p.playing?"暂停":"播放")) {
+        if (p.cursor == last) p.seek(0);
+        p.playing = !p.playing;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("起点")) p.seek(0);
+    ImGui::SameLine();
+    if (ImGui::Button("<")) p.seek(p.cursor-1);
+    ImGui::SameLine();
+    if (ImGui::Button(">")) p.seek(p.cursor+1);
+    ImGui::SameLine();
+    ImGui::Checkbox("循环",&p.loop);
+    ImGui::SameLine();
+    if (ImGui::Button(std::format("{:g} 倍速",p.rate).c_str())) p.rate = p.rate >= 1 ? .125 : 2*p.rate;
+    ImGui::TextColored(muted,"输出角   %.2f° 至 %.2f°    /    拖动曲线逐帧查看",lo,hi);
+}
+
+namespace {
+const char* target(const json& doc) {
+    const auto& status = doc.at("original_evaluation").at("target_status");
+    return status == "failed" ? "未达标" : status == "passed" ? "已达标" : "未检";
+}
+
+void timing_controls(LinkagePanel& p) {
+    ImGui::SeparatorText("同一角区，谁用时更长？");
+    bool change = pair("角度范围  °",p.low,p.high);
+    if (ImGui::SmallButton("从当前帧起")) { p.from = p.cursor; change = true; }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("从头计时")) { p.from = 0; change = true; }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%.1f ms",p.run.frames[p.from].time_us*.001);
+    if (change) p.measure();
+    if (!p.timing_error.empty()) { explain(p.timing_error,red); return; }
+    if (p.timing.empty()) return;
+    if (p.timing.contains("diagnostic")) explain(p.timing.at("diagnostic").get<std::string>(), warm);
+    const auto& pairs = p.timing.at("pairs");
+    const auto& passes = p.timing.at("passes");
+    if (pairs.empty()) return;
+    explain("比值 = 角度增大用时 / 减小用时。点任意一行跳到这次往返。");
+    for (const auto& pair : pairs) {
+        const int i = pair.at("first_pass").get<int>();
+        const auto status = pair.at("status").get<std::string>();
+        const auto& pass = passes.at(i);
+        std::string result;
+        if (status == "not_checked") result = "未检  " + pair.at("diagnostic").get<std::string>();
+        else {
+            const auto& bounds = pair.at("increasing_over_decreasing");
+            result = std::format("{}    {:.3f} 至 {:.3f}",
+                status=="increasing_slower" ? "增大慢" : status=="decreasing_slower" ? "减小慢" : "难区分",
+                bounds.at(0).get<double>(),bounds.at(1).get<double>());
+        }
+        const auto a = pass.at("depart_us").at(0).get<int>();
+        const auto b = passes.at(i+1).at("arrive_us").at(1).get<int>();
+        const auto t = p.run.frames[p.cursor].time_us;
+        if (ImGui::Selectable(std::format("第 {} 次   {}",i/2+1,result).c_str(),a<=t && t<=b))
+            p.seek(a/p.sketch.step_us);
+        if (ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();
+            for (int j : {i,i+1}) {
+                const auto& row = passes.at(j);
+                const auto& dt = row.at("duration_us");
+                ImGui::Text("%s   %.3f 至 %.3f ms",row.at("direction") == "increasing"?"角度增大":"角度减小",
+                    dt.at(0).get<double>()*.001,dt.at(1).get<double>()*.001);
+            }
+            ImGui::EndTooltip();
+        }
+    }
+    explain("只比较完整往返。相邻读数给出时间范围，不推算帧间的运动。");
+}
+
+void pen_controls(LinkagePanel& p) {
+    ImGui::SeparatorText("把笔放到另一处");
+    const auto name = [&](int i) {
+        const auto [a,b] = p.sketch.bars[i];
+        return std::format("杆 {}{}",char('A'+a),char('A'+b));
+    };
+    bool changed = false;
+    ImGui::SetNextItemWidth(7*em());
+    if (ImGui::BeginCombo("##bar",name(p.bar).c_str())) {
+        for (int i=0; i<static_cast<int>(p.sketch.bars.size()); ++i)
+            if (ImGui::Selectable(name(i).c_str(),p.bar==i)) { p.bar = i; changed = true; }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("杆端")) { p.fraction = 1; p.normal = 0; changed = true; }
+    ImGui::SameLine();
+    if (ImGui::Button("杆中点")) { p.fraction = .5; p.normal = 0; changed = true; }
+    changed |= scalar("沿杆比例",p.fraction,"%.4g");
+    changed |= scalar("法向偏距  mm",p.normal,"%.5g");
+    if (changed) {
+        p.fraction = std::clamp(p.fraction,-10.,10.);
+        p.normal = std::clamp(p.normal,-10000.,10000.);
+        p.retrace();
+    }
+    if (ImGui::Button("留下这条笔迹",{-1,0})) p.kept_ink = p.ink;
+    explain("点杆或拖红点换笔位。画笔不受力，换位置无需重算。紫线只留在本次会话。");
+}
+} // namespace
+
+void draw_linkage_readings(LinkagePanel& p) {
+    if (p.run.frames.empty()) {
+        if (!p.job) {
+            explain("按 F5 试算。运行后可移动笔尖，或选取一段角度逐次计时。");
+            if (ImGui::Button("回到构形")) p.select_page(LinkagePanel::Page::draw);
+        }
+        return;
+    }
+    const auto& r = p.run.report;
+    const auto& t = r.at("trajectory");
+    const double span = t.at("load_summary").at("swing_deg").get<double>();
+    const bool has_goal = p.sketch.min_span > 0 || p.sketch.min_rotation > 0;
+    ImGui::TextColored(mint,"输出跨度   %.2f°",span);
+    ImGui::SameLine();
+    ImGui::TextColored(has_goal ? warm : muted, "原目标  %s",has_goal ? target(r) : "未设置");
+    if (p.sketch.min_span > 0) ImGui::Text("要求跨度至少 %.2f°",p.sketch.min_span);
+    if (p.sketch.min_rotation > 0) ImGui::Text("要求单向输入至少 %.2f°",p.sketch.min_rotation);
+    const auto& now = p.run.frames[p.cursor];
+    ImGui::Text("当前输入 %+.2f°    输出 %+.2f°",now.input_deg,now.output_deg);
+    if (ImGui::CollapsingHeader("这一帧的功与速度")) {
+        ImGui::Text("输入功 %.5g J    吸收功 %.5g J",now.input_j,now.absorbed_j);
+        ImGui::Text("输出角速度 %+.5g rad/s",now.output_rad_s);
+        explain(std::format("半步输出跨度 {:.4f}°  ·  主步共 {} 帧",
+            t.at("half_step").at("load_summary").at("swing_deg").get<double>(),p.run.frames.size()));
+    }
+    pen_controls(p);
+    timing_controls(p);
+}
+
+namespace {
+std::string finding(const json& value) {
+    if (value == "larger_both") return "两边都增大";
+    if (value == "smaller_both") return "两边都减小";
+    if (value == "reversal") return "两边方向相反";
+    if (value == "unresolved") return "未分清";
+    return "未检";
+}
+
+void comparison_line(const char* title, const json& original, const json& moved) {
+    if (moved.at("comparison") == "not_checked") {
+        for (const auto* r : {&original,&moved}) if (r->contains("diagnostic"))
+            explain(std::format("{} · {} {}", title,r == &original ? "原稿" : "候选",
+                r->at("diagnostic").get<std::string>()),red);
+        return;
+    }
+    ImGui::Text("%s   %.2f°  →  %.2f°   %+.2f°",title,original.at("span_deg").get<double>(),
+        moved.at("span_deg").get<double>(),moved.at("delta_deg").get<double>());
+    ImGui::TextColored(muted,"输入   %.1f°  →  %.1f°",original.at("input_deg").get<double>(),moved.at("input_deg").get<double>());
+    ImGui::TextColored(muted,"目标   %s  →  %s   半步差 %+.2f°",target(original),target(moved),
+        moved.at("half_step_delta_deg").get<double>());
+}
+} // namespace
+
+void draw_linkage_experiment(LinkagePanel& p) {
+    if (!p.prepared) { explain("请先画出可以试算的机构。"); return; }
+    ImGui::SeparatorText("只挪一个点，会怎样？");
+    ImGui::SetNextItemWidth(em()*6);
+    if (ImGui::BeginCombo("移动点",std::format("{}",char('A'+p.probe_pin)).c_str())) {
+        for (int i = 0; i < static_cast<int>(p.sketch.points.size()); ++i) {
+            const char label[]{char('A'+i),0};
+            if (ImGui::Selectable(label,p.probe_pin==i) && p.probe_pin!=i) {
+                p.clear_comparison();
+                p.probe_pin = i;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    if (pair("位移 X / Y  mm",p.offset[0],p.offset[1])) {
+        for (auto& x : p.offset) x = std::clamp(x,-20000.,20000.);
+        p.clear_comparison();
+    }
+    ImGui::Text("原阻尼   %g N·m·s/rad",p.sketch.damping);
+    if (scalar("另一阻尼",p.test_damping,"%.5g")) p.clear_comparison();
+    if (ImGui::Checkbox("再看两倍时长",&p.extend)) p.clear_comparison();
+    if (p.comparisons.empty()) {
+        const char* choices[]{"先不猜","两边都增大","两边都减小","两边方向相反"};
+        ImGui::SetNextItemWidth(10*em());
+        ImGui::Combo("先猜第一次", &p.prediction,choices,4);
+    }
+    const bool same = p.test_damping == p.sketch.damping;
+    const bool invalid = same || p.test_damping < 0 || p.test_damping > 1000 || p.offset == world::PinXY{};
+    if (invalid) explain("给出非零位移，选择与原工况不同的非负阻尼，最大 1000。",warm);
+    ImGui::BeginDisabled(invalid);
+    if (action(p.extend ? "运行 8 次对照" : "运行 4 次对照",true,-1)) {
+        try { p.start(true); }
+        catch (const std::exception& e) { p.notice = e.what(); }
+    }
+    ImGui::EndDisabled();
+    if (p.comparisons.empty()) {
+        explain("同一阻尼下，分别测原稿和移点后的输出角跨度。再换阻尼复算。相邻杆的长度、质量和惯量会随位置变化。");
+        return;
+    }
+    const auto& result = p.comparisons;
+    if (result.at("prediction") != "unspecified") explain("你对第一段的预测  ·  " + finding(result.at("prediction")),warm);
+    if (result.contains("diagnostic")) explain(result.at("diagnostic").get<std::string>(),warm);
+    const auto& windows = result.at("windows");
+    for (const auto& window : windows) {
+        const auto& move = window.at("moves").at(0);
+        const auto label = std::format("{:.3f} s   /   {}",window.at("duration_us").get<double>()*1e-6,finding(move.at("finding")));
+        ImGui::SeparatorText(label.c_str());
+        comparison_line("原阻尼",window.at("reference"),move.at("reference"));
+        comparison_line("另一个",window.at("alternate"),move.at("alternate"));
+    }
+    if (windows.size() == 2 && windows[0]["moves"][0]["finding"] == "reversal" &&
+        (windows[1]["moves"][0]["finding"] == "larger_both" || windows[1]["moves"][0]["finding"] == "smaller_both"))
+        explain("延长后不再反转。比较两次的输入角，哪一次还没走完一圈？",warm);
+    explain("箭头从原稿指向候选。主步、半步都同向相差至少 0.5° 才算增减。只比较这段时间的角跨度。");
+    const auto& move = windows.front().at("moves").at(0);
+    ImGui::BeginDisabled(move.at("reference").at("status") != "measured");
+    if (ImGui::Button("把候选放到草图  ·  可撤销",{-1,0})) {
+        auto next = p.sketch;
+        next.points[p.probe_pin] = move.at("position_mm").get<world::PinXY>();
+        p.selected = p.probe_pin;
+        p.select_page(LinkagePanel::Page::draw);
+        p.change(std::move(next));
+        p.fit = true;
+    }
+    ImGui::EndDisabled();
+}
+
+void draw_linkage_bom(const LinkagePanel& p) {
+    if (!p.prepared) { explain("机构准备好后，按这份草图生成同版零件清单。"); return; }
+    const auto& doc = p.bom;
+    ImGui::Text("BOM   %s",doc.at("bom_version").get_ref<const std::string&>().c_str());
+    for (bool example : {false,true}) {
+        const auto& section = doc.at(example?"example":"project");
+        if (example && section.at("total_kind_count") == 0) continue;
+        ImGui::SeparatorText(example?"示例 · 单列单计":"项目");
+        for (const auto& group : section.at("groups")) {
+            const auto title = std::format("{}   {} 种  计划 {} 件  实例 {} 件",group.value("category","待确认"),
+                group.at("kind_count").get<int>(),group.value("planned_qty_display","待确认"),group.at("instance_count").get<int>());
+            ImGui::TextColored(example ? warm : mint,"%s",title.c_str());
+            if (group.at("rows").empty()) continue;
+            const auto key = std::format("##{}-{}",example,group.value("category","待确认"));
+            if (ImGui::BeginTable(key.c_str(),4,ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerH)) {
+                ImGui::TableSetupColumn("名称",ImGuiTableColumnFlags_WidthStretch,1.1f);
+                ImGui::TableSetupColumn("编号",ImGuiTableColumnFlags_WidthStretch,1.f);
+                ImGui::TableSetupColumn("计划",ImGuiTableColumnFlags_WidthFixed,em()*2.6f);
+                ImGui::TableSetupColumn("实例",ImGuiTableColumnFlags_WidthFixed,em()*2.6f);
+                ImGui::TableHeadersRow();
+                for (const auto& row : group.at("rows")) {
+                    ImGui::TableNextRow();
+                    for (const auto* field : {"name","part_number","planned_qty_display"}) {
+                        ImGui::TableNextColumn();
+                        ImGui::TextWrapped("%s",row.value(field,"待确认").c_str());
+                    }
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%d",row.at("instance_count").get<int>());
+                }
+                ImGui::EndTable();
+            }
+        }
+    }
+    explain("每根杆和底板均为独立加工件。转轴为理想约束，未添加实体销轴和其他标准件。");
+    ImGui::SeparatorText("OCCT 实体读数");
+    for (const auto& part : world::view_data(p.prepared).at("parts_geometry")) {
+        ImGui::Text("%s    %.3f g    %.2f mm³",part.at("part_id").get_ref<const std::string&>().c_str(),
+            part.at("mass_kg").get<double>() * 1000,part.at("volume_mm3").get<double>());
+    }
+}
+} // namespace genesis::ui

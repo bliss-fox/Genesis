@@ -62,6 +62,7 @@ bool ImGuiWickedBackend::init(HWND hwnd, wi::graphics::GraphicsDevice* device,
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset; // DrawIndexed uses each command's VtxOffset
     io.IniFilename = nullptr; // deterministic clean dock layout per session
 
     // Rasterize the Chinese UI font at native DPI in Win32 physical client pixels.

@@ -11,6 +11,7 @@
 #include "ui_plots.hpp"
 #include "ui_stage4.hpp"
 #include "ui_handoff.hpp"
+#include "ui_linkage.hpp"
 #include <map>
 #include <unordered_map>
 
@@ -55,6 +56,11 @@ class Client final : public wi::Application {
     ui::HandoffPanel handoff;
     ui::ComparisonWindow handoff_comparison;
     ui::HandoffCopy pending_copy;
+    ui::LinkagePanel linkage;
+    void open_linkage();
+    void draw_linkage();
+    bool save_linkage_sketch();
+    bool confirm_linkage_replace();
     void draw_handoff_comparison();
     void draw_handoff_review(const AssemblyTrial& trial, std::optional<size_t>& seek);
     void draw_handoff_beam(const AssemblyTrial& trial, std::optional<size_t>& seek);
@@ -67,6 +73,7 @@ class Client final : public wi::Application {
     void draw_handoff_path(const ImRect& bounds, float dpi);
     ui::Stage4UiState stage4_ui;
     bool dock_layout_built = false;
+    bool planar_outlines = true;
     int inspector_tab = 0; // 0=Part, 1=Connections, 2=Physics
     std::string ui_selected_conn_id;
     std::unique_ptr<BuildJob> active_build;
@@ -287,7 +294,7 @@ class Client final : public wi::Application {
     void request_guarded_action(HWND h, GuardAction action, const char* trigger);
     void request_open_work(HWND h);
     bool open_work_dialog(HWND h);
-    bool open_work_from_path(const fs::path& path, bool startup, bool isolated_copy = false);
+    bool open_work_from_path(const fs::path& path, bool startup, bool isolated_copy = false, world::View generated = {});
     bool import_step_dialog(HWND h);
     bool export_cad_dialog(HWND h);
     void request_new_part(HWND h);

@@ -1,0 +1,367 @@
+#include "client.hpp"
+#include "document.hpp"
+#include "runtime.hpp"
+#include "ui_linkage_tools.hpp"
+#include <format>
+
+namespace genesis {
+namespace {
+using namespace ui::linkage_ui;
+using ui::LinkagePanel;
+using ui::LinkageSketch;
+using Page = LinkagePanel::Page;
+
+void fields(LinkagePanel& p) {
+    const auto& s = p.sketch;
+    const auto edit = [&](const char* label, double LinkageSketch::*member, const char* fmt) {
+        auto next = s;
+        if (scalar(label,next.*member,fmt)) p.change(std::move(next),ImGui::GetItemID());
+    };
+    const auto count = [&](const char* label, int LinkageSketch::*member) {
+        auto next = s;
+        ImGui::SetNextItemWidth(em()*8);
+        if (ImGui::InputInt(label,&(next.*member),0)) p.change(std::move(next),ImGui::GetItemID());
+    };
+    if (p.selected >= 0) {
+        const auto idx = p.selected;
+        ImGui::SeparatorText(std::format("点 {}   /   {}",char('A'+idx),s.grounded(idx)?"固定支座":"自由点").c_str());
+        auto xy = s.points[idx];
+        if (pair("X / Y  mm",xy[0],xy[1])) {
+            if (std::abs(xy[0]) <= 10000 && std::abs(xy[1]) <= 10000) {
+                auto next = s;
+                next.points[idx] = xy;
+                p.change(std::move(next), ImGui::GetID("##selected-xy"));
+            } else p.notice = "坐标须在 ±10000 mm 以内";
+        }
+        if (action(s.grounded(idx) ? "释放支座" : "设为支座", !s.grounded(idx))) {
+            auto next = s;
+            next.support(idx);
+            p.finish_chain();
+            p.change(std::move(next));
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("从这里接杆")) { p.chain = idx; p.drawing = true; }
+        ImGui::SameLine();
+        if (ImGui::Button("删点")) { p.erase_selected(); return; }
+        ImGui::BeginDisabled(!s.unique_axis(idx));
+        if (action("设为输入",s.input == idx)) {
+            auto next = s;
+            next.input = idx;
+            p.change(std::move(next));
+        }
+        ImGui::SameLine();
+        if (action("设为输出",s.output == idx)) {
+            auto next = s;
+            next.output = idx;
+            p.change(std::move(next));
+        }
+        ImGui::EndDisabled();
+        if (!s.unique_axis(idx)) explain("选一根杆的固定端，或两杆共用的自由点来测角。");
+    } else {
+        ImGui::SeparatorText("从一个点开始");
+        explain("第一点自动固定。连续点击接杆，右键收笔。选中末端可再加支座。杆相交时不会自动连接。");
+    }
+    ImGui::SeparatorText("动力与负载");
+    edit("输入扭矩  N·m",&LinkageSketch::torque,"%.5g");
+    edit("阻尼  N·m·s/rad",&LinkageSketch::damping,"%.5g");
+    edit("重力 Y  m/s²",&LinkageSketch::gravity,"%.4g");
+    explain(s.torque == 0 ? "电机关闭。机构从静止释放。" : "正扭矩沿 +Z 右手方向，负值反向。");
+    ImGui::SeparatorText("观察时间");
+    count("步长  µs",&LinkageSketch::step_us);
+    count("步数",&LinkageSketch::steps);
+    const double length = s.steps * 1e-6 * s.step_us;
+    ImGui::TextColored(mint, "共 %.4g 秒",length);
+    ImGui::SameLine();
+    const bool can_double = s.steps >= 1 && s.steps <= 10000 && s.bars.size()*s.steps <= 60000;
+    ImGui::BeginDisabled(!can_double);
+    if (ImGui::Button("时长翻倍")) {
+        auto next = s;
+        next.steps *= 2;
+        p.change(std::move(next));
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!can_double || s.step_us < 2 || s.step_us%2 || s.steps > 10000);
+    if (ImGui::Button("步长减半")) {
+        auto next = s;
+        next.steps *= 2;
+        next.step_us /= 2;
+        p.change(std::move(next));
+    }
+    ImGui::EndDisabled();
+    help("步数加倍，时长不变。最多两万步，步长须为偶数。");
+    if (ImGui::CollapsingHeader("目标  ·  填 0 表示不设", ImGuiTreeNodeFlags_DefaultOpen)) {
+        edit("输出角跨度  °",&LinkageSketch::min_span,"%.4g");
+        edit("单向输入角  °",&LinkageSketch::min_rotation,"%.4g");
+        explain("两项都是下限。角跨度取最大值减最小值，不能单凭它判断往复。");
+    }
+    if (ImGui::CollapsingHeader("杆件尺寸与材料")) {
+        edit("杆宽  mm",&LinkageSketch::width,"%.5g");
+        edit("厚度  mm",&LinkageSketch::thickness,"%.5g");
+        edit("密度  kg/m³",&LinkageSketch::density,"%.6g");
+        explain("两端各延长半个杆宽。改动后重新计算实体质量和惯量。");
+        if (!s.bars.empty()) {
+            ImGui::TextDisabled("删杆保留端点");
+            for (int i = 0; i < static_cast<int>(s.bars.size()); ++i) {
+                const auto [a,b] = s.bars[i];
+                const auto& u = s.points[a];
+                const auto& v = s.points[b];
+                ImGui::PushID(i);
+                const bool remove = ImGui::SmallButton("删除");
+                ImGui::SameLine();
+                ImGui::Text("%c%c     %.3f mm", 'A'+a,'A'+b,std::hypot(u[0]-v[0],u[1]-v[1]));
+                ImGui::PopID();
+                if (remove) {
+                    auto next = s;
+                    next.bars.erase(next.bars.begin()+i);
+                    next.choose_axes();
+                    p.finish_chain();
+                    p.change(std::move(next));
+                    break;
+                }
+            }
+        }
+    }
+    explain("理想平面转轴，未检查碰撞、销孔或层间避让。");
+}
+
+void drawing_tools(LinkagePanel& p) {
+    ImGui::BeginDisabled(bool(p.job));
+    if (action("连杆", p.drawing && p.page == Page::draw)) {
+        p.select_page(Page::draw);
+        p.drawing = true;
+        p.chain = -1;
+    }
+    help("连续点击接杆，右键收笔");
+    ImGui::SameLine();
+    if (action("选点 / 拖动", !p.drawing && p.page == Page::draw)) {
+        p.select_page(Page::draw);
+        p.finish_chain();
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(p.undo.empty());
+    if (ImGui::Button("撤销")) p.step_history(true);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(p.redo.empty());
+    if (ImGui::Button("重做")) p.step_history(false);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("适配")) p.fit = true;
+    help("F 适配，滚轮缩放，按住中键平移");
+    if (ImGui::GetContentRegionAvail().x > em()*29) {
+        ImGui::SameLine();
+        ImGui::Checkbox("吸附 5 mm",&p.snap);
+    }
+    ImGui::EndDisabled();
+}
+} // namespace
+
+void Client::open_linkage() {
+    if (unsaved_prompt_active() || closing_state || unsaved_guard.saving || draft || creation || part_edit ||
+        active_build || connection_editing_active() || power_load_ui_active() || any_trial_active()) {
+        show_notice("请先结束编辑或试动，再画连杆",3400);
+        return;
+    }
+    clear_interactive_hovers();
+    linkage.open = true;
+    update_window_title();
+    linkage.fit = true;
+}
+
+bool Client::save_linkage_sketch() {
+    try {
+        if (const auto file = choose_handoff_file(true,L"我的连杆.linkage.json",L"保存连杆草图")) {
+            world::save_json_document_atomic(*file,linkage.sketch.document());
+            linkage.saved = linkage.sketch;
+            linkage.notice = "已保存草图。试验读数可在试读页另存。";
+            return true;
+        }
+    } catch (const std::exception& e) {
+        show_error_box(e.what(),L"保存草图失败");
+    }
+    return false;
+}
+
+bool Client::confirm_linkage_replace() {
+    if (!linkage.dirty()) return true;
+    const auto answer = MessageBoxW(main_hwnd, L"连杆草图尚未保存。要先保存草图吗？\n选择“否”将放弃草图更改。工作台作品另行保存。",
+        L"Genesis · 连杆草图", MB_YESNOCANCEL | MB_ICONQUESTION);
+    return answer == IDNO || (answer == IDYES && save_linkage_sketch());
+}
+
+void Client::draw_linkage() {
+    using namespace ui::linkage_ui;
+    auto& p = linkage;
+    p.collect();
+    p.tick(ImGui::GetIO().DeltaTime);
+    const auto* vp = ImGui::GetMainViewport();
+    const float unit = em();
+    const float row = ImGui::GetFrameHeightWithSpacing();
+    ImGui::SetNextWindowPos(vp->Pos);
+    ImGui::SetNextWindowSize(vp->Size);
+    ImGui::SetNextWindowViewport(vp->ID);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg,ImVec4(.052f,.091f,.129f,1));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(unit*.8f,unit*.7f));
+    ImGui::Begin("连杆草图##Studio",nullptr,ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoDecoration |
+        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+
+    const bool keys = !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId);
+    const bool ctrl = keys && ImGui::GetIO().KeyCtrl;
+    if (!p.job && keys) {
+        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z)) p.step_history(!ImGui::GetIO().KeyShift);
+        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y)) p.step_history(false);
+        if (p.page == Page::draw && ImGui::IsKeyPressed(ImGuiKey_Delete)) p.erase_selected();
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) { p.finish_chain(); p.playing = p.pen_drag = false; }
+        if (ImGui::IsKeyPressed(ImGuiKey_F)) p.fit = true;
+        if (p.replay() && ImGui::IsKeyPressed(ImGuiKey_Space,false)) {
+            if (p.cursor == p.sketch.steps) p.seek(0);
+            p.playing = !p.playing;
+        }
+    }
+    const auto load = [&](const fs::path& source) {
+        const auto doc = world::parse_strict_json(world::read_document(source));
+        // Validate before offering to replace anything.
+        const auto checked = LinkageSketch::read(doc);
+        if (confirm_linkage_replace()) p.load(checked.document());
+    };
+    const bool wide = vp->Size.x >= unit*55;
+    ImGui::BeginDisabled(bool(p.job));
+    if (ImGui::Button(wide ? "返回工作台" : "返回")) {
+        p.playing = false;
+        p.open = false;
+        update_window_title();
+    }
+    if (wide) {
+        ImGui::SameLine();
+        ImGui::TextColored(mint,"连杆草图%s",p.dirty()?" *":"");
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("新建") && confirm_linkage_replace()) p.load(LinkageSketch{}.document());
+    ImGui::SameLine();
+    try {
+        if (ImGui::Button("打开") || (!p.job && ctrl && ImGui::IsKeyPressed(ImGuiKey_O,false))) {
+            if (auto file = choose_handoff_file(false,L"",L"打开连杆草图")) load(*file);
+        }
+    } catch (const std::exception& e) { p.notice = e.what(); }
+    ImGui::SameLine();
+    if (ImGui::Button("保存") || (!p.job && ctrl && ImGui::IsKeyPressed(ImGuiKey_S,false))) save_linkage_sketch();
+    ImGui::SameLine();
+    if (ImGui::Button(wide ? "试试示例" : "示例")) ImGui::OpenPopup("##examples");
+    if (ImGui::BeginPopup("##examples")) {
+        try {
+            for (const auto& [name,filename] : std::array<std::pair<const char*,const char*>,3>{{
+                {"画笔   /   挪动支座会怎样？","linkage-ink.json"},
+                {"起步   /   每次都一样快吗？","linkage-start.json"},
+                {"分叉   /   关掉电机，让它落下","linkage-branch.json"}}}) {
+                if (ImGui::MenuItem(name)) load(exe_dir/"examples"/filename);
+            }
+        } catch (const std::exception& e) { p.notice = e.what(); }
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!p.prepared);
+    if (ImGui::Button(wide ? "生成独立装配" : "转装配")) {
+        p.playing = false;
+        p.open = false;
+        update_window_title();
+        request_guarded_action(main_hwnd,GuardAction::open_linkage_copy,"linkage_copy");
+    }
+    help("在工作台打开新作品。当前作品如有更改会提示保存。");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    const float run_w = unit*(wide ? 9.f : 6.f);
+    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),vp->Size.x-run_w-unit));
+    if (p.job) {
+        if (ImGui::Button("取消",{run_w,0})) p.cancel();
+    } else {
+        ImGui::BeginDisabled(!p.prepared);
+        if (action(wide ? "运行试算   F5" : "试算 F5",true,run_w) ||
+            (keys && ImGui::IsKeyPressed(ImGuiKey_F5,false))) {
+            try { p.start(false); }
+            catch (const std::exception& e) { p.notice = e.what(); }
+        }
+        ImGui::EndDisabled();
+    }
+    ImGui::Spacing();
+    const auto area = ImGui::GetContentRegionAvail();
+    const float right = std::min(unit*26.5f, std::max(unit*21.4f, area.x*.325f));
+    ImGui::BeginChild("##drawing",{std::max(unit*10,area.x-right-ImGui::GetStyle().ItemSpacing.x),area.y},
+        ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    drawing_tools(p);
+    const float below = p.replay() ? 2*row+unit*4.35f : row*1.4f;
+    draw_linkage_canvas(p,std::max(unit*4,ImGui::GetContentRegionAvail().y-below));
+    if (p.replay()) draw_linkage_transport(p);
+    else {
+        const char* hint = p.page == Page::compare ? "单击选点。红圈是候选位置，尚未改动任何支点。"
+            : p.drawing ? "点一下接杆   /   右键收笔   /   滚轮缩放，中键平移"
+            : "单击选点，按住拖动   /   F 适配   /   Ctrl+Z 撤销";
+        if (!p.job && p.page == Page::draw && !p.sketch.points.empty() && p.selected >= 0 &&
+            !p.sketch.grounded(p.selected) && p.sketch.fixed.size() == 1 && p.prepared &&
+            world::view_assembly_topology(p.prepared).at("instantaneous_dof") > 2)
+            hint = "想闭合机构？选中末端，点右侧「设为支座」。";
+        ImGui::TextColored(muted,"%s",hint);
+    }
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(.083f,.136f,.18f,1));
+    ImGui::BeginChild("##link-panel",{0,area.y},ImGuiChildFlags_Borders);
+    ImGui::PopStyleColor();
+    ImGui::BeginDisabled(bool(p.job));
+    const float tab_w = (ImGui::GetContentRegionAvail().x-3*ImGui::GetStyle().ItemSpacing.x)/4;
+    static constexpr const char* titles[]{"构形","试读","对照","清单"};
+    for (int i = 0; i < 4; ++i) {
+        if (i) ImGui::SameLine();
+        if (action(titles[i],i == static_cast<int>(p.page),tab_w)) p.select_page(static_cast<Page>(i));
+    }
+    ImGui::EndDisabled();
+    if (p.job) {
+        const auto total = p.job->total.load(), done = p.job->progress.load();
+        ImGui::TextColored(mint,"%s",p.job->comparing ? "按同一工况逐项复算…" : "求解运动并复核半步误差…");
+        ImGui::ProgressBar(total ? float(done)/float(total) : -float(ImGui::GetTime()),{-1,0},
+            total ? std::format("{} / {}",done,total).c_str() : "Chrono");
+    }
+    if (!p.notice.empty()) explain(p.notice, warm);
+    if (!p.problem.empty()) explain(p.problem,red);
+    if (p.prepared) {
+        const auto topo = world::view_assembly_topology(p.prepared);
+        const auto& section = p.bom.at(p.sketch.example?"example":"project");
+        ImGui::TextColored(muted,"%s   %d 自由度   加工 %d 件  标准 %d 件",
+            p.sketch.example?"示例":"项目",topo.at("instantaneous_dof").get<int>(),
+            section.at("groups").at(0).at("instance_count").get<int>(),
+            section.at("groups").at(1).at("instance_count").get<int>());
+    }
+    ImGui::BeginChild(titles[static_cast<int>(p.page)],{0,0});
+    ImGui::BeginDisabled(bool(p.job));
+    if (p.page == Page::draw) fields(p);
+    else if (p.page == Page::trace) draw_linkage_readings(p);
+    else if (p.page == Page::compare) draw_linkage_experiment(p);
+    else draw_linkage_bom(p);
+    if ((p.page == Page::trace && !p.run.frames.empty()) || (p.page == Page::compare && !p.comparisons.empty())) {
+        ImGui::Spacing();
+        const bool trace_page = p.page == Page::trace;
+        if (ImGui::Button(trace_page ? "导出全部读数和笔迹" : "导出原稿、预测与对照",{-1,0})) {
+            try {
+                const auto dest = choose_handoff_file(true,trace_page ? L"linkage.study.json" : L"linkage.challenge.json",
+                    trace_page ? L"导出连杆试验读数" : L"导出连杆对照");
+                if (dest) {
+                    world::save_json_document_atomic(*dest,trace_page ? p.study() : p.comparisons);
+                    p.notice = "已保存独立的试验记录。";
+                }
+            } catch (const std::exception& e) { p.notice = e.what(); }
+        }
+    }
+    if (!p.kept_ink.empty() && ImGui::Button("移除叠放的笔迹",{-1,0})) p.kept_ink.clear();
+    ImGui::EndDisabled();
+    ImGui::EndChild();
+    ImGui::EndChild();
+    if (!ImGui::IsAnyItemActive()) p.editing = 0;
+    ImGui::End();
+}
+
+} // namespace genesis

@@ -53,6 +53,14 @@ target_include_directories(viewer_handoff_contract PRIVATE "${CMAKE_CURRENT_SOUR
 target_include_directories(viewer_handoff_contract SYSTEM PRIVATE "${repo}/build/world-deps/Library/include")
 target_link_libraries(viewer_handoff_contract PRIVATE "${world}/world.lib")
 
+# Exercise native input, undo, measurement, cancellation and isolated comparisons.
+add_executable(viewer_linkage_contract tests/linkage_panel_contract.cpp linkage_panel.cpp ui_linkage_canvas.cpp)
+target_compile_features(viewer_linkage_contract PRIVATE cxx_std_20)
+target_compile_options(viewer_linkage_contract PRIVATE /utf-8 /W4 /permissive- /external:anglebrackets /external:W0)
+target_include_directories(viewer_linkage_contract PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${repo}/native/world/include")
+target_include_directories(viewer_linkage_contract SYSTEM PRIVATE "${repo}/build/world-deps/Library/include")
+target_link_libraries(viewer_linkage_contract PRIVATE genesis_imgui "${world}/world.lib")
+
 # Stage 4 headless contract verifying DPAPI/WinCred encrypted secret store, redaction,
 # canonical endpoint binding, and OpenAI Chat Completions / Responses payload parsing.
 add_executable(world_ai_security_contract
@@ -108,7 +116,8 @@ configure_file("${deps}/${cjk_font}" "${out}/fonts/${cjk_font}" COPYONLY)
 string(APPEND manifest "{\"fonts/${cjk_font}\", ${cjk_font_size}},\n")
 file(CONFIGURE OUTPUT runtime_files.inc CONTENT "${manifest}")
 configure_file(cases/start.json "${out}/start.json" COPYONLY)
-foreach(example IN ITEMS handoff-gripper handoff-pusher handoff-spring handoff-carriage handoff-gate handoff-trim
+foreach(example IN ITEMS linkage-ink linkage-start linkage-branch linkage-measure linkage-probe
+        handoff-gripper handoff-pusher handoff-spring handoff-carriage handoff-gate handoff-trim
         handoff-short handoff-short-tolerance handoff-catch handoff-catch-early handoff-catch-questions handoff-catch-plan
         handoff-questions handoff-release-questions handoff-beams handoff-instrument handoff-plan handoff-stress handoff-release
         handoff-tolerance handoff-pusher-tolerance handoff-trim-tolerance handoff-carriage-tolerance handoff-gate-tolerance)

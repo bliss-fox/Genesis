@@ -1,5 +1,7 @@
 # Genesis World Kernel (`native/world`)
 
+[连杆草图与移点对照](../../docs/LINKAGE.md) · 用 `--linkage` 试算任意受支持的点杆图，`--measure` 换一支笔或量往返，`--challenge-linkage` 在相同阻尼和时长下逐项比较。
+
 纯 C++20 物理世界与几何内核（`world.dll`）及无窗口命令行入口（`world_release.exe`），基于动态链接的 **OCCT 7.9.3**、**Project Chrono 10.0.0**、**Eigen 3.4.0** 与 **nlohmann/json 3.12.0**。
 
 ## 构建与无窗验证

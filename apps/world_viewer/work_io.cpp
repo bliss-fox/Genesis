@@ -76,7 +76,9 @@ std::string Client::part_thickness_source_for(const std::string& pid, size_t geo
 void Client::update_window_title() {
     if (!main_hwnd) return;
     std::wstring title;
-    if (sample_mode) {
+    if (linkage.open) {
+        title = L"Genesis    /    连杆草图";
+    } else if (sample_mode) {
         title = L"Genesis    /    重力试验台     ·     示例     |     Wicked Engine    DX12";
     } else if (work_origin == "sample_derived" && current_work_path.empty()) {
         title = L"Genesis    /    示例副本" + std::wstring(has_unsaved_changes() ? L" *" : L"") +
@@ -259,12 +261,14 @@ void Client::open_handoff_copy(ui::HandoffCopy choice) {
     request_guarded_action(main_hwnd, GuardAction::open_handoff_copy, "handoff_copy");
 }
 
-bool Client::open_work_from_path(const fs::path& file_path, bool startup, bool isolated_copy) {
-    const bool bundled = isolated_copy && pending_copy.bundled;
+bool Client::open_work_from_path(const fs::path& file_path, bool startup, bool isolated_copy, world::View generated) {
+    const bool bundled = isolated_copy && !generated && pending_copy.bundled;
     world::LoadedWorkArchive loaded;
     try {
         if (isolated_copy) {
-            if (pending_copy.plan) {
+            if (generated) {
+                loaded.view = generated;
+            } else if (pending_copy.plan) {
                 loaded.view = world::handoff_plan_case(pending_copy.plan, pending_copy.index);
             } else {
                 const auto req = world::parse_strict_json(world::read_document(file_path));
@@ -274,7 +278,7 @@ bool Client::open_work_from_path(const fs::path& file_path, bool startup, bool i
             if (bundled && (bom.at("project").at("total_kind_count") != 0 ||
                             bom.at("example").at("total_instance_count") != world::view_part_count(loaded.view)))
                 throw std::invalid_argument("示例须在同版 BOM 中单独标记全部实例");
-            loaded.meta.work_id = "handoff-" + make_fresh_session_id();
+            loaded.meta.work_id = (generated ? "linkage-" : "handoff-") + make_fresh_session_id();
             loaded.meta.origin = bundled ? "sample_derived" : world::view_work_origin(loaded.view);
             loaded.meta.issued_part_ids = world::view_issued_part_ids(loaded.view);
             loaded.meta.issued_connection_ids = world::view_issued_connection_ids(loaded.view);
@@ -385,7 +389,7 @@ bool Client::open_work_from_path(const fs::path& file_path, bool startup, bool i
         active_part_id = input.at("target").at("handoff").at("part_id").get<std::string>();
         handoff.open = true;
     }
-    if (isolated_copy && pending_copy.plan) {
+    if (isolated_copy && !generated && pending_copy.plan) {
         const auto& info = world::handoff_plan_info(pending_copy.plan);
         const auto& model = info.at("models").at(pending_copy.index / info.at("runs_per_model").get<size_t>());
         active_part_id = model.at("part_id").get<std::string>();
@@ -456,6 +460,7 @@ bool Client::open_work_from_path(const fs::path& file_path, bool startup, bool i
         viewport.fit_part();
         update_window_title();
         if (bundled) show_notice("已打开交接示例副本。运行试算后可在同一轨迹上改换问题。", 3200);
+        else if (generated) show_notice("已从连杆草图生成独立装配。按 F5 重新试算，Ctrl+S 另存为作品。", 4600);
         else if (isolated_copy) show_notice("已打开独立的对照副本。请另存为新作品。", 3200);
         else show_notice("已打开作品（新会话，旧试算与授权已清零）：" + wide_to_utf8(file_path.filename().wstring()), 3200);
     }
@@ -465,7 +470,8 @@ bool Client::open_work_from_path(const fs::path& file_path, bool startup, bool i
     const auto bom = world::view_assembly_bom(design, /*sample_mode=*/false);
     json opened_ev{
         {"path", wide_to_utf8(file_path.wstring())},
-        {"example", bundled}, {"isolated_copy", isolated_copy},
+        {"example", bundled || (generated && bom.at("example").at("total_instance_count") != 0)},
+        {"isolated_copy", isolated_copy},
         {"format_version", loaded.meta.format_version},
         {"work_id", work_id},
         {"restored_work_id", !isolated_copy},
@@ -704,6 +710,14 @@ void Client::request_new_part(HWND h) {
 }
 
 void Client::request_close_window(HWND h, const char* reason) {
+    if (!unsaved_prompt_active() && !unsaved_guard.saving) {
+        if (!confirm_linkage_replace()) return;
+        linkage.cancel();
+        if (linkage.open) {
+            linkage.open = false;
+            update_window_title();
+        }
+    }
     request_guarded_action(h, GuardAction::close_window, reason);
 }
 
@@ -714,6 +728,9 @@ void Client::execute_guard_action(HWND h, GuardAction action) {
         break;
     case GuardAction::open_work:
         open_work_dialog(h);
+        break;
+    case GuardAction::open_linkage_copy:
+        if (linkage.prepared) open_work_from_path({}, false, true, linkage.prepared);
         break;
     case GuardAction::open_handoff_copy: {
         const bool replay = bool(pending_copy.plan);

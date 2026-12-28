@@ -269,3 +269,16 @@ def test_counterexperiment_is_strict(tmp_path, q):
 def test_duplicate_keys_rejected():
     bad = b'{"torque_nm": 10, ' + json.dumps(example()).encode()[1:]
     assert cli(bad, ok=False)["status"] == "not_checked"
+
+
+def test_desktop_canvas_and_worker(study, tmp_path):
+    viewer = ROOT / "build/world_viewer"
+    p = subprocess.run([viewer / "viewer_linkage_contract.exe", viewer / "examples", tmp_path],
+                       capture_output=True, timeout=60)
+    assert p.returncode == 0, p.stderr.decode("utf-8", errors="replace")
+    assert json.loads(p.stdout) == {"ok": True}
+    assert json.loads((tmp_path / "drawing.json").read_bytes()) == example()
+    report = json.loads((tmp_path / "readings.json").read_bytes())
+    assert report["samples"] == study["samples"]
+    assert report["measurement"]["tracer"] != study["measurement"]["tracer"]
+    assert report["measurement"]["passages"] == study["measurement"]["passages"]

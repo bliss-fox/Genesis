@@ -179,7 +179,7 @@ std::optional<fs::path> choose_file(HWND owner, HandoffPanel& panel, bool save_f
     picker.hwndOwner = owner;
     picker.lpstrFile = buffer;
     picker.nMaxFile = static_cast<DWORD>(std::size(buffer));
-    picker.lpstrFilter = L"交接试验 (*.json)\0*.json\0\0";
+    picker.lpstrFilter = L"试验文件 (*.json)\0*.json\0\0";
     picker.lpstrDefExt = L"json";
     picker.lpstrTitle = title ? title : save_file ? L"导出交接试验" : L"载入交接问题";
     picker.Flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | (save_file ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
@@ -195,7 +195,7 @@ std::optional<fs::path> choose_file(HWND owner, HandoffPanel& panel, bool save_f
             throw std::invalid_argument("请选择独立的试验文件，不能覆盖 Genesis 作品");
         return file;
     }
-    if (CommDlgExtendedError()) throw std::runtime_error("无法打开交接试验文件选择框");
+    if (CommDlgExtendedError()) throw std::runtime_error("无法打开试验文件选择框");
     return {};
 }
 

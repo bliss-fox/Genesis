@@ -35,6 +35,47 @@ constexpr std::pair<const char*, const char*> catch_examples[]{
     {"L   131 mm   阻尼 0.35", "L"},
 };
 
+// In an ideal planar assembly the frame and moving bars can have
+// coincident faces. Project actual mid-plane outlines through the live
+// body transform. Do not displace solids, picking rays or joint markers.
+void trace_planar_parts(const Viewport& viewport, const json& design, ImRect area, float dpi) {
+    if (design.value("mode","") != "planar") return;
+    const auto axis_part = [&](const char* key) {
+        const auto spec = design.find(key);
+        if (spec == design.end() || !spec->is_object()) return std::string{};
+        for (const auto& c : design.at("connections"))
+            if (c.at("id") == spec->value("connection_id","")) return c.value("part_b_id","");
+        return std::string{};
+    };
+    const auto input = axis_part("drive"), output = axis_part("load");
+    auto* bg = ImGui::GetBackgroundDrawList();
+    bg->PushClipRect(area.Min, area.Max, true);
+    for (const auto& part : design.at("parts")) {
+        const auto id = part.at("id").get<std::string>();
+        if (id == viewport.frame_part_id || !part.contains("outline_mm")) continue;
+        // A raw extrusion outline is not a faithful boundary after cuts,
+        // workplane remapping, features or B-Rep replacement.
+        const auto extra = [&](const char* key) { return part.contains(key) && !part.at(key).empty(); };
+        if (extra("cuts_mm") || extra("profile") || extra("workplane") || extra("features") || extra("brep_data")) continue;
+        const auto& outline = part.at("outline_mm");
+        if (!outline.is_array() || outline.size() < 3 || outline.size() > 2048) continue;
+        std::vector<ImVec2> screen;
+        for (const auto& point : outline) {
+            if (!point.is_array() || point.size() != 2) break;
+            const auto q = viewport.project_anchor(id,{point[0].get<double>(),point[1].get<double>(),0});
+            if (!q) break;
+            screen.push_back({q->x,q->y});
+        }
+        if (screen.size() != outline.size()) continue;
+        const auto color = id == input ? IM_COL32(238,149,50,255) : id == output ?
+            IM_COL32(11,167,145,255) : IM_COL32(42,121,217,255);
+        bg->AddPolyline(screen.data(),static_cast<int>(screen.size()),IM_COL32(10,27,45,207),
+                        ImDrawFlags_Closed,3.8f*dpi);
+        bg->AddPolyline(screen.data(),static_cast<int>(screen.size()),color,ImDrawFlags_Closed,2.f*dpi);
+    }
+    bg->PopClipRect();
+}
+
 const json* find_part_json(const world::View& design, const std::string& pid) {
     if (!design || !world::view_has_part(design) || pid.empty()) return nullptr;
     const auto& d = world::view_data(design).at("design");
@@ -255,6 +296,8 @@ void Client::draw_menu_and_toolbar() {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("建模")) {
+            if (ImGui::MenuItem("画连杆...")) open_linkage();
+            ImGui::Separator();
             if (ImGui::MenuItem("新建方块 (60×40×20 mm)")) add_quick_primitive("box");
             if (ImGui::MenuItem("新建圆柱 (R24×30 mm)")) add_quick_primitive("cylinder");
             if (ImGui::MenuItem("新建腰槽连杆 (L70×W22)")) add_quick_primitive("slot");
@@ -312,6 +355,7 @@ void Client::draw_menu_and_toolbar() {
             if (ImGui::MenuItem("正视图", "1")) viewport.reset(true);
             if (ImGui::MenuItem("等轴默认视角", "Home")) viewport.reset(false);
             if (ImGui::MenuItem("适配视图到模型", "F")) viewport.fit_part();
+            ImGui::MenuItem("平面活动件透视轮廓",nullptr,&planar_outlines);
             ImGui::Separator();
             if (ImGui::MenuItem("Gizmo：关闭", "Q", gizmo.mode == ui::GizmoMode::off)) {
                 gizmo.mode = ui::GizmoMode::off; gizmo.reset_drag();
@@ -462,7 +506,10 @@ void Client::draw_left_outline_and_bom(const json& bom) {
     }
 
     if (!design || !world::view_has_part(design)) {
-        ImGui::TextWrapped("从新建零件或导入 STEP 开始。");
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(.10f,.40f,.37f,1));
+        if (ImGui::Button(linkage.sketch.points.empty() ? "画连杆" : "继续画连杆", {-1, 0})) open_linkage();
+        ImGui::PopStyleColor();
+        ImGui::TextWrapped("点几下画一台机器，试着让它动起来。也可从建模菜单新建零件或导入 STEP。");
         ImGui::Spacing();
         ImGui::SeparatorText("示例 · 工件交接");
         ImGui::TextWrapped("打开示例后按 F5 试算。先看工件能否停稳，再试着改变观察时机。");
@@ -1484,6 +1531,12 @@ void Client::Compose(wi::graphics::CommandList cmd) {
 
     ui_backend.new_frame(phys_w, phys_h);
 
+    if (linkage.open) {
+        draw_linkage();
+        ui_backend.render(cmd);
+        return;
+    }
+
     // 1. Top MainMenuBar + Compact CAD/CAE Action Toolbar
     draw_menu_and_toolbar();
 
@@ -1598,6 +1651,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
         if (center && center->IsEmpty() && !creation && !part_edit && !draft) {
             const ImRect area = center->Rect();
             if (handoff.open) draw_handoff_path(area, dpi_scale);
+            else if (planar_outlines && !gizmo.dragging) trace_planar_parts(viewport,d_obj,area,dpi_scale);
             if (outlined == design && ui_selected_conn_id.empty() && world::view_has_part_id(design, viewport.selected)) {
                 const auto meta = hud::resolve_part_bom_meta(bom, viewport.selected);
                 labels.push_back({meta.name.empty() ? viewport.selected : meta.name, area.Min, true, false, true});

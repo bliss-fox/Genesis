@@ -737,6 +737,15 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     if (ui_backend.is_initialized()) {
         ui_backend.wnd_proc(h, m, w, p);
     }
+    if (linkage.open) {
+        // The sketch owns pointer and key gestures, including Ctrl+Z, Esc and
+        // Space. Never dispatch them to the workbench behind it.
+        if ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || m == WM_KEYDOWN || m == WM_KEYUP) return 0;
+        if (m == WM_KILLFOCUS || m == WM_CANCELMODE) {
+            linkage.drag = -1;
+            linkage.pen_drag = false;
+        }
+    }
     const auto input = Clock::now();
     if (trace && ready && (m == WM_CHAR || m == WM_IME_CHAR || m == WM_IME_STARTCOMPOSITION ||
                            m == WM_IME_COMPOSITION || m == WM_IME_ENDCOMPOSITION))
@@ -949,6 +958,7 @@ int Client::run(HINSTANCE instance) {
     auto base = fs::path(path_buffer).parent_path();
     exe_dir = base;
     std::optional<fs::path> explicit_input;
+    bool sketch_mode = false;
     bool test_no_system_cjk_font = false;
     session = std::format("{}-{}", std::chrono::system_clock::now().time_since_epoch().count(),
                           GetCurrentProcessId());
@@ -959,6 +969,7 @@ int Client::run(HINSTANCE instance) {
     for (int i = 1; i < argc; ++i) {
         std::wstring arg(argv[i]);
         if (arg == L"--out" && i + 1 < argc) { out = fs::absolute(argv[++i]); trace = true; }
+        else if (arg == L"--linkage") sketch_mode = true;
         else if (arg == L"--verify-view" && i + 1 < argc) verify = fs::absolute(argv[++i]);
         else if (arg == L"--hz" && i + 1 < argc) hz = std::stoi(argv[++i]);
         else if (arg == L"--slow-ms" && i + 1 < argc) slow_ms = std::stoi(argv[++i]);
@@ -980,7 +991,7 @@ int Client::run(HINSTANCE instance) {
         else if (arg == L"--test-publish-abort-at" && i + 1 < argc) test_publish_abort_at = std::stoi(argv[++i]);
         else if (arg == L"--test-persist-notice") test_persist_notice = true;
         else if (!arg.starts_with(L"--")) explicit_input = fs::absolute(arg);
-        else throw std::runtime_error("Usage: Genesis.exe [input.json] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json] [--delay-result-ms N]");
+        else throw std::runtime_error("Usage: Genesis.exe [--linkage] [input.json] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json] [--delay-result-ms N]");
     }
     LocalFree(argv);
     if (!trace && (test_no_system_cjk_font || test_drag || test_build_delay_ms || test_build_fail || test_build_fail_once ||
@@ -1000,7 +1011,12 @@ int Client::run(HINSTANCE instance) {
     log.open(out / "events.jsonl");
     epoch = Clock::now();
     verify_runtime();
-    if (explicit_input || !verify.empty()) load(explicit_input.value_or(fs::path{}));
+    if (sketch_mode) {
+        if (!verify.empty()) throw std::invalid_argument("--linkage cannot be combined with --verify-view");
+        load_empty();
+        if (explicit_input) linkage.load(world::parse_strict_json(world::read_document(*explicit_input)));
+        linkage.open = true;
+    } else if (explicit_input || !verify.empty()) load(explicit_input.value_or(fs::path{}));
     else load_empty();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     WNDCLASSW wc{};
@@ -1115,6 +1131,7 @@ int Client::run(HINSTANCE instance) {
     log.close();
     ready = false;
     timeEndPeriod(1);
+    linkage.job.reset();
     for (auto& sheet : handoff_comparison.sheets) sheet.comparison.reset();
     stage4_ui.shutdown();
     graphicsDevice->WaitForGPU();

@@ -3,6 +3,10 @@
 **以物理规律为基础的工程探索平台 · A physics sandbox for engineering and invention**<br>
 C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0.72.156 (DX12) · Dear ImGui + ImPlot
 
+**从一个支点开始。** 打开空白工作台左侧的「画连杆」，点几下连出自己的机构，按 F5 松手试一试。把笔尖拖到另一根杆上，看看会画出什么。也可以打开「试试示例 → 画笔」，在「对照」页先猜挪动支座的结果。[第一次动手](docs/LINKAGE.md) · [桌面操作](apps/world_viewer/README.md#linkage)
+
+**Start with a pin.** Draw your own mechanism, run it with F5, then move a virtual pen along any bar. Try the pen example and predict how moving a support changes its reach under two loads.
+
 **如果一台机器没能完成你给它的任务，你愿意再看它运行一次吗？**<br>
 *If a machine failed the task you set it, would you watch it run one more time?*
 
