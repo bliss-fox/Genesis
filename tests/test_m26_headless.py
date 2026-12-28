@@ -322,6 +322,26 @@ def test_m26_c2_c4_p2_p4_m4_closed_loop_four_bar_and_controls():
     assert res_map["M4_underpowered"][0]["final_angle_deg"] < -10.0
 
 
+def test_reversed_drive_cannot_pass_a_target_on_gravity_alone():
+    design = specimen_m4_four_bar(
+        drive={"connection_id": "conn-01", "torque_nm": 0.020, "direction": 1, "enabled": True},
+        load={"connection_id": "conn-04", "damping_nm_s_per_rad": 0.040, "enabled": True},
+    )
+    request = {"design": design, "simulation": default_sim(steps=2000, step_us=250, gravity=[0.0, -9.81, 0.0]),
+               "assembly_limits": default_limits()}
+    rc, before = run_cli(request, assembly_mode=True)
+    assert rc == 0 and before["trajectory"]["load_summary"]["swing_deg"] > 1
+    request["target"] = {"min_output_swing_deg": 1.0}
+    rc, after = run_cli(request, assembly_mode=True)
+    assert rc == 0 and after["records"][0]["snapshots"] == before["records"][0]["snapshots"]
+    result = after["evaluation"]
+    assert result["drive_behavior"] == "reversed" and result["status"] == "failed"
+    assert result["outcome"] == "insufficient_power" and result["physics_status"] == "passed"
+    assert result["target_status"] == result["target_evaluation"]["status"] == "not_checked"
+    assert "目标未检" in result["target_evaluation"]["diagnostic"]
+    assert "target" in result["unchecked_required_checks"]
+
+
 def test_m26_p3_target_invariance_and_source_audit():
     sim = default_sim(steps=1200, step_us=250, gravity=[0.0, -9.81, 0.0])
     d_m4 = specimen_m4_four_bar(

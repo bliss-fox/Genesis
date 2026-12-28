@@ -557,7 +557,7 @@ json run_assembly_impl(
         std::string target_status = "not_checked";
         json target_eval{{"status", "not_checked"}};
         if (target_spec && traj_status == "passed" && !traj_comp_failed && !traj_has_unchecked &&
-            !(insufficient_power && target_spec->contains("handoff"))) {
+            !insufficient_power) {
             target_eval = evaluate_assembly_target_readonly(*target_spec, traj, simulation, snapshots, stop);
             if (stop.stop_requested()) throw Cancelled{};
             target_status = target_eval.at("status").get<std::string>();
@@ -589,8 +589,9 @@ json run_assembly_impl(
             physics_status = "passed";
             outcome = "insufficient_power";
             eval_status = "failed";
-            if (target_spec && target_spec->contains("handoff"))
-                target_eval["diagnostic"] = "驱动能力不足，交接未检";
+            if (target_spec)
+                target_eval["diagnostic"] = target_spec->contains("handoff") ?
+                    "驱动能力不足，交接未检" : "驱动能力不足，装配目标未检";
         } else if (target_status == "failed") {
             physics_status = "passed";
             outcome = "target_not_met";
