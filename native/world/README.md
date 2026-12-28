@@ -46,6 +46,21 @@ $e = '.\native\world\examples'
 - **光束。** `--probe-handoff` 用 [probes](examples/handoff-beams.json) 中的 XY 和 `scan_us` 复核位置触发题，可在同一文件提供 `handoff` 替代试读条件。沿世界 Z 方向用 OCCT 对装配原始实体求交，所有零件都挡光。光路初始须畅通。对每个能在求解网格表示的扫描相位找第一次遮挡，只有指定工件单独触发才能进入计时。比较 `reference` 和各 `probes.<位置>.phases`。擦边或相切会标记未检。无光斑、延时滤波、有限光程或控制反馈。
 - **外部读数。** `--review-handoff <装配> <问题或试读> <外部读数>` 重新计算当前预测，核对同一 `experiment_fingerprint` 与 `part_id`。外部 JSON 需包含 `format="genesis.handoff.observations"`、`format_version=1`、`point="world_com"`、`time_zero="trial_start"`、`step_us`、`source`（`kind` 取 `simulation`、`measurement`、`example` 之一，另有 `name`、`run_id`）和 `samples`。每帧给出 `time_us`、三分量 `com_mm` 和 `velocity_mm_s`。首尾对齐且步长互为整数倍。复核同时列出各自采样、共同采样、到达时差和各分量峰值偏差。程序不认证自报来源。
 
+### 从整段采集表复核
+
+从桌面端导出含逐帧样本的试读文件（下称 `study.json`），保留同版作品 `work.genesis.json`。亦可原样保存 `--study-handoff` 输出的 UTF-8 字节。以下[采集工具](../../scripts/handoff_trace.py)只需 Python 3.12 标准库。示例时钟为 1000 µs，可省略 `--step-us` 沿用试读间隔。
+
+```powershell
+python scripts/handoff_trace.py prepare study.json run-001 --step-us 1000
+# 在新目录填写 capture.json 和 readings.csv，保留原始记录。
+python scripts/handoff_trace.py convert study.json run-001 observations.json
+& $world --review-handoff work.genesis.json study.json observations.json
+```
+
+- 仅当记录实际对应世界质心和试算启动事件时，才在 `capture.json` 填入 `point="world_com"` 和 `time_zero="trial_start"`。填写 `source.kind`、`source.name` 和 `source.run_id`。实测用 `measurement`，外部模型用 `simulation`，练习用 `example`。保留其余字段，试读文件重新排版也会使字节摘要失配。
+- `readings.csv` 是逗号分隔的 UTF-8 文本，首列预填整数微秒，后六列为空。依次录入世界质心 XYZ（mm）及速度 XYZ（mm/s）。首末均须覆盖，最多 100001 帧。步长与原试读互为整倍数，题中所有时间条件均须对齐。缺帧、重复、漏列、非法数字或不同步时应先查原始记录，不会自动补点、换算单位或差分生成速度。
+- 两步均拒绝覆盖，保留标准输出中的 SHA-256 供核对。`converted` 表示已转为外部读数，`handoff_status` 仍是 `not_checked`。由原生复核另行计算并比较各题。时钟、单位、来源与标定仍需独立确认。若只有一个读数，改用下一节。详见 [ADR-038](../../docs/DECISIONS.md#adr-038)。
+
 ### 只做一次测量
 
 给 `--review-handoff` 追加 `--instrument <仪器.json>`。使用[仪器示例](examples/handoff-instrument.json)时，所载问题中应有 `forward_37`。若换题，同时改 `question`。位置通道为 `x_mm`，速度通道为 `vx_mm_s`。`error_bound` 为该通道的双侧绝对误差上界，`timing_us` 为双侧时钟偏差上界。单位与采样时刻均按试算启动事件和世界坐标质心约定。
