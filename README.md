@@ -8,6 +8,8 @@ C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0
 
 [一次搬运失败引出的新用途 · A new use for a failed transfer](docs/ROADMAP.md#discovery)
 
+[只够做一次样机试验，我该先试什么？ · Which prototype would you test first?](docs/ROADMAP.md#prototype)
+
 我想让人从空白工作台出发，亲手造出引擎开发者从未预设的机器——移动一个支点、改变零件尺寸、增加约束或调整负载，都由真实几何与多体物理给出诚实反馈。
 
 I want people to start from an empty workbench and build mechanisms the engine’s authors never anticipated—where every edit to geometry, joints, drives, or loads is governed by real physics rather than scripted templates.
