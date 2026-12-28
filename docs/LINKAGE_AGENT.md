@@ -52,3 +52,18 @@
 - 计时摘要最多列 8 组往返，通道核对最多列前 4 次进入。换笔摘要为每个位置选一组代表性行程，优先展示分歧和越界。切勿把代表行的峰值当成全部行程的峰值。原生文件保留逐次读数。虚拟笔不带质量，近似直线无加工保证。
 - 使用 [MCP 2025-11-25 的初始化流程](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) 和 [stdio 传输](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)。实现 [工具枚举与调用](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)、ping 和 [取消通知](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation)。标准输出只发送单行 UTF-8 JSON-RPC。每个请求上限 128 KiB，含运行中最多 8 个请求，单进程串行执行。断开输入会取消未完成任务。人工输入文件上限 64 MiB，原生单次调用限时 180 秒。
 - 工具没有保存、替换、导出或登记能力。想保留完整读数，用同一份 `name` 与 `arguments` 写成问题文件，再运行本地命令并指定新的输出目录。脚本不安装客户端、不启动网络服务，不修改正式作品。
+
+<a id="notebook"></a>
+
+## 生成可以带走的实验手记
+
+```powershell
+.\.venv\Scripts\python.exe scripts\linkage_tour.py --out build\pen-notebook
+.\.venv\Scripts\python.exe tests\verify_linkage_tour.py build\pen-notebook --replay
+```
+
+第一条命令需要原生引擎和一个不存在的输出目录。打开其中的 `index.html`，不用服务器或网络。首页先展示原稿。可以先猜 D 右移后会怎样，也可以点任意一根杆换笔。用左右方向键逐帧看，点放大图定位，选择「保存问题文件」交给本机命令。发给另一位观察者时把整个目录一起带走，保留下载链接和原始记录。
+
+示例在 ±0.05 mm 的对照外另加 +0.20 mm。每次位移都重新建模，各跑 400、200 微秒两档。独立的长记录将 1.3 秒延到 2.6 秒，仍在 650 ms 分段。页面同时保留最初目标的失败、笔位分歧和未走完的行程。选择「打开我的记录」可以读另一份包含全部样本的 v1 记录，仅供换笔、导出读数和提问。若要验证它的结论，在原生桌面端打开同一份文件。
+
+第二条命令核对页面和原始证据，调用原生引擎复算，并对这一特定示例使用独立的单自由度 RK4 积分，子步长 10 µs。它核对离散时刻的输入角、输出角、笔尖、边界帧和行程内读数。相同的理想平面假设限制了两种算法能说明的范围。

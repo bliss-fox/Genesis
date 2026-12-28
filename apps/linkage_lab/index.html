@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Genesis · 第一台机器</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header><div class="wrap bar">
+<a class="brand" href="#top" aria-label="Genesis 首页"><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><path d="M6 23 15 6 28 17 18 27Z" stroke="currentColor" stroke-width="3" fill="none"/><g stroke="currentColor" stroke-width="2.5" fill="var(--paper)"><circle cx="6" cy="23" r="4"/><circle cx="15" cy="6" r="4"/><circle cx="28" cy="17" r="4"/><circle cx="18" cy="27" r="4"/></g><circle cx="15" cy="6" r="2.7" fill="var(--ember)"/></svg>GENESIS</a>
+<span class="edition">实验手记 <b>01</b></span>
+<nav><a href="#compare">换一支笔</a><a href="#window">换个时长</a><a href="#archive">原始记录</a><!--BRIEF--></nav>
+<button id="choose" class="line"><span aria-hidden="true">↗</span> 打开我的记录</button>
+<input type="file" id="input" accept=".json,application/json" hidden>
+</div></header>
+<main class="wrap" id="top">
+<div id="warning" role="alert" hidden></div>
+<div class="intro">
+<div><div class="slug" id="slug">手画机构　/　示例 01</div>
+<h1 id="title">没摆够 90°，换个问题呢？</h1>
+<p id="subtitle">把一支笔放在连杆上。它能走完 30 mm，始终留在 0.50 mm 宽的通道里吗？</p></div>
+<div class="result" id="target"></div>
+</div>
+
+<section class="desk" aria-label="运动与观测">
+<div class="instrument">
+<div class="strip"><span class="signal" id="signal">示例</span><span id="scope"></span>
+<span id="time" class="mono"></span>
+<button id="trail" class="glass" aria-pressed="true">笔迹</button>
+<button id="fit" class="glass" title="居中并适配机构">适应</button>
+</div>
+<div class="stage">
+<canvas id="view" aria-label="真实帧回放。点杆或拖动笔尖改变观察点" tabindex="0"></canvas>
+<div id="tip">点杆换笔位　·　拖动笔尖试画</div>
+</div>
+<div class="transport">
+<div class="read"><span id="reading"></span><span id="index" class="mono"></span></div>
+<div class="timeline">
+<button id="play" aria-label="播放" title="播放或暂停 · 空格">▶</button>
+<button id="prev" class="icon" aria-label="上一帧" title="上一帧 · 左方向键">‹</button>
+<input type="range" id="cursor" min="0" max="0" value="0" aria-label="逐帧时间轴">
+<button id="next" class="icon" aria-label="下一帧" title="下一帧 · 右方向键">›</button>
+<select id="speed" aria-label="回放速度"><option value=".05">0.05×</option><option value=".15" selected>0.15×</option><option value=".5">0.5×</option><option value="1">1×</option></select>
+</div>
+</div>
+</div>
+<aside class="card" aria-label="笔迹读数">
+<div id="controlled">
+<div class="row"><h2 id="position">原支点</h2><div class="switch" id="step" aria-label="采样步长"></div></div>
+<div class="row"><span class="caption" id="marker"></span><span id="label" class="badge"></span></div>
+<div class="stats"><div><span>最大横向偏差</span><strong id="peak"></strong></div><div><span id="marginLabel">带内余量</span><strong id="margin"></strong></div></div>
+<div class="row"><span class="chartlabel" id="deviation"></span><button class="text" id="atPeak">定位峰值 ↗</button></div>
+<canvas id="plot" tabindex="0" aria-label="放大的横向偏差图，点按可以定位采样帧"></canvas>
+<div id="detail" class="caption"></div>
+<div class="row" id="lensActions"><button class="text" id="magnify">慢放这一段</button><button class="text" id="segment">看未走完的一段</button></div>
+<div id="guess">
+<h3>把 D 右移 0.05 mm，会怎样？</h3>
+<div class="options"><button data-guess="inside">还在带内</button><button data-guess="outside">会越界</button><button data-guess="skip" class="text">直接看 ↗</button></div>
+</div>
+<div id="finding" hidden><p id="answer" role="status"></p><button class="primary" id="advance"></button></div>
+</div>
+<div id="free" hidden>
+<div class="row"><h2>自由放笔</h2><button class="text" id="back">回到示例 ↗</button></div>
+<p class="caption">点任意一根杆，拖动笔尖，或精确输入位置。换笔不改变机构的运动。</p>
+<label>所在连杆 <select id="bar"></select></label>
+<label>沿杆比例 <input id="fraction" type="number" step="any" min="-10" max="10"></label>
+<label>法向偏距（mm） <input id="normal" type="number" step="any" min="-10000" max="10000"></label>
+<div class="stats"><div><span>X · mm</span><strong id="px"></strong></div><div><span>Y · mm</span><strong id="py"></strong></div></div>
+<p class="caption">这里量的是虚拟笔的逐帧位置。自由换笔后，原来的通道判断不再适用。</p>
+<button class="primary" id="recordPen">导出这支笔的读数</button>
+</div>
+</aside>
+</section>
+<div class="below"><span id="evidenceTag"></span><button class="text" id="showBOM">同版 BOM ↗</button></div>
+
+<section id="compare" class="section">
+<div class="sec-head"><span class="serial">01</span><div><h2>只换笔位，再试一次</h2>
+<p>先用前 <b id="split"></b> 选笔，再用后面的行程复查。切换支点会换用独立计算的整份轨迹。</p></div></div>
+<div class="bench">
+<div id="pens" class="pens" aria-label="笔位选择"></div>
+<div class="support"><div class="row"><h3>支点 D 的水平位移</h3><span class="caption">mm</span></div>
+<div class="switch" id="moves" aria-label="支点水平位移"></div>
+<p id="changeNote"></p><div class="row"><button class="text" id="jump">回到机构看这一帧 ↑</button><button class="text" id="reset">重新开始</button></div>
+</div>
+</div>
+<details id="audit"><summary>展开全部对照 · 两种步长和更长的记录</summary>
+<div id="matrix"></div>
+<p class="caption">两种步长下，按顺序配对时间重叠的行程。入口和出口都保留包围采样帧。分歧、反向、采样不足和未走完单列。延长时间用的是同一份早期数据选出的笔，两个时间窗有重叠。</p>
+</details>
+</section>
+
+<section class="section" id="window">
+<div class="sec-head"><span class="serial">02</span><div><h2>看得久一点，结论还成立吗？</h2>
+<p>另做一组对照。把 D 向左、向上各移 20 mm，其他条件不动。分别在两档阻尼下与各自的原稿比较。</p></div></div>
+<div class="duration">
+<div><div class="switch" id="durations" aria-label="观察时长"></div><h3 id="shiftTitle"></h3>
+<p id="shiftNote"></p><a class="text" href="Evidence/shift/comparison.json" download>下载每一次试算的对照 ↘</a></div>
+<div id="delta"></div>
+</div></section>
+<section class="section" id="archive">
+<div class="sec-head"><span class="serial" id="serial">03</span><div><h2>带走你现在的问题</h2>
+<p>选好笔位、支点和时刻，就可以把这一问交给本机引擎独立重跑，或留给另一个人继续量。</p></div></div>
+<div class="files">
+<div><h3>当前观察</h3><p id="queryText"></p>
+<div class="actions"><button id="question" class="primary">保存问题文件</button><button id="csv" class="line">笔迹 CSV</button></div>
+<details><summary>怎样在本机重新运行</summary>
+<p>在 Genesis 仓库中先构建原生引擎。将下载的问题文件放入仓库根目录，再在 PowerShell 运行下面这条命令。输出目录须为新目录。</p>
+<pre>.\.venv\Scripts\python.exe scripts\linkage_lab.py .\my-question.json --out build\my-trial</pre>
+<p>这次追问包含当前机构、时刻和虚拟笔。桌面端“草图 / 试验记录”可以打开新生成的 study.json，复算后再换角区或笔位。</p>
+</details></div>
+<div id="downloads"><h3>完整试验与模型</h3>
+<p>当前选择对应左边的运动记录。原稿保留最初的机构和整组移点对照。</p>
+<div class="filegrid">
+<a id="motion" download>当前运动记录 ↘</a><a href="Evidence/pen/study.json" download>原稿与对照 ↘</a>
+<a href="Evidence/long/study.json" download>2.6 秒长记录 ↘</a><a href="Evidence/pen/answer.json" download>智能体摘要 ↘</a>
+<a href="Evidence/pen/sketch.json" download>原稿草图 ↘</a><a href="Evidence/cad/pen.genesis.json" download>可编辑装配 ↘</a>
+<a href="Evidence/cad/pen.step" download>STEP AP242 ↘</a><a href="Evidence/cad/pen.glb" download>GLB 模型 ↘</a>
+</div></div>
+<div id="private" hidden><h3>只在当前页面读取</h3><p>页面检查了格式和帧号，尚未由引擎复算。要确认记录，在桌面端打开同一份文件。关闭本页后，手动打开的文件不会保留在此处。</p></div>
+</div>
+<details id="bom"><summary>同版物料清单</summary><div id="parts"></div></details>
+<details id="method"><summary>这些读数能说明什么</summary>
+<p id="facts"></p>
+<p>图形依据各杆自己的端点作平面示意。连杆和底板用 OCCT 实体计算质量与惯量，运动由 Project Chrono 求解。回放只使用实际采样帧，拖动笔尖只改变观测位置。图上的支座、轴套、铰点和画笔是示意符号，不增加实体、质量或物料。</p>
+<p>未建模实体孔、装配层间避让、触碰、间隙或实际制笔工艺。离散样本无法保证帧与帧之间都在通道里，刚好带内也不能当作加工公差。</p>
+<div id="history"><p>示例只在前段扫描 315 个位置，再锁定水平通道。另两支笔从同一根杆的 101 个位置里挑选，只看原稿前段。后段的结果不会参与挑选。详情可查看完整记录中的 measurement、stroke_test 和 samples。</p>
+<p id="againText"></p><a class="text" href="Evidence/again/answer.json" download>查看原稿的另一道问题 ↘</a></div>
+</details>
+</section>
+<footer><strong>GENESIS</strong><span>本地实验手记　/　逐帧读数　·　无网络请求</span><a href="#top">返回顶部 ↑</a></footer>
+</main>
+<noscript>请启用本地 JavaScript 以查看运动记录。</noscript>
+<script id="data" type="application/json">/*MOTION*/</script>
+<script>/*SCRIPT*/</script>
+</body>
+</html>
