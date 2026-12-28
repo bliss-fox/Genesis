@@ -49,6 +49,27 @@ const char* conn_type_cn(const std::string& t) {
     return t.c_str();
 }
 
+bool draw_connection_row(const json& connection, const std::string& id, bool selected, bool invalid) {
+    const std::string label = std::format("{}{}  {}  (A: {} / B: {})",
+        invalid ? "[失效] " : "", id, conn_type_cn(connection.value("type", "")),
+        connection.value("part_a_id", ""), connection.value("part_b_id", ""));
+    const float wrap_width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    const ImVec2 text_position = ImGui::GetCursorScreenPos();
+    const float height = ImGui::CalcTextSize(label.c_str(), nullptr, false, wrap_width).y;
+
+    // Keep the full wrapped row selectable with the native widget.
+    ImGui::PushID(static_cast<int>(ImHashData(id.data(), id.size())));
+    const bool pressed = ImGui::Selectable("##connection", selected, ImGuiSelectableFlags_None, ImVec2(0.0f, height));
+    ImGui::PopID();
+    if (ImGui::IsItemVisible()) {
+        const ImU32 color = invalid ? ImGui::GetColorU32(ImVec4(1.0f, 0.45f, 0.42f, 1.0f))
+                                    : ImGui::GetColorU32(ImGuiCol_Text);
+        ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), text_position, color,
+                                           label.c_str(), nullptr, wrap_width);
+    }
+    return pressed;
+}
+
 void copy_str_to_buf(const std::string& src, char* dst, size_t cap) {
     if (!dst || cap == 0) return;
     const size_t n = std::min(src.size(), cap - 1);
@@ -451,21 +472,11 @@ void Client::draw_left_outline_and_bom() {
                     if (d_obj.contains("connections") && d_obj.at("connections").is_array()) {
                         for (const auto& c : d_obj.at("connections")) {
                             const std::string cid = c.value("id", "");
-                            const std::string ctype = c.value("type", "");
-                            const std::string pa = c.value("part_a_id", "");
-                            const std::string pb = c.value("part_b_id", "");
                             const bool is_inv = std::ranges::find(inv_ids, cid) != inv_ids.end();
-                            const bool is_sel = (cid == ui_selected_conn_id);
-                            if (is_inv) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.42f, 1.0f));
-                            const std::string clabel = std::format(
-                                "{}{}  {} ({}↔{})##conn_{}",
-                                is_inv ? "[失效] " : "",
-                                cid, ctype, pa, pb, cid);
-                            if (ImGui::Selectable(clabel.c_str(), is_sel)) {
+                            if (draw_connection_row(c, cid, cid == ui_selected_conn_id, is_inv)) {
                                 ui_selected_conn_id = cid;
                                 inspector_tab = 1;
                             }
-                            if (is_inv) ImGui::PopStyleColor();
                         }
                     }
                     if (cids.empty()) ImGui::TextDisabled("暂无连接副（可在右侧「连接副」新建）");
@@ -849,11 +860,11 @@ void Client::draw_right_inspector() {
 
                 // Existing connections summary + delete
                 if (d_obj.contains("connections") && d_obj.at("connections").is_array() && !cids.empty()) {
+                    const auto inv_ids = world::view_invalid_connection_ids(design);
                     for (const auto& c : d_obj.at("connections")) {
                         const std::string cid = c.value("id", "");
-                        const bool sel = (cid == ui_selected_conn_id);
-                        if (ImGui::Selectable(std::format("{}  {}  ({}↔{})", cid, conn_type_cn(c.value("type", "")),
-                                                          c.value("part_a_id", ""), c.value("part_b_id", "")).c_str(), sel)) {
+                        const bool is_inv = std::ranges::find(inv_ids, cid) != inv_ids.end();
+                        if (draw_connection_row(c, cid, cid == ui_selected_conn_id, is_inv)) {
                             ui_selected_conn_id = cid;
                         }
                     }

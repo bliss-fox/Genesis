@@ -127,7 +127,9 @@ void draw_telemetry_and_diagnostics_panel(const TelemetrySeries& series, const D
         }
     }
     if (!diag.error.empty()) {
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(ImVec4(1.0f, 0.42f, 0.42f, 1.0f), "错误: %s", diag.error.c_str());
+        ImGui::PopTextWrapPos();
     } else if (!diag.diagnostic.empty()) {
         ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.28f, 1.0f), "诊断: %s", diag.diagnostic.c_str());
     } else if (!diag.notice.empty()) {
