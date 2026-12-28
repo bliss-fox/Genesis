@@ -53,12 +53,16 @@ void draw_linkage_transport(LinkagePanel& p) {
         draw->AddPolyline(vertices.data(),static_cast<int>(vertices.size()),IM_COL32(118,212,211,255),0,1.7f);
     }
     if (p.page==LinkagePanel::Page::trace && p.swing_window_us>0 && !p.swing.empty()) {
-        if (p.highlight_worst) {
-            const auto& w=p.swing.at("rolling").at("worst");
+        if (p.swing.contains("selected")) {
+            const auto& w=p.swing.at("selected");
             const float a=x(w.at("from_us").get<int>()/p.sketch.step_us);
             const float b=x(w.at("through_us").get<int>()/p.sketch.step_us);
             draw->AddRectFilled({a,start.y},{b,end.y},IM_COL32(255,178,78,52));
             draw->AddRect({a,start.y},{b,end.y},IM_COL32(255,178,78,194));
+            for (const auto* key : {"min_us","max_us"}) {
+                const int i=w.at(key).get<int>()/p.sketch.step_us;
+                draw->AddCircle({x(i),y(p.run.frames[i].output_deg)},5.5f,IM_COL32(255,232,180,255),0,2);
+            }
         }
         for (const auto& row : p.swing.at("windows")) {
             const auto& state=row.at("finding");
@@ -101,13 +105,34 @@ const char* target(const json& doc) {
     return status == "failed" ? "未达标" : status == "passed" ? "已达标" : "未检";
 }
 
+void swing_row(LinkagePanel& p, const json& row, const std::string& name) {
+    const auto& state=row.at("finding");
+    const auto label=state=="within_samples"?"达到":state=="missed"?"不足":state=="no_target"?"未设目标":"未检";
+    const auto color=state=="within_samples"?mint:state=="no_target"?muted:warm;
+    explain(std::format("{}   {:g}–{:g} ms   {:.4f}°   {}",name,
+        row.at("from_us").get<double>()*.001,row.at("through_us").get<double>()*.001,
+        row.at("span_deg").get<double>(),label),color);
+    const auto jump=[&](const std::string& caption,const char* key) {
+        const int t=row.at(key).get<int>();
+        if (ImGui::SmallButton(caption.c_str())) p.seek(t/p.sketch.step_us);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("定位到 %.3f ms",t*.001);
+    };
+    jump(std::format("低 {:+.3f}°",row.at("min_deg").get<double>()),"min_us");
+    ImGui::SameLine();
+    jump(std::format("高 {:+.3f}°",row.at("max_deg").get<double>()),"max_us");
+    if (row.contains("first_reached_us")) {
+        ImGui::SameLine();
+        jump("首达","first_reached_us");
+    }
+}
+
 void swing_controls(LinkagePanel& p) {
     const bool active=p.swing_window_us>0;
     if (!ImGui::CollapsingHeader(active?"逐段摆幅  ·  已分段":"逐段摆幅  ·  能维持多久？",
         active?ImGuiTreeNodeFlags_DefaultOpen:ImGuiTreeNodeFlags_None)) return;
     const int steps=static_cast<int>(p.run.frames.size())-1;
-    const auto apply=[&](int width) {
-        try { p.split_swing(width); p.notice.clear(); }
+    const auto apply=[&](int width,std::optional<int> selected={}) {
+        try { p.split_swing(width,selected); p.notice.clear(); }
         catch (const std::exception& e) { p.notice=std::string("未更改分段。")+e.what(); }
     };
     if (ImGui::SmallButton("看整段")) apply(0);
@@ -137,35 +162,36 @@ void swing_controls(LinkagePanel& p) {
             ?std::format("{} 个起点中有 {} 个不足",n,below):std::format("共 {} 个起点，未设摆幅要求",n);
         const auto tone=p.sketch.min_span<=0?muted:below?warm:mint;
         explain(std::format("逐帧换起点，窗口 {:g} ms。{}",p.swing_window_us*.001,label),tone);
-        if (action(std::format("{}   最小 {:.5f}°   {:g} ms 起",p.highlight_worst?"取消高亮":"定位",
-            w.at("span_deg").get<double>(),w.at("from_us").get<double>()*.001).c_str(),!p.highlight_worst,-1)) {
-            p.highlight_worst=!p.highlight_worst;
-            if (p.highlight_worst) p.seek(w.at("from_us").get<int>()/p.sketch.step_us);
+        const int worst=w.at("from_us").get<int>();
+        if (action(std::format("定位   最小 {:.5f}°   {:g} ms 起",
+            w.at("span_deg").get<double>(),worst*.001).c_str(),true,-1))
+            apply(p.swing_window_us,worst);
+        help("只比较能完整看完的窗口。选中的时段会随完整读数保存。");
+        const int dt=p.sketch.step_us;
+        int start=reading.contains("selected") ? reading.at("selected").at("from_us").get<int>()/dt : 0;
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::SliderInt("##swing_start",&start,0,n-1,"拖动起点  ·  第 %d 帧",ImGuiSliderFlags_AlwaysClamp))
+            apply(p.swing_window_us,start*dt);
+        ImGui::BeginDisabled(p.cursor>=n);
+        if (ImGui::SmallButton("用当前帧起算")) apply(p.swing_window_us,p.cursor*dt);
+        ImGui::EndDisabled();
+        if (p.cursor>=n && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("当前帧后不足完整一段");
+        if (reading.contains("selected")) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("取消选段")) apply(p.swing_window_us);
         }
-        help("只比较能在这份记录里走完的窗口。点击在时间轴上标出最小摆幅窗口。");
+        if (reading.contains("selected")) {
+            ImGui::PushID("picked");
+            swing_row(p,reading.at("selected"),"所选");
+            ImGui::PopID();
+        }
         ImGui::SeparatorText("从零时刻开始，依次分段");
     }
     int number=0;
     for (const auto& row : reading.at("windows")) {
-        const auto& state=row.at("finding");
-        const auto label=state=="within_samples"?"达到":state=="missed"?"不足":state=="no_target"?"未设目标":"未检";
-        const auto color=state=="within_samples"?mint:state=="no_target"?muted:warm;
         ImGui::PushID(++number);
-        explain(std::format("{}   {:g}–{:g} ms   {:.4f}°   {}",number,
-            row.at("from_us").get<double>()*.001,row.at("through_us").get<double>()*.001,
-            row.at("span_deg").get<double>(),label),color);
-        const auto jump=[&](const std::string& name,const char* key) {
-            const int t=row.at(key).get<int>();
-            if (ImGui::SmallButton(name.c_str())) { p.highlight_worst=false; p.seek(t/p.sketch.step_us); }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("定位到 %.3f ms",t*.001);
-        };
-        jump(std::format("低 {:+.3f}°",row.at("min_deg").get<double>()),"min_us");
-        ImGui::SameLine();
-        jump(std::format("高 {:+.3f}°",row.at("max_deg").get<double>()),"max_us");
-        if (row.contains("first_reached_us")) {
-            ImGui::SameLine();
-            jump("首达","first_reached_us");
-        }
+        swing_row(p,row,std::to_string(number));
         ImGui::PopID();
     }
     explain("按段看最大角与最小角之差。首达定位至段内跨度首次够大的样本。分段共享边界帧，不重启机构，也不代表完整往返。");

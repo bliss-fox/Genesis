@@ -571,6 +571,20 @@ void check_same_route(LinkagePanel& p, const fs::path& folder) {
     p.load(segmented);
     wait_for(p);
     require(p.swing_window_us==650000 && p.study()==segmented,"reopening lost the swing question");
+    const auto old_from=p.from;
+    p.split_swing(650000,257*400);
+    const auto chosen=p.study();
+    require(p.cursor==257 && !p.playing && p.from==old_from && !p.dirty() &&
+            chosen.at("measurement").at("swing")==p.swing &&
+            p.swing.at("selected").at("through_us")==257*400+650000,"picked the wrong swing samples");
+    rejects([&]{ p.split_swing(650000,650400); });
+    rejects([&]{ p.split_swing(0,0); });
+    require(p.study()==chosen && p.cursor==257,"rejected start changed the clock");
+    p.load(chosen);
+    wait_for(p);
+    require(p.study()==chosen && p.cursor==257 && p.from==old_from,"revisit lost the independent window");
+    p.split_swing(650000);
+    require(p.study()==segmented,"clearing a pinned interval changed the fixed ones");
     p.split_swing(0);
     require(!p.study().at("measurement").contains("swing"),"disabling the window still exported it");
     auto fewer = p.sketch;

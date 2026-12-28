@@ -41,6 +41,20 @@ function exportQuestion(trace, marker, cursor) {
     ',"measurement":{"tracer":' + JSON.stringify(marker) + '},"times_us":[' + time + ']}}\n';
 }
 
+function exportSwingQuestion(trace, begin, end, low, high) {
+  // A question contains no claimed results. The engine checks the interval
+  // and recomputes each extremum even when it shares an endpoint.
+  const time=i=>trace.frames[i][0];
+  const width=trace.swing.window_us;
+  if(time(end)-time(begin)!==width)throw Error("所选时段不足完整窗口");
+  if(JSON.stringify(JSON.parse(trace.sketch_text))!==JSON.stringify(trace.sketch))
+    throw Error("草图与复算输入不一致");
+  const measurement={swing_window_us:width,swing_from_us:time(begin)};
+  const times=[...new Set([begin,low,high,end].sort((a,b)=>a-b))].map(time);
+  return '{"name":"genesis_observe","arguments":{"sketch":' + trace.sketch_text +
+    ',"measurement":' + JSON.stringify(measurement) + ',"times_us":' + JSON.stringify(times) + '}}\n';
+}
+
 function sketchSource(source, sketch) {
   // A v1 sketch contains only flat scalar fields and numeric arrays.
   // Only preserve an object which decodes to the actual sketch from this file.

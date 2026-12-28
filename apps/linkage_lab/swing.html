@@ -43,6 +43,7 @@
 <div class="row"><span class="caption">时段起点</span><strong id="when" class="mono"></strong></div>
 <input type="range" aria-label="时段起点" id="start" min="0" value="0">
 <div id="slices" role="group" aria-label="依次查看整段或末段"></div>
+<div class="row"><button class="text" id="ask">带走所选时段　↓</button><span class="caption" id="exportInfo" role="status"></span></div>
 <div class="row split"><strong>逐帧换起点</strong><button id="weak" class="text">定位最小摆幅　↗</button></div>
 <p id="summary" aria-live="polite"></p>
 <div id="mobility"><canvas id="variation" aria-label="各起点的样本摆幅"></canvas></div>
@@ -61,6 +62,7 @@
 <div class="files carry"><p id="drawing"></p>
 <div class="filegrid"><a id="sketch" href="#" download>可编辑草图　↓</a><a id="record" href="#" download>完整逐帧记录　↓</a>
 <a href="Evidence/question.json" download>分段问题　↓</a></div></div>
+<p class="caption">「带走所选时段」下载一个含草图、两端和高低点时刻的复算问题。用本地工具重算后可在桌面打开新记录。原始逐帧记录仍保留原分段。若所选起点不在另一档的采样帧上，切换前请先移动起点。</p>
 <details id="bom"><summary>同版清单</summary><div id="parts"></div></details>
 <p class="caption">平面图只画采样杆端与转轴。是否可加工、能否安装以及会不会碰撞，需要另做检查。样本达到要求并不证明真实电机能持续提供给定力矩。</p>
 </section>

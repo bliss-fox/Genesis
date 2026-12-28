@@ -23,6 +23,7 @@ def pack(study, name):
     # browser can slide the window, but cannot introduce new configurations.
     frames = [[s["time_us"], s["input_deg"], s["output_deg"], s["bars_mm"]] for s in study["samples"]]
     return {**select(study, "sketch", "experiment_fingerprint", "bom"), "evaluation": target(study),
+            "sketch_text": encode(study["sketch"]).decode("utf-8"),
             "swing": reading, "frames": frames, "folder": name}
 
 

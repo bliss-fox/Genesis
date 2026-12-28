@@ -250,6 +250,8 @@ def render(data, page="index"):
     require(page in ("index", "relay", "choice", "explore", "offsets", "solids", "swing"), "Unknown notebook page")
     template = (ASSETS / (page + ".html")).read_text(encoding="utf-8")
     files = ["notebook.js"] if page in ("explore", "solids", "swing") else ["measurement.js", "paint.js", "notebook.js"]
+    if page == "swing":
+        files.insert(0, "measurement.js")
     if page == "solids":
         files.append("solid_view.js")
     if page == "choice":

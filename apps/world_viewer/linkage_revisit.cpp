@@ -82,11 +82,16 @@ void LinkagePanel::restore(world::LinkageReview verified) {
         high = limits.at(1).get<double>();
         from = timing_doc.at("from_us").get<int>()/sketch.step_us;
     }
-    if (readings.contains("swing")) swing_window_us=readings.at("swing").at("window_us").get<int>();
     retrace();
-    measure();
     select_page(Page::trace);
     seek(from);
+    if (readings.contains("swing")) {
+        const auto& sw=readings.at("swing");
+        std::optional<int> start_us;
+        if (sw.contains("selected")) start_us=sw.at("selected").at("from_us").get<int>();
+        split_swing(sw.at("window_us").get<int>(),start_us);
+    }
+    measure();
     if (readings.contains("stroke")) {
         select_page(Page::stroke);
         const auto& q = readings.at("stroke").at("question");

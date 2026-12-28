@@ -16,7 +16,11 @@ json reproduce_measurement(const LinkageRun& run, const json& readings, std::sto
     fields(readings,{"tracer","passages","stroke","swing"});
     json query = json::object();
     json invalid_time;
-    if (readings.contains("swing")) query["swing_window_us"]=readings.at("swing").at("window_us");
+    if (readings.contains("swing")) {
+        const auto& swing=readings.at("swing");
+        query["swing_window_us"]=swing.at("window_us");
+        if (swing.contains("selected")) query["swing_from_us"]=swing.at("selected").at("from_us");
+    }
     if (readings.contains("tracer")) query["tracer"]=readings.at("tracer").at("marker");
     if (readings.contains("stroke")) query["stroke"]=readings.at("stroke").at("question");
     if (readings.contains("passages")) {

@@ -140,6 +140,11 @@ def test_observe_actual_frames_or_diagnose():
         assert split["status"] == "completed" and split["swing"]["finding"] == "missed"
         assert split["swing"]["rolling"]["start_count"] == 51
         assert split["swing"]["windows"][1]["from_us"] == 20000
+        interval = rpc.tool("genesis_observe", sketch=s,
+                            measurement={"swing_window_us": 20000, "swing_from_us": 1200})
+        assert interval["swing"]["selected"]["through_us"] == 21200
+        assert interval["swing"]["rolling"] == split["swing"]["rolling"]
+        rpc.tool("genesis_observe", fail=True, sketch=s, measurement={"swing_from_us": 1200})
         rpc.tool("genesis_observe", fail=True, sketch=s, measurement={"swing_window_us": 401})
         for times in ([1], [40400], [-1], [True], [0]*9):
             rpc.tool("genesis_observe", fail=True, sketch=s, times_us=times)

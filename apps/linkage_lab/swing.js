@@ -181,6 +181,8 @@ function show(i,keep=false) {
     $(id).onclick=()=>seek(j);
   }
   text("when",ms(frames[begin][0])+" — "+ms(frames[end][0]));
+  $("ask").disabled=!full;
+  text("exportInfo",full?"复算问题 · JSON":"末段不完整，无法带走整段");
   $("start").value=Math.min(begin,total()-width);
   $("cursor").min=begin;$("cursor").max=end;
   mark("slices",begin%width?-1:begin/width);
@@ -228,7 +230,12 @@ function select(i,j,initial) {
   $("sketch").href="Evidence/"+run.folder+"/sketch.json";
   $("record").href="Evidence/"+run.folder+"/study.json";
   showParts(run.bom);table();
-  show(initial===undefined?worst():Math.max(0,Math.min(total()-width,initial)));
+  // A short tail remains a short tail at both step sizes.
+  const tail=Math.floor(total()/width)*width;
+  if(initial!==undefined && (initial<0 || initial>=total() || (initial>total()-width && initial!==tail))) {
+    show(worst());
+    text("exportInfo","链接中的起点无效，已定位到最小摆幅。");
+  } else show(initial===undefined?worst():initial);
 }
 function draggable(id,fn) {
   const c=$(id);
@@ -241,7 +248,20 @@ function draggable(id,fn) {
 }
 
 switcher("designs",labels,i=>select(i,step));
-switcher("step",designs[0].map(stepName),j=>select(design,j,Math.round(frames[begin][0]/designs[design][j].sketch.step_us)));
+switcher("step",designs[0].map(stepName),j=>{
+  const from=frames[begin][0], dt=designs[design][j].sketch.step_us;
+  if(from%dt) {
+    mark("step",step);
+    text("exportInfo",ms(from)+" 不在 "+dt+" μs 的采样帧上。请先移动起点。");
+    return;
+  }
+  select(design,j,from/dt);
+});
+$("ask").onclick=()=>{
+  if(end-begin!==width)return;
+  const name="ask-swing-"+run.folder+"-"+frames[begin][0]+".json";
+  download(exportSwingQuestion(run,begin,end,low,high),"application/json",name);
+};
 $("cursor").oninput=e=>seek(+e.target.value);
 $("start").oninput=e=>show(+e.target.value);
 $("prev").onclick=()=>seek(at-1);$("next").onclick=()=>seek(at+1);

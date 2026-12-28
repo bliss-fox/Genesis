@@ -114,8 +114,7 @@ struct LinkagePanel {
     std::string timing_error;
     int swing_window_us{}; // zero keeps the unsegmented readout out of exported questions
     double swing_ms{};
-    nlohmann::json swing;
-    bool highlight_worst{};
+    nlohmann::json swing; // selected is independent of the passage clock.
     int probe_pin = 0, prediction = 0;
     Point offset{-20, 20};
     double test_damping = .075;
@@ -165,7 +164,7 @@ struct LinkagePanel {
     void tick(double seconds);
     void retrace();
     void measure();
-    void split_swing(int width_us);
+    void split_swing(int width_us, std::optional<int> start_us = {});
     void suggest_band();
     void clear_comparison();
     nlohmann::json study() const;

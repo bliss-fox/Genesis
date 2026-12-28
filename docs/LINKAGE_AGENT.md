@@ -217,3 +217,10 @@ $py = ".\.venv\Scripts\python.exe"
 - 先看 `simulation_status`、`original_evaluation`。测量完成用 `swing.status=measured` 表示。固定时刻分段看 `swing.finding` 和 `windows`。逐帧换起点看 `rolling.finding`、`below_count`、`start_count` 和 `worst`。只有样本内达到最低摆幅才有 `within_samples`。缺目标为 `no_target`。末段太短时整组固定分段报 `not_checked`，保留已测时段和滑窗完整的读数。
 - 每个完整窗口都包含两端。相同角度取最早时刻。首个累计跨度达到最低要求的真实样本记为 `first_reached_us`。输入功、吸收功和输入角变化均按窗口端点相减。分段不替代输入单向性、完整往返、节拍或实机要求。
 - 给脚本传入 1 至 6 份草图路径和 `--window-us`，可选 `--half-step`。对照图仅允许坐标与输入扭矩不同。双步长保留时长，要求原步长为偶数微秒，减半后步数也要在引擎支持范围。若某份轨迹不可用，脚本拒绝发布这一组回放。各档均保留原始记录，不能用有利结果覆盖未检。
+- 如果要重测一个特定时段，在同一 `measurement` 中指定 `"swing_window_us":1300000,"swing_from_us":1722800`。从 `swing.selected` 读取起止时刻、极值、首达、功和每段判据。切勿把 `from_us` 当作摆幅起点，前者仅用于指定角区。起点必须非负、落在采样帧并能看满整个时段。选段和固定时段组的结果可能不同。
+- 在离线手记拖动金色时段，按「带走所选时段」。下载的是 `genesis_observe` 请求。将它作为第一个实参交给下面的脚本。起点、终点和极值点都在 `times_us` 内。与下面的文件名不同时，换成实际下载路径。输出目录须未创建。桌面重开这份记录时会重新求解并定位到所选起点。
+
+```powershell
+& $py scripts\linkage_lab.py "$env:USERPROFILE\Downloads\ask-swing-2-400us-1722800.json" --out build\picked-swing
+.\build\world_viewer\Genesis.exe --linkage build\picked-swing\study.json
+```

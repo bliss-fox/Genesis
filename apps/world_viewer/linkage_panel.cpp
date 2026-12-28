@@ -562,13 +562,16 @@ void LinkagePanel::suggest_band() {
     if (suggested_band && suggested_band->at(0)>=suggested_band->at(1)) suggested_band.reset();
 }
 
-void LinkagePanel::split_swing(int width_us) {
+void LinkagePanel::split_swing(int width_us, std::optional<int> start_us) {
+    if (!width_us && start_us) throw std::invalid_argument("先指定摆幅窗口，再选择起点");
     const auto width=width_us==0 ? run.frames.back().time_us : width_us;
-    auto next=world::measure_linkage(run,{{"swing_window_us",width}});
+    json query{{"swing_window_us",width}};
+    if (start_us) query["swing_from_us"]=*start_us;
+    auto next=world::measure_linkage(run,query);
     swing=std::move(next.at("swing"));
     swing_window_us=width_us;
     swing_ms=width*.001;
-    highlight_worst=false;
+    if (start_us) seek(*start_us/sketch.step_us);
 }
 
 void LinkagePanel::measure() {
@@ -809,7 +812,10 @@ json LinkagePanel::study() const {
         q["band_deg"] = {low, high};
         q["from_us"] = run.frames.at(from).time_us;
     }
-    if (swing_window_us>0) q["swing_window_us"]=swing_window_us;
+    if (swing_window_us>0) {
+        q["swing_window_us"]=swing_window_us;
+        if (swing.contains("selected")) q["swing_from_us"]=swing.at("selected").at("from_us");
+    }
     out["measurement"] = world::measure_linkage(run, q);
     if (!stroke.result.empty()) out["measurement"]["stroke"] = stroke.result;
     if (!stroke.tested.empty()) out["stroke_test"] = stroke.tested;

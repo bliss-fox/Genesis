@@ -47,6 +47,8 @@ PARAMS = {
                                   "description": "Additional displacements. Zero is always included."}},
                   ("encounters", "finish_by_us", "min_duration_us", "pin", "offsets_mm")),
     "measurement": obj({"band_deg": PAIR, "from_us": INDEX, "tracer": MARKER, "stroke": STROKE,
+                        "swing_from_us": {**INDEX,
+                            "description": "Optional exact sample start of a full swing_window_us interval, independent of from_us."},
                         "swing_window_us": {"type": "integer", "minimum": 1,
                             "description": "Output span per time window, in whole samples. Up to 64 windows including any incomplete tail."}}),
     "times_us": {"type": "array", "items": INDEX, "maxItems": 8,

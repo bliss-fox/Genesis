@@ -100,7 +100,12 @@ def audit(folder, replay=False):
             check(s == dict(first, step_us=first["step_us"]//j, steps=first["steps"]*j)
                   and first["step_us"] % j == 0, "Different physical or time horizon")
             name = f"{i}-{s['step_us']}us"
-            check(name == record["folder"] and s == verified(f"Evidence/{name}/sketch.json"), "Wrong drawing")
+            sketch = verified(f"Evidence/{name}/sketch.json")
+            check(name == record["folder"] and json.dumps(s, sort_keys=True) == json.dumps(sketch, sort_keys=True),
+                  "Wrong drawing or numeric types")
+            if "sketch_text" in record:
+                check(record["sketch_text"] == json.dumps(s, ensure_ascii=False, separators=(",", ":")),
+                      "Exported question would contain a different drawing")
             path = f"Evidence/{name}/study.json"
             study = verified(path)
             check(study["status"] == "completed" and study["original_evaluation"]["physics_status"] == "passed",
