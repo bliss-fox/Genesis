@@ -245,6 +245,12 @@ struct Canvas {
             ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
         const bool hover = ImGui::IsItemHovered();
         if (p.fit) fit();
+        if (p.first_click && p.sketch.points.size()==1) {
+            const auto& origin = p.sketch.points.front();
+            const auto [x,y] = *p.first_click;
+            p.center = {origin[0]-(x-mid.x)/p.scale,origin[1]+(y-mid.y)/p.scale};
+            p.first_click.reset();
+        }
         if (hover && ImGui::GetIO().MouseWheel != 0) {
             const auto before = world_at(mouse);
             p.scale = std::clamp(p.scale*std::pow(1.13, ImGui::GetIO().MouseWheel), .001, 150.);
@@ -314,9 +320,16 @@ struct Canvas {
                 const float x = mid.x-ImGui::CalcTextSize(message).x/2;
                 draw->AddText({x,mid.y+y*em},color,message);
             };
-            hint(-2.7f,teal,"点下第一个支座，画一台自己的机器");
-            hint(-.5f,pale,"再点一下接出第一根杆，右键收笔");
-            hint(1.4f,subtle,"默认靠重力自由摆动。想加电机，在右侧填扭矩");
+            const float y = mid.y-4.2f*em;
+            draw->AddTriangleFilled({mid.x,y},{mid.x-em*.86f,y+em*1.24f},
+                                    {mid.x+em*.86f,y+em*1.24f},teal);
+            draw->AddLine({mid.x-em*1.15f,y+em*1.51f},{mid.x+em*1.15f,y+em*1.51f},teal,2);
+            draw->AddCircleFilled({mid.x,y},em*.65f,paper);
+            draw->AddCircle({mid.x,y},em*.65f,teal,32,2.8f);
+            draw->AddCircleFilled({mid.x,y},em*.22f,pale);
+            hint(-1.25f,teal,"在这里点下第一个支点");
+            hint(.6f,pale,"再点一下接出一根杆，按 F5 松手");
+            hint(2.3f,subtle,"可以继续接杆，右键收笔");
         }
         const auto stamp = [&](float x, float y, ImU32 color, const std::string& text) {
             const auto sz = ImGui::CalcTextSize(text.c_str());

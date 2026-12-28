@@ -80,13 +80,23 @@ const char* target(const json& doc) {
 
 void timing_controls(LinkagePanel& p) {
     ImGui::SeparatorText("同一角区，谁用时更长？");
-    bool change = pair("角度范围  °",p.low,p.high);
+    bool change = pair("角度范围  °",p.low,p.high,"%.6g");
     if (ImGui::SmallButton("从当前帧起")) { p.from = p.cursor; change = true; }
     ImGui::SameLine();
     if (ImGui::SmallButton("从头计时")) { p.from = 0; change = true; }
     ImGui::SameLine();
     ImGui::TextDisabled("%.1f ms",p.run.frames[p.from].time_us*.001);
     if (change) p.measure();
+    if (p.suggested_band) {
+        const auto [a,b] = *p.suggested_band;
+        const auto label = std::format("试量往返中段   {:.4g}° 至 {:.4g}°",a,b);
+        if (ImGui::Button(label.c_str(),{-1,0})) {
+            p.low=a;
+            p.high=b;
+            p.measure();
+        }
+        help("取计时起点后，相邻去程和回程重叠最宽处的中间 60%。只换计时范围，仍逐组核查。");
+    }
     if (!p.timing_error.empty()) { explain(p.timing_error,red); return; }
     if (p.timing.empty()) return;
     if (p.timing.contains("diagnostic")) explain(p.timing.at("diagnostic").get<std::string>(), warm);

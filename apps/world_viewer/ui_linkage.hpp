@@ -1,6 +1,7 @@
 #pragma once
 #include "linkage.hpp"
 #include <atomic>
+#include <optional>
 #include <thread>
 
 namespace genesis::ui {
@@ -59,6 +60,7 @@ struct LinkagePanel {
     bool open{}, drawing = true, snap = true;
     int selected = -1, chain = -1, drag = -1;
     Point drag_to{}, center{};
+    std::optional<Point> first_click;
     bool fit = true, pen_drag{};
     double scale = 1, grid = 5;
     Page page = Page::draw;
@@ -77,6 +79,7 @@ struct LinkagePanel {
     double fraction = .55, normal = 30;
     std::vector<Point> ink, kept_ink;
     double low = 10, high = 35;
+    std::optional<Point> suggested_band;
     int from = 0;
     nlohmann::json timing;
     std::string timing_error;
@@ -113,6 +116,7 @@ struct LinkagePanel {
     void tick(double seconds);
     void retrace();
     void measure();
+    void suggest_band();
     void clear_comparison();
     nlohmann::json study() const;
 };

@@ -67,7 +67,7 @@ void fields(LinkagePanel& p) {
     edit("重力 Y  m/s²",&LinkageSketch::gravity,"%.4g");
     explain(s.torque == 0 ? "电机关闭。机构从静止释放。" : "正扭矩沿 +Z 右手方向，负值反向。");
     ImGui::SeparatorText("观察时间");
-    count("步长  µs",&LinkageSketch::step_us);
+    count("步长  微秒",&LinkageSketch::step_us);
     count("步数",&LinkageSketch::steps);
     const double length = s.steps * 1e-6 * s.step_us;
     ImGui::TextColored(mint, "共 %.4g 秒",length);
@@ -190,6 +190,15 @@ bool Client::confirm_linkage_replace() {
     return answer == IDNO || (answer == IDYES && save_linkage_sketch());
 }
 
+bool Client::load_linkage_file(const fs::path& source) {
+    const auto doc = world::parse_strict_json(world::read_document(source));
+    // Validate before offering to replace anything.
+    const auto checked = LinkageSketch::read(doc);
+    if (!confirm_linkage_replace()) return false;
+    linkage.load(checked.document());
+    return true;
+}
+
 void Client::draw_linkage() {
     using namespace ui::linkage_ui;
     auto& p = linkage;
@@ -228,12 +237,6 @@ void Client::draw_linkage() {
             p.playing = !p.playing;
         }
     }
-    const auto load = [&](const fs::path& source) {
-        const auto doc = world::parse_strict_json(world::read_document(source));
-        // Validate before offering to replace anything.
-        const auto checked = LinkageSketch::read(doc);
-        if (confirm_linkage_replace()) p.load(checked.document());
-    };
     const bool wide = vp->Size.x >= unit*55;
     ImGui::BeginDisabled(bool(p.job));
     if (ImGui::Button(wide ? "返回工作台" : "返回")) {
@@ -250,7 +253,7 @@ void Client::draw_linkage() {
     ImGui::SameLine();
     try {
         if (ImGui::Button("打开") || (!p.job && ctrl && ImGui::IsKeyPressed(ImGuiKey_O,false))) {
-            if (auto file = choose_handoff_file(false,L"",L"打开连杆草图")) load(*file);
+            if (auto file = choose_handoff_file(false,L"",L"打开连杆草图")) load_linkage_file(*file);
         }
     } catch (const std::exception& e) { p.notice = e.what(); }
     ImGui::SameLine();
@@ -263,7 +266,7 @@ void Client::draw_linkage() {
                 {"画笔   /   挪动支座会怎样？","linkage-ink.json"},
                 {"起步   /   每次都一样快吗？","linkage-start.json"},
                 {"分叉   /   关掉电机，让它落下","linkage-branch.json"}}}) {
-                if (ImGui::MenuItem(name)) load(exe_dir/"examples"/filename);
+                if (ImGui::MenuItem(name)) load_linkage_file(exe_dir/"examples"/filename);
             }
         } catch (const std::exception& e) { p.notice = e.what(); }
         ImGui::EndPopup();

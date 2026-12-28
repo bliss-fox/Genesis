@@ -46,6 +46,31 @@ void canvas_frame(LinkagePanel& p, float x, float y, int button = -1) {
     ImGui::Render();
 }
 
+void check_first_sheet() {
+    LinkagePanel p;
+    p.fit=false;
+    p.scale=2;
+    p.connect({-90,55},-1);
+    p.first_click = world::PinXY{184,274};
+    canvas_frame(p,184,274);
+    require(!p.first_click && 400+(-90-p.center[0])*p.scale==184 &&
+            208-(55-p.center[1])*p.scale==274,"the first pivot jumped between views");
+    canvas_frame(p,444,274,1);
+    canvas_frame(p,444,274,0);
+    require(p.sketch.points.at(1)==world::PinXY{40,55},"second click was not on the first grid");
+    p.start();
+    wait_for(p);
+    require(p.suggested_band && p.suggested_band->at(1)<0 && p.low==10 && p.high==35 &&
+            p.timing.at("status")=="not_checked","suggested band silently replaced the requested interval");
+    p.low=p.suggested_band->at(0);
+    p.high=p.suggested_band->at(1);
+    p.measure();
+    require(p.timing.at("status")=="measured" && !p.timing.at("pairs").empty(),"negative return not found");
+    p.from=p.sketch.steps;
+    p.measure();
+    require(!p.suggested_band && p.timing.at("status")=="not_checked","suggestion crossed the cutoff");
+}
+
 void check_editing(LinkagePanel& p) {
     p.fit = false;
     p.scale = 2;
@@ -222,6 +247,7 @@ int wmain(int argc, wchar_t** argv) try {
     io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
     io.Fonts->Build();
     LinkagePanel panel;
+    check_first_sheet();
     check_editing(panel);
     check_jobs(panel,argv[1],argv[2]);
     ImGui::DestroyContext();

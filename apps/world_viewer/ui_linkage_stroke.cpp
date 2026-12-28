@@ -65,7 +65,10 @@ void sensitivity(LinkagePanel& p) {
     }
     if (pair("位移 X / Y  mm",d.delta[0],d.delta[1],"%.6g")) d.tested={};
     const auto [x,y] = d.delta;
-    ImGui::Text("正向 (%+.5g, %+.5g)   反向 (%+.5g, %+.5g)",x,y,-x,-y);
+    const auto offset = [](double x_mm, double y_mm) {
+        return std::format("({:.5g}, {:.5g})",x_mm==0 ? 0. : x_mm,y_mm==0 ? 0. : y_mm);
+    };
+    explain("正向 "+offset(x,y)+"    反向 "+offset(-x,-y));
     const bool valid = (x || y) && std::abs(x)<=20000 && std::abs(y)<=20000;
     if (!valid) explain("给出非零位移，分量不能超出 ±20000 mm。",warm);
     ImGui::BeginDisabled(!valid);
@@ -99,7 +102,7 @@ void sensitivity(LinkagePanel& p) {
         ImGui::PopID();
     };
     ImGui::SeparatorText("从头复算  /  首次进入");
-    ImGui::TextDisabled("最大偏差 mm   %d / %d μs    允许 %.5g",p.sketch.step_us,p.sketch.step_us/2,d.width*.5);
+    ImGui::TextDisabled("最大偏差 mm   %d / %d 微秒    允许 %.5g",p.sketch.step_us,p.sketch.step_us/2,d.width*.5);
     row("原稿",d.tested.at("reference"),-1);
     row("正向",d.tested.at("moves").at(0),0);
     row("反向",d.tested.at("moves").at(1),1);

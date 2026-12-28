@@ -57,7 +57,10 @@ class Client final : public wi::Application {
     ui::ComparisonWindow handoff_comparison;
     ui::HandoffCopy pending_copy;
     ui::LinkagePanel linkage;
+    bool quick_drawing = true;
+    bool draw_first_sheet();
     void open_linkage();
+    bool load_linkage_file(const fs::path& source);
     void draw_linkage();
     bool save_linkage_sketch();
     bool confirm_linkage_replace();

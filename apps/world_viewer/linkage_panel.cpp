@@ -211,12 +211,14 @@ void LinkagePanel::clear_comparison() {
 
 void LinkagePanel::refresh() {
     preview.reset();
+    first_click.reset();
     run = {};
     prepared = {};
     bom = timing = {};
     problem.clear();
     notice.clear();
     timing_error.clear();
+    suggested_band.reset();
     ink.clear();
     stroke.clear();
     stroke.split = -1;
@@ -341,9 +343,38 @@ void LinkagePanel::retrace() {
         ink.push_back(world::linkage_tracer(frame, static_cast<size_t>(bar), fraction, normal));
 }
 
+// Suggest the middle 60 percent of the widest sampled out-and-back
+// overlap. No score, time ratio or original design goal enters the choice.
+void LinkagePanel::suggest_band() {
+    suggested_band.reset();
+    if (run.frames.empty()) return;
+    double first = run.frames.at(from).output_deg, turn = first, prev = first;
+    int sign = 0;
+    double widest = 0;
+    for (size_t i=static_cast<size_t>(from)+1; i<run.frames.size(); ++i) {
+        const auto a = run.frames[i].output_deg;
+        if (a == prev) continue;
+        const int dir = a > prev ? 1 : -1;
+        if (dir != sign) {
+            first = turn;
+            turn = prev;
+            sign = dir;
+        }
+        const double span = std::min(std::abs(first-turn),std::abs(a-turn));
+        if (span > widest) {
+            widest = span;
+            const double start = turn+dir*span*.2, end = turn+dir*span*.8;
+            suggested_band = Point{std::min(start,end),std::max(start,end)};
+        }
+        prev = a;
+    }
+    if (suggested_band && suggested_band->at(0)>=suggested_band->at(1)) suggested_band.reset();
+}
+
 void LinkagePanel::measure() {
     timing_error.clear();
     timing = {};
+    suggest_band();
     if (run.frames.empty()) return;
     try {
         timing = world::measure_linkage_passages(run, low, high, run.frames.at(from).time_us);

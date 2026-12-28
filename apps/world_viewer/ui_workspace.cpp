@@ -352,6 +352,7 @@ void Client::draw_menu_and_toolbar() {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("视图")) {
+            ImGui::MenuItem("空白时直接画连杆",nullptr,&quick_drawing);
             if (ImGui::MenuItem("正视图", "1")) viewport.reset(true);
             if (ImGui::MenuItem("等轴默认视角", "Home")) viewport.reset(false);
             if (ImGui::MenuItem("适配视图到模型", "F")) viewport.fit_part();
@@ -1539,6 +1540,12 @@ void Client::Compose(wi::graphics::CommandList cmd) {
 
     // 1. Top MainMenuBar + Compact CAD/CAE Action Toolbar
     draw_menu_and_toolbar();
+    if (draw_first_sheet()) {
+        draw_handoff_comparison();
+        draw_unsaved_modal();
+        ui_backend.render(cmd);
+        return;
+    }
 
     // 2. Global Transparent DockSpace beneath the toolbar so the live 3D DX12 viewport shines through!
     const ImGuiViewport* vp = ImGui::GetMainViewport();
