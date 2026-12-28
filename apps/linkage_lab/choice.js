@@ -58,7 +58,8 @@ function showStructure() {
   $("sketch").href=folder+"sketch.json";
   $("native").href=folder+"reading.json";
   const source=(active+1)+"-study.json";
-  text("commands",".\\build\\world\\world_release.exe --revisit-linkage "+source+
+  text("commands",".\\build\\world_viewer\\Genesis.exe --linkage "+source+
+    " --window current-window.json\n.\\build\\world\\world_release.exe --revisit-linkage "+source+
     " --window current-window.json\n.\\.venv\\Scripts\\python.exe scripts\\linkage_lab.py ask-window.json --input "+source);
 }
 

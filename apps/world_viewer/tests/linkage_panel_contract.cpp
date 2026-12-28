@@ -143,6 +143,57 @@ void check_reopening(const json& source) {
     wait_for(p);
     require(!p.dirty() && p.undo.empty() && p.replay() && !p.playing && p.stroke.tab==StrokeStudy::Tab::offsets &&
             p.study()==source,"desktop did not reproduce all trial fields");
+    auto q=p.stroke.window_question();
+    q["finish_by_us"]=898765;
+    q["min_duration_us"]=52345;
+    q["encounters"]=1;
+    q["offsets_mm"]={{-.05,0},{.02,.03}};
+    p.revisit(source,q);
+    wait_for(p);
+    const auto timing=[&] {
+        return world::linkage_window(p.run,p.stroke.result,p.stroke.tested,p.stroke.window_question());
+    };
+    require(p.stroke.tab==StrokeStudy::Tab::window && p.stroke.window_question()==q &&
+            p.stroke.recorded_position({-.05,0})==2 && p.stroke.recorded_position({.02,.03})==-1 &&
+            timing().at("positions").at(1).at("status")=="within_samples" &&
+            timing().at("status")=="not_checked" && p.study()==source,"unmeasured offset disappeared");
+    p.start();
+    require(p.job && p.job->purpose==LinkagePanel::Task::supplement,"F5 ignored the missing position");
+    p.cancel();
+    wait_for(p);
+    require(p.study()==source && timing().at("status")=="not_checked" && p.stroke.original_test.empty(),
+            "cancellation published a partial replacement");
+    p.start(LinkagePanel::Task::supplement);
+    wait_for(p);
+    const auto extra=p.study();
+    require(extra.at("samples")==source.at("samples") && extra.at("measurement")==source.at("measurement") &&
+            extra.at("stroke_test").at("probe").at("offsets_mm")==q.at("offsets_mm") &&
+            !timing().at("positions").at(2).at("encounters").empty() &&
+            p.stroke.recorded_position({-.05,0})==1 && p.stroke.recorded_position({.02,.03})==2 &&
+            p.stroke.original_test==source.at("stroke_test"),"supplement lost the original or changed the pen");
+    rejects([&]{ p.start(LinkagePanel::Task::supplement); });
+    p.start();
+    require(p.job && p.job->verify_only,"F5 would discard timing evidence");
+    wait_for(p);
+    require(p.study()==extra && p.notice.find("复算与原读数一致")!=std::string::npos &&
+            p.stroke.original_test==source.at("stroke_test"),"verification replaced the original");
+    p.restore_test();
+    require(p.stroke.original_test.empty() && p.study()==source && timing().at("status")=="not_checked" &&
+            p.stroke.window_question()==q,"restoring the original comparison lost the question");
+    p.stroke.skipped|=2;
+    require(timing().at("status")=="within_samples" && timing().at("positions").size()==2,
+            "reordered or skipped offsets were mapped to the wrong position");
+    q["offsets_mm"]=json::array();
+    p.accept_window(q);
+    require(p.stroke.window_question()==q && timing().at("positions").size()==1,"baseline-only import failed");
+    auto bad=q;
+    bad["pin"]=1;
+    rejects([&]{ p.accept_window(bad); });
+    require(p.stroke.window_question()==q && p.study()==source,"invalid timing request altered the open record");
+    p.revisit(source,bad);
+    wait_for(p);
+    require(p.stroke.window_question()==q && p.study()==source && !p.notice.empty(),
+            "failed combined import partially replaced the previous result");
     p.low=-1;
     p.high=30;
     p.measure();

@@ -32,13 +32,15 @@ struct LinkageSketch {
 };
 
 struct LinkageJob {
-    enum class Purpose { solve, compare, sensitivity, recheck, revisit, route };
+    enum class Purpose { solve, compare, sensitivity, recheck, revisit, route, supplement };
     std::atomic_size_t progress{}, total{};
     std::atomic_bool done{};
     Purpose purpose = Purpose::solve;
     std::string error;
     world::LinkageReview result;
     nlohmann::json comparisons;
+    std::optional<nlohmann::json> window;
+    bool verify_only{};
     std::jthread worker; // destroyed first, cancels and joins before result storage
 };
 
@@ -57,6 +59,12 @@ struct StrokeStudy {
     int encounters=2;
     double finish_ms=-1, minimum_ms{};
     unsigned skipped{};
+    std::vector<world::PinXY> requested;
+    world::PinXY extra{};
+    nlohmann::json original_test;
+    std::vector<world::PinXY> window_offsets() const;
+    int recorded_position(world::PinXY offset) const;
+    bool has_unmeasured() const;
     nlohmann::json window_question() const;
     std::vector<world::PinXY> ink;
     std::string error;
@@ -107,9 +115,13 @@ struct LinkagePanel {
 
     bool dirty() const { return sketch != saved; }
     bool replay() const { return (page == Page::trace || page == Page::stroke) && !run.frames.empty(); }
+    bool timing_active() const { return page==Page::stroke && stroke.tab==StrokeStudy::Tab::window &&
+                                       stroke.tested.contains("slide"); }
     const std::vector<Point>& path() const { return page == Page::stroke ? stroke.ink : ink; }
     void find_stroke(bool reuse);
     void accept_route(nlohmann::json route);
+    void accept_window(const nlohmann::json& question);
+    void restore_test();
     void use_stroke_pen();
     void display_stroke(nlohmann::json verified);
     void focus_stroke(int pass);
@@ -119,7 +131,7 @@ struct LinkagePanel {
     void adopt_preview();
     void select_page(Page next);
     void load(nlohmann::json doc);
-    void revisit(nlohmann::json study);
+    void revisit(nlohmann::json study, std::optional<nlohmann::json> window = std::nullopt, bool verify_only = false);
     void restore(world::LinkageReview verified);
     void change(LinkageSketch next, unsigned control = 0);
     void step_history(bool back);

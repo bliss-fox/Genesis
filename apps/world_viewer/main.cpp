@@ -958,6 +958,7 @@ int Client::run(HINSTANCE instance) {
     auto base = fs::path(path_buffer).parent_path();
     exe_dir = base;
     std::optional<fs::path> explicit_input;
+    std::optional<fs::path> linkage_window_file;
     bool sketch_mode = false;
     bool test_no_system_cjk_font = false;
     session = std::format("{}-{}", std::chrono::system_clock::now().time_since_epoch().count(),
@@ -970,6 +971,8 @@ int Client::run(HINSTANCE instance) {
         std::wstring arg(argv[i]);
         if (arg == L"--out" && i + 1 < argc) { out = fs::absolute(argv[++i]); trace = true; }
         else if (arg == L"--linkage") sketch_mode = true;
+        else if (arg == L"--window" && i + 1 < argc && !linkage_window_file)
+            linkage_window_file = fs::absolute(argv[++i]);
         else if (arg == L"--verify-view" && i + 1 < argc) verify = fs::absolute(argv[++i]);
         else if (arg == L"--hz" && i + 1 < argc) hz = std::stoi(argv[++i]);
         else if (arg == L"--slow-ms" && i + 1 < argc) slow_ms = std::stoi(argv[++i]);
@@ -991,9 +994,11 @@ int Client::run(HINSTANCE instance) {
         else if (arg == L"--test-publish-abort-at" && i + 1 < argc) test_publish_abort_at = std::stoi(argv[++i]);
         else if (arg == L"--test-persist-notice") test_persist_notice = true;
         else if (!arg.starts_with(L"--")) explicit_input = fs::absolute(arg);
-        else throw std::runtime_error("Usage: Genesis.exe [--linkage] [input.json] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json] [--delay-result-ms N]");
+        else throw std::runtime_error("Usage: Genesis.exe [--linkage] [input.json] [--window window.json] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json] [--delay-result-ms N]");
     }
     LocalFree(argv);
+    if (linkage_window_file && !(sketch_mode && explicit_input))
+        throw std::invalid_argument("--window requires --linkage and a full recorded study");
     if (!trace && (test_no_system_cjk_font || test_drag || test_build_delay_ms || test_build_fail || test_build_fail_once ||
                    test_hold_first_build || test_hold_first_result ||
                    test_build_fail_at || test_gpu_partial_fail_at || test_undo_partial ||
@@ -1014,7 +1019,12 @@ int Client::run(HINSTANCE instance) {
     if (sketch_mode) {
         if (!verify.empty()) throw std::invalid_argument("--linkage cannot be combined with --verify-view");
         load_empty();
-        if (explicit_input) linkage.load(world::parse_strict_json(world::read_document(*explicit_input)));
+        if (explicit_input) {
+            auto doc=world::parse_strict_json(world::read_document(*explicit_input));
+            if (linkage_window_file)
+                linkage.revisit(std::move(doc),world::parse_strict_json(world::read_document(*linkage_window_file)));
+            else linkage.load(std::move(doc));
+        }
         linkage.open = true;
     } else if (explicit_input || !verify.empty()) load(explicit_input.value_or(fs::path{}));
     else load_empty();

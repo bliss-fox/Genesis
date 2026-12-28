@@ -266,13 +266,25 @@ void LinkagePanel::accept_route(json route) {
 
 void LinkagePanel::start(Task purpose) {
     if (job || !prepared) return;
+    if (purpose==Task::solve && timing_active()) {
+        if (stroke.has_unmeasured()) purpose=Task::supplement;
+        else {
+            const auto q=stroke.window_question();
+            (void)world::linkage_window(run,stroke.result,stroke.tested,q);
+            revisit(study(),q,true);
+            return;
+        }
+    }
     if (purpose==Task::solve && page==Page::stroke && !stroke.route.empty()) purpose=Task::route;
     // Imported sketches can use integer coordinates. Preserve the original
     // JSON number types and therefore the document fingerprint in a probe.
-    const auto doc = (purpose==Task::sensitivity || purpose==Task::route) && !run.frames.empty() ?
+    const bool supplement=purpose==Task::supplement;
+    const bool challenge=purpose==Task::sensitivity || supplement;
+    const auto doc = (challenge || purpose==Task::route) && !run.frames.empty() ?
         run.report.at("sketch") : sketch.document();
     json probe{{"pin", probe_pin}, {"offsets_mm", json::array({offset})},
         {"test_damping_nm_s_per_rad", test_damping}, {"double_duration", extend}};
+    std::optional<json> question_for_trial;
     if (purpose == Task::route) {
         world::validate_linkage_route(doc,stroke.route);
         probe={{"route",stroke.route}};
@@ -282,6 +294,13 @@ void LinkagePanel::start(Task purpose) {
             probe["marker"]=stroke.result.at("frozen").at("marker");
         else if (stroke.manual_pen) probe["marker"]={{"bar",bar},{"fraction",fraction},{"normal_mm",normal}};
         else probe["bar"]=stroke.route_bar;
+    } else if (supplement) {
+        question_for_trial=stroke.window_question();
+        const auto& question=*question_for_trial;
+        (void)world::linkage_window(run,stroke.result,stroke.tested,question);
+        if (!stroke.has_unmeasured()) throw std::invalid_argument("没有选中尚未测过的位移");
+        probe=stroke.tested.at("probe");
+        probe["offsets_mm"]=question.at("offsets_mm");
     } else if (purpose == Task::sensitivity) {
         const auto [x,y] = stroke.delta;
         probe = {{"pin",stroke.pin},{"offsets_mm",{{x,y},{-x,-y}}},{"frozen",stroke.result.at("frozen")}};
@@ -293,11 +312,12 @@ void LinkagePanel::start(Task purpose) {
     auto pending = std::make_unique<LinkageJob>();
     auto* task = pending.get();
     task->purpose = purpose;
+    task->window=std::move(question_for_trial);
     // Reuse an immutable snapshot when only the observation changed.
     if (purpose==Task::route && !run.frames.empty()) task->result.run=run;
     task->worker = std::jthread([task, doc, probe](std::stop_token stop) {
         try {
-            if (task->purpose == Task::compare || task->purpose == Task::sensitivity) {
+            if (task->purpose==Task::compare || task->purpose==Task::sensitivity || task->purpose==Task::supplement) {
                 task->comparisons = world::challenge_linkage(doc, probe, [task](size_t done, size_t total) {
                     task->total = total;
                     task->progress = done;
@@ -316,11 +336,14 @@ void LinkagePanel::start(Task purpose) {
     job = std::move(pending);
     playing = false;
     notice.clear();
-    if (purpose == Task::route) {
+    // The original comparison stays visible while collecting missing data.
+    if (supplement || purpose == Task::route) {
         select_page(Page::stroke);
     } else if (purpose == Task::sensitivity) {
         stroke.tested = {};
+        stroke.original_test = {};
         stroke.skipped = 0;
+        stroke.requested.clear();
         stroke.tab = StrokeStudy::Tab::offsets;
         stroke.option = 0;
     } else if (purpose == Task::compare) {
@@ -350,12 +373,21 @@ void LinkagePanel::collect() {
     if (cancelled) {
         notice = "已取消，未采用这次试验";
     } else if (!task->error.empty()) {
-        notice = task->error;
+        notice = task->verify_only ? "复核失败，仍展示原读数。"+task->error : task->error;
     } else if (task->purpose == Task::revisit) {
         try {
+            if (task->verify_only) {
+                const auto& v=task->result;
+                const auto& q=task->window.value();
+                const auto observed=world::linkage_window(v.run,v.measurement.at("stroke"),v.stroke_test,q);
+                const auto expected=world::linkage_window(run,stroke.result,stroke.tested,q);
+                notice=observed==expected ? "复算与原读数一致。节拍判定见下方。" : "复核不一致，仍展示原读数。";
+                return;
+            }
             LinkagePanel checked;
             checked.open = open;
             checked.restore(std::move(task->result));
+            if (task->window) checked.accept_window(*task->window);
             *this = std::move(checked);
         } catch (const std::exception& e) {
             notice = e.what();
@@ -374,6 +406,21 @@ void LinkagePanel::collect() {
         stroke.clear();
         display_stroke(std::move(task->result.measurement));
         if (stroke.result.contains("frozen")) stroke.retained=stroke.result.at("frozen");
+    } else if (task->purpose == Task::supplement) {
+        try {
+            const auto& q=task->window.value();
+            const auto review=world::linkage_window(run,stroke.result,task->comparisons,q);
+            if (review.at("positions").empty()) throw std::invalid_argument("未得到双步长对照，保留原记录");
+            if (stroke.original_test.empty()) stroke.original_test=std::move(stroke.tested);
+            stroke.tested=std::move(task->comparisons);
+            stroke.delta=stroke.tested.at("moves").front().at("offset_mm").get<Point>();
+            stroke.option=0;
+            stroke.finer=false;
+            stroke.requested.clear();
+            stroke.skipped=0;
+            stroke.tab=StrokeStudy::Tab::window;
+            notice="已另做双步长试验。原对照可恢复。";
+        } catch (const std::exception& e) { notice=e.what(); }
     } else if (task->purpose == Task::sensitivity) {
         stroke.tested = std::move(task->comparisons);
     } else if (task->purpose == Task::compare) {
@@ -459,6 +506,29 @@ void LinkagePanel::measure() {
     }
 }
 
+std::vector<world::PinXY> StrokeStudy::window_offsets() const {
+    auto offsets=requested;
+    for (const auto& move : tested.at("moves")) {
+        const auto xy=move.at("offset_mm").get<world::PinXY>();
+        if (std::ranges::find(offsets,xy)==offsets.end()) offsets.push_back(xy);
+    }
+    return offsets;
+}
+
+int StrokeStudy::recorded_position(world::PinXY offset) const {
+    if (offset==world::PinXY{}) return 0;
+    const auto& moves=tested.at("moves");
+    for (size_t i=0; i<moves.size(); ++i)
+        if (moves.at(i).at("offset_mm").get<world::PinXY>()==offset) return static_cast<int>(i)+1;
+    return -1;
+}
+
+bool StrokeStudy::has_unmeasured() const {
+    for (size_t i=0; i<requested.size(); ++i)
+        if (!(skipped & (1u<<i)) && recorded_position(requested[i])<0) return true;
+    return false;
+}
+
 json StrokeStudy::window_question() const {
     const auto micros=[](double ms) {
         if (!std::isfinite(ms) || ms<0 || ms>200'000)
@@ -466,9 +536,9 @@ json StrokeStudy::window_question() const {
         return std::llround(ms*1000.);
     };
     json offsets=json::array();
-    const auto& moves=tested.at("moves");
+    const auto moves=window_offsets();
     for (size_t i=0; i<moves.size(); ++i)
-        if (!(skipped & (1u<<i))) offsets.push_back(moves.at(i).at("offset_mm"));
+        if (!(skipped & (1u<<i))) offsets.push_back(moves.at(i));
     return {{"encounters",encounters},{"finish_by_us",micros(finish_ms)},
         {"min_duration_us",micros(minimum_ms)},{"pin",pin},{"offsets_mm",std::move(offsets)}};
 }
@@ -479,6 +549,9 @@ void StrokeStudy::clear() {
     finer = false;
     selected_pass = 0;
     skipped = 0;
+    requested.clear();
+    original_test={};
+    extra={};
     ink.clear();
     error.clear();
     result = tested = {};

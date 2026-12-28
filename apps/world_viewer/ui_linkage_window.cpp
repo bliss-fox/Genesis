@@ -71,45 +71,98 @@ void draw_linkage_window(LinkagePanel& p) {
             d.finish_ms=1200; d.minimum_ms=45; d.encounters=2;
         }
     }
-    ImGui::SeparatorText("原位必看  /  附加位移");
-    const auto& moves=d.tested.at("moves");
-    for (size_t i=0; i<moves.size(); ++i) {
-        const auto [x,y]=moves.at(i).at("offset_mm").get<world::PinXY>();
-        const auto mask=1u<<i;
-        bool include=!(d.skipped&mask);
-        ImGui::PushID(static_cast<int>(i));
-        if (ImGui::Checkbox(std::format("{}  ({:g}, {:g}) mm",char('A'+d.pin),x?x:0.,y?y:0.).c_str(),&include))
-            d.skipped^=mask;
-        ImGui::PopID();
+    const auto moves=d.window_offsets();
+    size_t selected=0;
+    for (size_t i=0; i<moves.size(); ++i)
+        if (!(d.skipped & (1u<<i))) ++selected;
+    if (ImGui::TreeNodeEx("##moves",ImGuiTreeNodeFlags_SpanAvailWidth,
+                          "选择位移   原位 + %zu / %zu",selected,moves.size())) {
+        for (size_t i=0; i<moves.size(); ++i) {
+            const auto [x,y]=moves.at(i);
+            const auto mask=1u<<i;
+            bool include=!(d.skipped&mask);
+            ImGui::PushID(static_cast<int>(i));
+            const auto* suffix=d.recorded_position(moves.at(i))<0 ? "  未测" : "";
+            if (ImGui::Checkbox(std::format("{}  ({:g}, {:g}) mm{}",char('A'+d.pin),x?x:0.,y?y:0.,suffix).c_str(),&include))
+                d.skipped^=mask;
+            ImGui::PopID();
+        }
+        ImGui::TreePop();
+    }
+    if (ImGui::TreeNode("再问一个位置")) {
+        pair("位移 X / Y  mm",d.extra[0],d.extra[1],"%.6g");
+        if (ImGui::Button("加入问题，先不试算",{-1,0})) {
+            try {
+                auto q=d.window_question();
+                q.at("offsets_mm").push_back(d.extra);
+                p.accept_window(q);
+                d.extra={};
+            } catch (const std::exception& e) { p.notice=e.what(); }
+        }
+        ImGui::TreePop();
     }
     json result;
     try { result=world::linkage_window(p.run,d.result,d.tested,d.window_question()); }
     catch (const std::exception& e) { explain(e.what(),warm); return; }
     ImGui::TextColored(result.at("status")=="within_samples" ? mint : warm,
                        "当前范围   %s",label(result));
+    if (d.has_unmeasured()) {
+        explain("部分位移未测。锁住原笔位，重算原位与勾选项。",warm);
+        if (action("按勾选位置另做试验",true,-1)) {
+            try { p.start(LinkagePanel::Task::supplement); }
+            catch (const std::exception& e) { p.notice=e.what(); }
+        }
+    }
+    if (!d.original_test.empty()) {
+        explain("正在看新试验。恢复前可先导出读数，原文件保持不变。");
+        if (ImGui::Button("恢复原移点对照",{-1,0})) {
+            try { p.restore_test(); }
+            catch (const std::exception& e) { p.notice=e.what(); }
+            return;
+        }
+    }
     if (result.contains("diagnostic")) explain(result.at("diagnostic").get<std::string>(),warm);
     const auto& rows=result.at("positions");
-    int position=0;
+    if (result.at("status")!="not_checked") {
+        double finish=0, shortest=end, peak=0;
+        bool complete=true;
+        for (const auto& row : rows) for (const auto& item : row.at("encounters"))
+            for (const char* name : {"original_step","smaller_step"}) {
+                if (!item.contains(name) || !item.at(name).contains("exit_us")) { complete=false; continue; }
+                const auto& r=item.at(name);
+                finish=std::max(finish,r.at("exit_us").at(1).get<double>()*.001);
+                shortest=std::min(shortest,r.at("duration_us").at(0).get<double>()*.001);
+                peak=std::max(peak,r.at("max_offset_mm").get<double>());
+            }
+        if (complete) {
+            explain(std::format("最晚出口 {:.3f} ms   最短用时 {:.3f} ms",finish,shortest));
+            explain(std::format("最大横偏 {:.6f} mm，含包围帧",peak));
+        }
+    }
+    int index=0;
     for (const auto& row : rows) {
-        while (position>0 && (d.skipped&(1u<<(position-1)))) ++position;
-        const auto [x,y]=row.at("offset_mm").get<world::PinXY>();
+        const auto offset=row.at("offset_mm").get<world::PinXY>();
+        const auto [x,y]=offset;
+        const int position=d.recorded_position(offset);
         const auto title=position==0 ? std::string("原位") :
             std::format("{} ({:g}, {:g}) mm",char('A'+d.pin),x?x:0.,y?y:0.);
-        ImGui::PushID(position);
-        if (ImGui::TreeNodeEx("row",ImGuiTreeNodeFlags_SpanAvailWidth,"%s    %s",title.c_str(),label(row))) {
+        ImGui::PushID(index++);
+        ImGui::PushStyleColor(ImGuiCol_Text,row.at("status")=="within_samples"?mint:warm);
+        const bool open=ImGui::TreeNodeEx("row",ImGuiTreeNodeFlags_SpanAvailWidth,"%s    %s",title.c_str(),label(row));
+        ImGui::PopStyleColor();
+        if (open) {
             if (row.contains("diagnostic")) explain(row.at("diagnostic").get<std::string>(),warm);
             for (const auto& item : row.at("encounters")) {
                 const int n=item.at("number").get<int>();
                 ImGui::PushID(n);
                 ImGui::Text("第 %d 次   %s",n,label(item));
                 if (item.contains("diagnostic")) explain(item.at("diagnostic").get<std::string>(),warm);
-                for (bool fine : {false,true}) reading(p,position,n-1,item,fine);
+                if (position>=0) for (bool fine : {false,true}) reading(p,position,n-1,item,fine);
                 ImGui::PopID();
             }
             ImGui::TreePop();
         }
         ImGui::PopID();
-        ++position;
     }
     explain("展开位置看两种步长。按包围帧检查横偏和时间区间，未校核帧间运动、传感器和实物。");
 }

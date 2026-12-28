@@ -394,8 +394,10 @@ def test_stroke_strict_inputs(tmp_path, change):
 
 def test_desktop_canvas_and_worker(study, tmp_path):
     viewer = ROOT / "build/world_viewer"
+    # This also executes, cancels, replays and restores a separate series of
+    # two-resolution pin trials. The C++ harness bounds each individual job.
     p = subprocess.run([viewer / "viewer_linkage_contract.exe", viewer / "examples", tmp_path],
-                       capture_output=True, timeout=60)
+                       capture_output=True, timeout=120)
     assert p.returncode == 0, p.stderr.decode("utf-8", errors="replace")
     assert json.loads(p.stdout) == {"ok": True}
     assert json.loads((tmp_path / "drawing.json").read_bytes()) == example()

@@ -4,11 +4,13 @@
 namespace genesis::ui {
 using nlohmann::json;
 
-void LinkagePanel::revisit(json study) {
+void LinkagePanel::revisit(json study, std::optional<json> window, bool verify_only) {
     if (job) return;
     auto pending = std::make_unique<LinkageJob>();
     auto* task = pending.get();
     task->purpose = Task::revisit;
+    task->window = std::move(window);
+    task->verify_only = verify_only;
     task->worker = std::jthread([task,doc=std::move(study)](std::stop_token stop) {
         try {
             task->result = world::reproduce_linkage(doc,[task](size_t count,size_t total) {
@@ -23,6 +25,41 @@ void LinkagePanel::revisit(json study) {
     job = std::move(pending);
     playing = false;
     notice.clear();
+}
+
+void LinkagePanel::accept_window(const json& question) {
+    if (job || preview || run.frames.empty() || !stroke.tested.contains("slide"))
+        throw std::invalid_argument("请先打开并复算含双步长移点试验的完整记录，再读入节拍题");
+    // Validate every field and all requested positions before changing any UI
+    // state. An unrecorded offset is a visible gap, never an implicit omission.
+    const auto result=world::linkage_window(run,stroke.result,stroke.tested,question);
+    if (result.at("positions").empty())
+        throw std::invalid_argument(result.value("diagnostic","没有可用的双步长读数，未检"));
+    auto& d=stroke;
+    d.requested=question.at("offsets_mm").get<std::vector<Point>>();
+    d.skipped=0;
+    for (size_t i=d.requested.size(), n=d.window_offsets().size(); i<n; ++i) d.skipped|=1u<<i;
+    d.pin=question.at("pin").get<int>();
+    d.encounters=question.at("encounters").get<int>();
+    d.finish_ms=question.at("finish_by_us").get<double>()*.001;
+    d.minimum_ms=question.at("min_duration_us").get<double>()*.001;
+    d.tab=StrokeStudy::Tab::window;
+    playing=false;
+    select_page(Page::stroke);
+    notice=std::format("已读入节拍题。当前记录共 {} 帧。",run.frames.size());
+}
+
+void LinkagePanel::restore_test() {
+    if (job || preview || stroke.original_test.empty()) return;
+    const auto q=stroke.window_question();
+    // Keep the same question. Missing readings must become gaps again.
+    (void)world::linkage_window(run,stroke.result,stroke.original_test,q);
+    stroke.tested=std::move(stroke.original_test);
+    stroke.delta=stroke.tested.at("moves").front().at("offset_mm").get<Point>();
+    stroke.option=0;
+    stroke.finer=false;
+    accept_window(q);
+    notice="已恢复原移点对照，仍用当前节拍题。缺失的位移保持未检。";
 }
 
 // Runs on a pending panel only. The current sketch, its history and its

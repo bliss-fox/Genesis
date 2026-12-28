@@ -196,6 +196,10 @@ bool Client::load_linkage_file(const fs::path& source) {
         linkage.accept_route(std::move(doc));
         return true;
     }
+    if (doc.is_object() && doc.contains("finish_by_us")) {
+        linkage.accept_window(doc);
+        return true;
+    }
     const bool study = doc.is_object() && doc.value("format","")=="genesis.linkage.study";
     // Validate the input before offering to replace anything. Study claims
     // are then verified on a background worker before replacing the panel.
@@ -259,7 +263,7 @@ void Client::draw_linkage() {
     ImGui::SameLine();
     try {
         if (ImGui::Button("打开") || (!p.job && ctrl && ImGui::IsKeyPressed(ImGuiKey_O,false))) {
-            if (auto file = choose_handoff_file(false,L"",L"打开连杆草图、试验记录或独立通道")) load_linkage_file(*file);
+            if (auto file = choose_handoff_file(false,L"",L"打开草图、试验记录、独立通道或节拍问题")) load_linkage_file(*file);
         }
     } catch (const std::exception& e) { p.notice = e.what(); }
     ImGui::SameLine();
@@ -308,7 +312,10 @@ void Client::draw_linkage() {
         if (ImGui::Button("取消",{run_w,0})) p.cancel();
     } else {
         ImGui::BeginDisabled(!p.prepared);
-        if (action(wide ? "运行试算   F5" : "试算 F5",true,run_w) ||
+        const char* trial_label=p.timing_active() ?
+            (p.stroke.has_unmeasured() ? (wide ? "补测位移   F5" : "补测 F5") : (wide ? "复核记录   F5" : "复核 F5")) :
+            (wide ? "运行试算   F5" : "试算 F5");
+        if (action(trial_label,true,run_w) ||
             (keys && ImGui::IsKeyPressed(ImGuiKey_F5,false))) {
             try { p.start(); }
             catch (const std::exception& e) { p.notice = e.what(); }
@@ -373,6 +380,13 @@ void Client::draw_linkage() {
     else if (p.page == Page::stroke) {
         draw_stroke_study(p);
         const auto& r=p.stroke.result;
+        if (!p.job && p.stroke.tab==ui::StrokeStudy::Tab::window &&
+            ImGui::Button("读入节拍问题",{-1,0})) {
+            try {
+                if (auto file=choose_handoff_file(false,L"",L"读入节拍问题，应用于当前试验"))
+                    p.accept_window(world::parse_strict_json(world::read_document(*file)));
+            } catch (const std::exception& e) { p.notice=e.what(); }
+        }
         if (!p.job && p.stroke.tab==ui::StrokeStudy::Tab::window &&
             ImGui::Button("另存节拍问题",{-1,0})) {
             try {
