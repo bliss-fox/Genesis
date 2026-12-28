@@ -23,7 +23,7 @@ C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0
 
 **真能装在一起吗？** 打开「清单 → 检查初始实体干涉」，逐对读出[重叠体积与间距](docs/LINKAGE.md#interference)。理想平面运动可以成立，几件实体仍可能占用同一空间。
 
-**分层、开孔后再试。** 用[三维实体回放](docs/LINKAGE.md#bores)切换共面稿和五种孔径。再做一轮[圆周位移复查](docs/LINKAGE_AGENT.md#circle)，直接定位到两种步长出现分歧的那一次经过。
+**分层、开孔后再试。** 桌面点「看实体 → 侧视」，按 F5 看分层的板件运动。也能用[离线三维回放](docs/LINKAGE.md#bores)切换共面稿和五种孔径。再做一轮[圆周位移复查](docs/LINKAGE_AGENT.md#circle)，直接定位到两种步长出现分歧的那一次经过。
 
 **给智能体一个可复查的问题。** 不接模型也可以直接运行[问题文件](docs/LINKAGE_AGENT.md)，保留原图、摘要和完整试验。可选的本机 MCP 接口能在副本中试一张改图，不能写入作品。还可以[生成离线实验手记](docs/LINKAGE_AGENT.md#notebook)，让另一位创作者拖动笔尖，带走新的问题。
 

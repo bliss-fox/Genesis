@@ -7,6 +7,10 @@
 namespace genesis::ui::linkage_ui {
 inline constexpr ImVec4 mint{.38f,.90f,.78f,1}, muted{.61f,.72f,.81f,1}, warm{1,.75f,.38f,1}, red{1,.56f,.50f,1};
 inline float em() { return ImGui::GetFontSize(); }
+inline float remaining_on_line() {
+    return ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x
+        - ImGui::GetItemRectMax().x - ImGui::GetStyle().ItemSpacing.x;
+}
 inline void explain(const std::string& text, ImVec4 color = muted) {
     ImGui::PushStyleColor(ImGuiCol_Text,color);
     ImGui::TextWrapped("%s",text.c_str());

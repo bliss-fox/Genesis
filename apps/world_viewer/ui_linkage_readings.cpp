@@ -161,7 +161,8 @@ void pen_controls(LinkagePanel& p) {
         p.retrace();
     }
     if (ImGui::Button("留下这条笔迹",{-1,0})) p.kept_ink = p.ink;
-    explain("点杆或拖红点换笔位。画笔不受力，换位置无需重算。紫线只留在本次会话。");
+    explain(p.showing_solids() ? "当前回放真实样本的实体姿态。回到平面可拖动笔尖。未求解销轴或孔壁接触。" :
+        "点杆或拖红点换笔位。画笔不受力，换位置无需重算。紫线只留在本次会话。");
 }
 } // namespace
 
@@ -323,9 +324,25 @@ void draw_linkage_interference(LinkagePanel& p) {
         const auto& key = id.get_ref<const std::string&>();
         return labels.contains(key) ? labels.at(key) : key;
     };
+    std::unordered_map<std::string,int> index;
+    const auto& bodies=world::view_data(p.prepared).at("parts_geometry");
+    for (int i=0; i<static_cast<int>(bodies.size()); ++i)
+        index.emplace(bodies.at(i).at("part_id").get<std::string>(),i);
+    explain("只看某一对仅隐藏其他件。清单仍对应整套装配。");
+    int row=0;
     for (const auto& pair : result.at("pairs")) {
         const auto& ids = pair.at("part_ids");
         const auto name = label(ids.at(0)) + " / " + label(ids.at(1));
+        const int a=index.at(ids.at(0).get<std::string>()), b=index.at(ids.at(1).get<std::string>());
+        const bool focused=p.showing_solids() && p.solid.first==a && p.solid.second==b;
+        ImGui::PushID(row++);
+        if (ImGui::SmallButton(focused ? "全部" : "只看")) {
+            p.solid.enabled=true;
+            if (focused) p.solid.isolate();
+            else p.solid.isolate(a,b);
+        }
+        ImGui::PopID();
+        ImGui::SameLine();
         if (pair.at("status") == "overlap")
             explain(std::format("{}  重叠 {:.6g} mm³",name,pair.at("common_volume_mm3").get<double>()),red);
         else if (pair.at("status") == "separated")

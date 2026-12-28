@@ -290,6 +290,9 @@ LinkageRun run_linkage(const json& s, std::stop_token stop) {
         sample.output_rad_s = frame.load.omega_rad_s;
         sample.input_j = frame.drive.cumulative_work_j;
         sample.absorbed_j = frame.load.cumulative_work_j;
+        sample.poses.reserve(frame.bodies.size());
+        for (const auto& body : frame.bodies)
+            sample.poses.push_back({body.com_m, body.rotation_wxyz});
         sample.pins_mm = sketch.pins;
         sample.bars_mm.resize(sketch.bars.size());
         for (Index i = 0; i < sketch.bars.size(); ++i) {

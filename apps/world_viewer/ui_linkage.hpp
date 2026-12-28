@@ -1,5 +1,6 @@
 #pragma once
 #include "linkage.hpp"
+#include "linkage_solids.hpp"
 #include <atomic>
 #include <optional>
 #include <thread>
@@ -95,6 +96,7 @@ struct LinkagePanel {
     std::vector<LinkageSketch> undo, redo;
     unsigned editing{};
     std::string notice, problem;
+    PlateView solid;
     world::View prepared;
     nlohmann::json bom, interference;
     std::unique_ptr<LinkageJob> job;
@@ -123,6 +125,9 @@ struct LinkagePanel {
     int inspect_pass{};
 
     bool dirty() const { return sketch != saved; }
+    bool showing_solids() const {
+        return prepared && solid.enabled && (page==Page::parts || (page==Page::trace && replay()));
+    }
     bool replay() const { return (page == Page::trace || page == Page::stroke) && !run.frames.empty(); }
     bool timing_active() const { return page==Page::stroke && stroke.tab==StrokeStudy::Tab::window &&
                                        stroke.tested.contains("slide"); }
@@ -162,6 +167,8 @@ struct LinkagePanel {
 
 void draw_linkage_canvas(LinkagePanel& panel, float height);
 void draw_linkage_transport(LinkagePanel& panel);
+void draw_plate_view(LinkagePanel& panel, float height);
+void plate_toolbar(LinkagePanel& panel);
 void draw_linkage_readings(LinkagePanel& panel);
 void draw_stroke_study(LinkagePanel& panel);
 void draw_pen_positions(LinkagePanel& panel);

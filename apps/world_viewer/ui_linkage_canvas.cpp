@@ -127,6 +127,38 @@ struct Canvas {
         draw->AddPolyline(corners,4,color,ImDrawFlags_Closed,active ? 2.4f : 1.4f);
         draw->AddLine(a,b,(color & 0x00ffffffu) | 0x99000000u,1.3f);
     }
+    void layer_labels() const {
+        if (p.page!=Page::parts || !p.sketch.stack) return;
+        struct Rect { float l,t,r,b; };
+        std::vector<Rect> used;
+        for (const auto& q : p.sketch.points) {
+            const auto a=screen(q);
+            used.push_back({a.x-em,a.y-1.8f*em,a.x+1.65f*em,a.y+1.6f*em});
+        }
+        for (int i=0; i<static_cast<int>(p.sketch.bars.size()); ++i) {
+            const auto [a,b]=p.sketch.bars[i];
+            const auto u=screen(location(a)), v=screen(location(b));
+            const auto text=std::format("{}{} / {} 层",char('A'+a),char('A'+b),p.sketch.stack->layers[i+1]);
+            const auto sz=ImGui::CalcTextSize(text.c_str());
+            const float dx=v.x-u.x, dy=v.y-u.y, len=std::max(1.f,std::hypot(dx,dy));
+            const ImVec2 m{(u.x+v.x)*.5f,(u.y+v.y)*.5f};
+            for (float side : {0.f, -2.7f, 2.7f, -4.f, 4.f}) {
+                const ImVec2 c{m.x-side*em*dy/len,m.y+side*em*dx/len};
+                const float x=c.x-sz.x*.5f, y=c.y-sz.y*.5f;
+                const Rect r{x-5,y-3,x+sz.x+5,y+sz.y+3};
+                if (r.l<min.x || r.t<min.y+3*em || r.r>max.x || r.b>max.y-em) continue;
+                if (std::ranges::any_of(used,[&](Rect other){
+                    return r.l<=other.r && r.r>=other.l && r.t<=other.b && r.b>=other.t;
+                })) continue;
+                if (side!=0) draw->AddLine(m,c,subtle,1.3f);
+                draw->AddRectFilled({r.l,r.t},{r.r,r.b},paper,4);
+                draw->AddText({x,y},pale,text.c_str());
+                used.push_back(r);
+                break;
+            }
+        }
+    }
+
     void point(int id, int hover) const {
         const auto a = screen(location(id));
         const bool fixed = p.sketch.grounded(id);
@@ -290,16 +322,8 @@ struct Canvas {
             const bool drive = s.input == edge[0] || s.input == edge[1];
             const bool output = s.output == edge[0] || s.output == edge[1];
             rod(screen(a),screen(b),drive ? amber : output ? teal : blue,p.replay() && i == active_bar);
-            if (s.stack && p.page == Page::parts) {
-                const auto u = screen(a), v = screen(b);
-                const auto text = std::format("{}{} / {} 层",char('A'+edge[0]),char('A'+edge[1]),
-                                              s.stack->layers[i+1]);
-                const auto sz = ImGui::CalcTextSize(text.c_str());
-                const float x = (u.x+v.x-sz.x)/2, y = (u.y+v.y-sz.y)/2;
-                draw->AddRectFilled({x-5,y-3},{x+sz.x+5,y+sz.y+3},paper,4);
-                draw->AddText({x,y},pale,text.c_str());
-            }
         }
+        layer_labels();
         if (p.page == Page::draw && p.drawing && hover) {
             const auto q = hit < 0 ? target : location(hit);
             const auto v = screen(q);
@@ -374,7 +398,8 @@ struct Canvas {
 } // namespace
 
 void draw_linkage_canvas(LinkagePanel& panel, float height) {
-    Canvas(panel,height).show();
+    if (panel.showing_solids()) draw_plate_view(panel,height);
+    else Canvas(panel,height).show();
 }
 
 } // namespace genesis::ui

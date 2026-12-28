@@ -2,7 +2,9 @@
 #include "ui_linkage.hpp"
 #include "document.hpp"
 #include <imgui.h>
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -379,6 +381,70 @@ void check_jobs(LinkagePanel& p, const fs::path& folder, const fs::path& output)
     p.load(ink);
     require(p.stroke.retained.empty(),"a different drawing inherited the last pen");
 }
+void check_drilled_view(LinkagePanel& p) {
+    const auto original=p.sketch.document();
+    p.select_page(LinkagePanel::Page::parts);
+    require(p.showing_solids(),"parts page needs an initial solid view");
+    auto& v=p.solid;
+    canvas_frame(p,-100,-100);
+    require(v.parts.size()==4 && v.source==p.prepared,"wrong prepared solids");
+    v.orient(0,0);
+    v.rasterize(960,640,nullptr);
+    // Look down the four axes. Each hole goes through both adjacent plates.
+    const double k=std::min(.92*960/v.span[0],.92*640/v.span[1]);
+    for (const auto& point : p.sketch.points) {
+        const int x=static_cast<int>(std::lround(480+k*(point[0]-v.center[0])));
+        const int y=static_cast<int>(std::lround(320-k*(point[1]-v.center[1])));
+        require(v.pixels.at(y*960+x).part==-1,"a drilled axis was filled by the projection");
+    }
+    const auto count=[&](int part) {
+        return std::count_if(v.pixels.begin(),v.pixels.end(),[&](const auto& px){return px.part==part;});
+    };
+    for (int i=0; i<4; ++i) require(count(i)>500,"missing top face");
+    require(v.pixels.size()==960*640 && std::any_of(v.pixels.begin(),v.pixels.end(),[](const auto& px){
+        const auto alpha=px.color>>IM_COL32_A_SHIFT;
+        return alpha>0 && alpha<255 && px.part>=0;
+    }),"missing covered edge samples");
+    v.rasterize(1333,800,nullptr);
+    require(v.pixels.size()==1333*800 && count(2)>500,"wrong full size image");
+    v.orient(0,std::acos(-1.)/2);
+    v.rasterize(960,640,nullptr);
+    for (int i=0; i<4; ++i) require(count(i)>300,"missing side elevation");
+    v.isolate(1,3);
+    canvas_frame(p,-100,-100);
+    require(count(0)==0 && count(2)==0 && count(1)>0 && count(3)>0,"focus pair leaked another part");
+    v.isolate();
+    v.enabled=false;
+    canvas_frame(p,-100,-100); // exercise the label layout too
+    v.enabled=true;
+    p.start();
+    wait_for(p);
+    p.seek(0);
+    require(p.replay() && p.showing_solids() && p.run.frames.size()==3251,"lost solid replay");
+    const auto study=p.study();
+    for (const int index : {0,19,511,1720,3250}) {
+        p.seek(index);
+        v.orient(index*.001,.75);
+        canvas_frame(p,-100,-100);
+        const auto& f=p.run.frames.at(index);
+        require(v.source==p.run.view && v.motion_fit && f.poses.size()==4,"stale geometry or sample");
+        for (int i=0; i<3; ++i) {
+            const auto& com=v.parts[i+1].center_mm;
+            for (int j=0; j<2; ++j) {
+                const auto& pin=p.sketch.points[p.sketch.bars[i][j]];
+                const auto xyz=PlateView::transform({pin[0]-com[0],pin[1]-com[1],0},f.poses[i+1]);
+                const auto& actual=f.bars_mm[i][j];
+                require(std::hypot(xyz[0]-actual[0],xyz[1]-actual[1])<1e-7 &&
+                        std::abs(xyz[2]-com[2])<1e-7,"3D motion and XY endpoint disagree");
+            }
+        }
+    }
+    require(p.study()==study && !p.dirty() && p.sketch.document()==original,"display mutated a study");
+    p.select_page(LinkagePanel::Page::parts);
+    canvas_frame(p,-100,-100);
+    require(v.source==p.prepared && !v.motion_fit && p.cursor==3250,"inspection followed replay time");
+}
+
 void check_same_route(LinkagePanel& p, const fs::path& folder) {
     const auto read=[&](const char* file){return world::parse_strict_json(world::read_document(folder/file));};
     const auto route=read("linkage-route.json");
@@ -470,6 +536,7 @@ void check_same_route(LinkagePanel& p, const fs::path& folder) {
     require(p.sketch.document()==bored && p.interference.empty(), "layering redo carried readings");
     p.load(bored);
     require(!p.dirty() && p.prepared && p.sketch.document()==bored, "drilling reopen");
+    check_drilled_view(p);
     auto fewer = p.sketch;
     fewer.erase_bar(1);
     require(fewer.stack->layers.size()==3 && fewer.stack->layers.back()==1, "removed wrong plate");

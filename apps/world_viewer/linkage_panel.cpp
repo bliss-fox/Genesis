@@ -158,7 +158,11 @@ void LinkageSketch::remove(int i) {
 void LinkagePanel::select_page(Page next) {
     if (next != Page::trace && next != Page::stroke) playing = false;
     if (next != Page::draw) finish_chain();
-    if (next != page) pen_drag = false;
+    if (next != page) {
+        pen_drag = false;
+        if (next==Page::parts) solid.enabled=true;
+        if (next==Page::trace && page!=Page::parts) solid.enabled=sketch.stack.has_value();
+    }
     page = next;
 }
 
@@ -175,6 +179,7 @@ void LinkagePanel::load(json doc) {
     stroke = {};
     editing = 0;
     sketch = saved = std::move(next);
+    solid = {};
     finish_chain();
     selected = sketch.points.empty() ? -1 : sketch.output;
     bar = sketch.bars.size() > 1 ? 1 : 0;
@@ -265,6 +270,8 @@ void LinkagePanel::refresh() {
     first_click.reset();
     run = {};
     prepared = {};
+    solid.source.reset();
+    solid.isolate();
     bom = timing = {};
     interference = {};
     problem.clear();

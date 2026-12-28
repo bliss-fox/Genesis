@@ -179,6 +179,10 @@ void fields(LinkagePanel& p) {
 }
 
 void drawing_tools(LinkagePanel& p) {
+    if (p.showing_solids()) {
+        ui::plate_toolbar(p);
+        return;
+    }
     ImGui::BeginDisabled(bool(p.job));
     if (action("连杆", p.drawing && p.page == Page::draw)) {
         p.select_page(Page::draw);
@@ -202,7 +206,16 @@ void drawing_tools(LinkagePanel& p) {
     ImGui::SameLine();
     if (ImGui::Button("适配")) p.fit = true;
     help("F 适配，滚轮缩放，按住中键平移");
-    if (ImGui::GetContentRegionAvail().x > em()*29) {
+    if (p.prepared && (p.page==Page::draw || p.page==Page::parts || (p.page==Page::trace && p.replay()))) {
+        ImGui::SameLine();
+        if (action("看实体")) {
+            if (p.page==Page::draw) p.select_page(Page::parts);
+            p.solid.enabled=true;
+            p.pen_drag=false;
+        }
+        help("查看 OCCT 实体，拖动转向。试读页能按原始样本回放。");
+    }
+    if (remaining_on_line() > em()*8) {
         ImGui::SameLine();
         ImGui::Checkbox("吸附 5 mm",&p.snap);
     }
@@ -294,7 +307,10 @@ void Client::draw_linkage() {
         if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y)) p.step_history(false);
         if (p.page == Page::draw && ImGui::IsKeyPressed(ImGuiKey_Delete)) p.erase_selected();
         if (ImGui::IsKeyPressed(ImGuiKey_Escape)) { p.finish_chain(); p.playing = p.pen_drag = false; }
-        if (ImGui::IsKeyPressed(ImGuiKey_F)) p.fit = true;
+        if (ImGui::IsKeyPressed(ImGuiKey_F)) {
+            if (p.showing_solids()) p.solid.orient(p.solid.yaw,p.solid.tilt);
+            else p.fit=true;
+        }
         if (p.replay() && ImGui::IsKeyPressed(ImGuiKey_Space,false)) {
             if (p.cursor == p.sketch.steps) p.seek(0);
             p.playing = !p.playing;
@@ -356,7 +372,7 @@ void Client::draw_linkage() {
         update_window_title();
         request_guarded_action(main_hwnd,GuardAction::open_linkage_copy,"linkage_copy");
     }
-    help("在工作台打开新作品。理想铰点没有销孔，建议先到清单检查初始干涉。");
+    help("在工作台打开独立的装配作品。转轴为理想约束，不含实体销轴。");
     ImGui::EndDisabled();
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -386,7 +402,10 @@ void Client::draw_linkage() {
     draw_linkage_canvas(p,std::max(unit*4,ImGui::GetContentRegionAvail().y-below));
     if (p.replay()) draw_linkage_transport(p);
     else {
-        const char* hint = p.page == Page::compare ? "单击选点。红圈是候选位置，尚未改动任何支点。"
+        const char* hint = p.showing_solids() ? "按住中键平移   /   双击复位   /   F5 试算   /   切换构形继续画杆"
+            : p.page==Page::parts && !p.prepared ? "请到「构形」完善草图，准备好后再看实体。"
+            : p.page==Page::parts ? "这是草图投影。点「看实体」检查层高与孔位。"
+            : p.page == Page::compare ? "单击选点。红圈是候选位置，尚未改动任何支点。"
             : p.drawing ? "点一下接杆   /   右键收笔   /   滚轮缩放，中键平移"
             : "单击选点，按住拖动   /   F 适配   /   Ctrl+Z 撤销";
         if (!p.job && p.page == Page::draw && !p.sketch.points.empty() && p.selected >= 0 &&

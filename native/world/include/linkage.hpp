@@ -13,11 +13,19 @@ namespace world {
 // Pin indices are stable within a sketch. A moving point can be inspected
 // relative to any bar *after* a run, without adding mass or changing the solve.
 using PinXY = std::array<double, 2>;
+// In-memory transforms for the client. Reproduce the portable study before
+// showing the original body poses again. The study wire format is unchanged.
+struct LinkagePose {
+    std::array<double, 3> com_m;
+    std::array<double, 4> rotation_wxyz;
+};
+
 struct LinkageFrame {
     std::int64_t time_us{};
     double input_deg{}, output_deg{}, output_rad_s{}, input_j{}, absorbed_j{};
     std::vector<PinXY> pins_mm;
     std::vector<std::array<PinXY, 2>> bars_mm;
+    std::vector<LinkagePose> poses; // frame, followed by bars in sketch order
 };
 
 struct LinkageRun {
