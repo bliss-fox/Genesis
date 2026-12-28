@@ -86,6 +86,11 @@ LinkageReview reproduce_linkage(const json& study, const LinkageProgress& progre
         if (!verified.measurement.contains("stroke") || !verified.measurement.at("stroke").contains("frozen") ||
             question.at("frozen")!=verified.measurement.at("stroke").at("frozen"))
             throw std::invalid_argument("移点对照没有沿用原试验的笔位和通道");
+        const auto& stroke=verified.measurement.at("stroke");
+        if (question.contains("slide") && stroke.contains("search") &&
+            question.at("slide").value("through_us",sketch.at("steps").get<int>()/2*sketch.at("step_us").get<int>())!=
+                stroke.at("search").at("through_us"))
+            throw std::invalid_argument("通道和试移笔位须使用同一个时间分界");
         verified.stroke_test = challenge_linkage(sketch,question,[&](size_t done, size_t total) {
             if (progress) progress(1+done,1+total);
         },stop);

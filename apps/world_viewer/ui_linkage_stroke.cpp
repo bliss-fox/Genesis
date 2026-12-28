@@ -116,6 +116,8 @@ void sensitivity(LinkagePanel& p) {
         row(symmetric ? (i==0 ? "正向":"反向") : "移点",move,i);
     }
     if (d.tested.contains("diagnostic")) explain(d.tested.at("diagnostic").get<std::string>(),warm);
+    if (d.tested.contains("slide") && action("不动机器，换笔试试",true,-1))
+        d.tab=StrokeStudy::Tab::pens;
     explain("点回放在副本中复算，查看首次越界或偏差最大的那一帧。");
     explain("移动点还改变相邻杆的尺寸和惯量。两种步长同意也不能确定实际加工公差。");
 }
@@ -149,6 +151,14 @@ void observations(LinkagePanel& p) {
     if (i>=0) {
         if (sel.contains("diagnostic")) explain(sel.at("diagnostic").get<std::string>(),warm);
         ImGui::Text("最大偏差 %.5f mm   %d 帧",sel.at("max_offset_mm").get<double>(),sel.at("sample_count").get<int>());
+        if (sel.contains("peak_in_travel") && !sel.at("peak_in_travel").get<bool>()) {
+            explain("最大偏差在行程外侧的边界采样帧。",warm);
+            if (sel.contains("travel_peak_mm")) {
+                const auto label=std::format("行程内峰值 {:.6f} mm  /  越界 {} 帧",
+                    sel.at("travel_peak_mm").get<double>(),sel.at("travel_outside_count").get<int>());
+                if (ImGui::SmallButton(label.c_str())) p.seek(sel.at("travel_peak_us").get<int>()/p.sketch.step_us);
+            }
+        }
     }
     profile(p,sel);
 }
@@ -220,11 +230,22 @@ void draw_stroke_study(LinkagePanel& p) {
     }
     const auto& r = d.result;
     summary(p);
-    const float half = .5f*(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x);
-    if (action("原稿读数",!d.show_test,half)) d.show_test=false;
+    using Tab = StrokeStudy::Tab;
+    const bool alternatives=d.tested.contains("slide");
+    const int count=alternatives ? 3 : 2;
+    const float w=(ImGui::GetContentRegionAvail().x-(count-1)*ImGui::GetStyle().ItemSpacing.x)/count;
+    if (action("原稿读数",d.tab==Tab::observations,w)) d.tab=Tab::observations;
     ImGui::SameLine();
-    if (action("挪一点试试",d.show_test,half)) d.show_test=true;
-    if (d.show_test) {
+    if (action("挪一点试试",d.tab==Tab::offsets,w)) d.tab=Tab::offsets;
+    if (alternatives) {
+        ImGui::SameLine();
+        if (action("只换笔位",d.tab==Tab::pens,w)) d.tab=Tab::pens;
+        if (d.tab==Tab::pens) {
+            draw_pen_positions(p);
+            return;
+        }
+    }
+    if (d.tab==Tab::offsets) {
         sensitivity(p);
         return;
     }
@@ -264,8 +285,8 @@ void draw_stroke_preview(LinkagePanel& source) {
     ImGui::SameLine();
     const auto pin = source.stroke.pin;
     const auto [x,y] = p.sketch.points.at(pin);
-    ImGui::TextColored(warm,"位置 %d 回放   /   %c  移至 (%.7g, %.7g) mm    原稿未改动",
-        source.inspected+1,'A'+pin,x,y);
+    ImGui::TextColored(warm,"独立回放   /   %c  (%.7g, %.7g) mm   步长 %d 微秒   原稿未改动",
+        'A'+pin,x,y,p.sketch.step_us);
     const auto space = ImGui::GetContentRegionAvail();
     const auto height = space.y-2*ImGui::GetFrameHeightWithSpacing()-em()*4.35f;
     ImGui::BeginChild("##preview-canvas",{std::max(em()*10,space.x-em()*23),space.y});
@@ -276,12 +297,22 @@ void draw_stroke_preview(LinkagePanel& source) {
     ImGui::BeginChild("##read-only",{0,space.y},ImGuiChildFlags_Borders);
     bool adopt = false;
     if (p.job) {
-        ImGui::Text("原步长重算中   ·   按 Esc 取消");
+        ImGui::Text("独立重算中   ·   按 Esc 取消");
         ImGui::ProgressBar(-float(ImGui::GetTime()),{-1,0},"Chrono");
     } else if (!source.reproduced()) {
-        explain("未能复现选中行的首次行程，不能采用。",red);
+        explain("未能复现选中行的测量，不能采用。",red);
         for (const auto* info : {&p.problem,&p.notice,&p.stroke.error})
             if (!info->empty()) explain(*info,warm);
+    } else if (p.inspect_after_us>=0) {
+        summary(p);
+        ImGui::SeparatorText("同一通道  /  复查后段");
+        ImGui::TextDisabled("只看 %.3f ms 之后",p.inspect_after_us*.001);
+        const auto& check=p.stroke.result.at("check");
+        if (check.contains("diagnostic")) explain(check.at("diagnostic").get<std::string>(),warm);
+        observations(p);
+        explain("可将本次笔位带回原稿。只改观察点，原支点位置和试算不变。");
+        adopt=action("在原稿上用这支笔",true,-1);
+        if (ImGui::CollapsingHeader("同版 BOM")) draw_linkage_bom(p);
     } else {
         summary(p);
         ImGui::SeparatorText("保持原通道  /  从头核对");

@@ -253,6 +253,10 @@ void LinkagePanel::start(Task purpose) {
     if (purpose == Task::sensitivity) {
         const auto [x,y] = stroke.delta;
         probe = {{"pin",stroke.pin},{"offsets_mm",{{x,y},{-x,-y}}},{"frozen",stroke.result.at("frozen")}};
+        if (stroke.result.contains("search")) {
+            probe["slide"]={{"through_us",stroke.result.at("search").at("through_us")},
+                            {"fraction_step",.0001},{"each_side",50}};
+        }
     }
     auto pending = std::make_unique<LinkageJob>();
     auto* task = pending.get();
@@ -277,6 +281,8 @@ void LinkagePanel::start(Task purpose) {
     notice.clear();
     if (purpose == Task::sensitivity) {
         stroke.tested = {};
+        stroke.tab = StrokeStudy::Tab::offsets;
+        stroke.option = 0;
     } else if (purpose == Task::compare) {
         comparisons = {};
         select_page(Page::compare);
@@ -400,7 +406,9 @@ void LinkagePanel::measure() {
 }
 
 void StrokeStudy::clear() {
-    show_test = false;
+    tab = Tab::observations;
+    option = 0;
+    finer = false;
     selected_pass = 0;
     ink.clear();
     error.clear();
@@ -418,7 +426,9 @@ void LinkagePanel::find_stroke(bool reuse) {
             q = {{"travel_mm",stroke.travel},{"band_mm",stroke.width},
                  {"direction_deg",stroke.direction},{"split_us",run.frames.at(split).time_us}};
         }
-        display_stroke(world::measure_linkage_stroke(run,q));
+        if (reuse && inspect_after_us>=0)
+            display_stroke(world::observe_linkage_pen(run,stroke.retained,inspect_after_us));
+        else display_stroke(world::measure_linkage_stroke(run,q));
     } catch (const std::exception& e) {
         stroke.clear();
         stroke.error = e.what();
@@ -462,8 +472,38 @@ void LinkagePanel::inspect_move(int index) {
     preview = std::move(other);
 }
 
+void LinkagePanel::inspect_pen(int position) {
+    if (job || preview) return;
+    const auto& plan = stroke.tested.at("slide");
+    const auto& option = plan.at("options").at(stroke.option);
+    const auto& row = option.at("positions").at(position);
+    if (!row.contains(stroke.finer ? "smaller_step" : "original_step")) return;
+    auto copy = sketch;
+    copy.points.at(stroke.pin) = row.at("position_mm").get<Point>();
+    if (stroke.finer) {
+        copy.step_us/=2;
+        copy.steps*=2;
+    }
+    auto other = std::make_unique<LinkagePanel>();
+    other->load(copy.document());
+    other->stroke.retained = option.at("frozen");
+    other->inspect_after_us = plan.at("through_us").get<int>();
+    other->select_page(Page::stroke);
+    other->start(Task::recheck);
+    playing = false;
+    inspected = position;
+    preview = std::move(other);
+}
+
 bool LinkagePanel::reproduced() const {
     if (!preview || preview->job || !preview->stroke.result.contains("check")) return false;
+    if (preview->inspect_after_us>=0) {
+        const auto& row=stroke.tested.at("slide").at("options").at(stroke.option).at("positions").at(inspected);
+        const auto& trial=inspected==0 ? stroke.tested.at("reference") : stroke.tested.at("moves").at(inspected-1);
+        const char* resolution=stroke.finer ? "smaller_step" : "original_step";
+        return row.at(resolution)==preview->stroke.result.at("check") &&
+            trial.at(resolution).at("experiment_fingerprint")==preview->run.report.at("experiment_fingerprint");
+    }
     const auto& passes = preview->stroke.result.at("check").at("passes");
     const auto& expected = stroke.tested.at("moves").at(inspected).at("original_step");
     return !passes.empty() && expected.at("experiment_fingerprint")==preview->run.report.at("experiment_fingerprint")
@@ -473,6 +513,18 @@ bool LinkagePanel::reproduced() const {
 void LinkagePanel::adopt_preview() {
     if (!reproduced()) return;
     auto copy = std::move(preview);
+    if (copy->inspect_after_us>=0) {
+        stroke.retained = copy->stroke.retained;
+        const auto& marker = stroke.retained.at("marker");
+        bar = marker.at("bar").get<int>();
+        fraction = marker.at("fraction").get<double>();
+        normal = marker.at("normal_mm").get<double>();
+        retrace();
+        select_page(Page::trace);
+        fit = true;
+        notice = "已在原稿上换笔。支点和动力条件保持不变。";
+        return;
+    }
     selected = stroke.pin;
     change(std::move(copy->sketch));
     stroke.retained = copy->stroke.retained;

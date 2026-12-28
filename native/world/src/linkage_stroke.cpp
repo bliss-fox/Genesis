@@ -2,9 +2,10 @@
 // corridor before examining later samples. No analytic motion, interpolation,
 // physics inputs or writes to the proposed mechanism.
 #include "experiment_internal.hpp"
-#include "linkage.hpp"
+#include "linkage_internal.hpp"
 #include <deque>
 #include <numbers>
+#include <span>
 
 namespace world {
 namespace {
@@ -87,8 +88,8 @@ void scan(const std::vector<LinkageFrame>& samples, Index last, const Direction&
     }
 }
 
-json verify(const std::vector<LinkageFrame>& frames, Index start, const Direction& dir,
-            const Marker& pen, const PinXY& center) {
+json verify(std::span<const LinkageFrame> frames, Index start, const Direction& dir,
+            const Marker& pen, const PinXY& center, bool first_only = false) {
     const auto [u,v] = dir.project(center);
     const double entry = u-dir.travel*.5, exit = u+dir.travel*.5;
     const double limit = dir.width*.5;
@@ -130,9 +131,10 @@ json verify(const std::vector<LinkageFrame>& frames, Index start, const Directio
             pass["status"] = first_bad ? "outside" : "inside";
         }
         passes.push_back(std::move(pass));
+        if (first_only) break;
     }
     json check{{"status",inside+outside+reversed ? "measured" : "not_checked"},
-        {"from_us",frames.at(start).time_us},{"inside_count",inside},{"outside_count",outside},
+        {"from_us",frames[start].time_us},{"inside_count",inside},{"outside_count",outside},
         {"reversed_count",reversed},{"not_checked_count",unresolved},{"passes",std::move(passes)}};
     if (!inside && !outside && !reversed)
         check["diagnostic"] = "未观察到可判定的完整行程，请延长记录或检查通道位置";
@@ -208,6 +210,88 @@ json measure_linkage_stroke(const LinkageRun& run, const json& q) {
     result["status"]=check.at("status");
     if (check.contains("diagnostic")) result["diagnostic"]=check.at("diagnostic");
     return result;
+}
+
+// Both proposals are fitted to the same *first* departure of the original
+// mechanism. No later sample, changed support or finer trial enters this scan.
+json propose_pen_positions(const LinkageRun& reference, const json& frozen, const json& slide,
+                           std::stop_token stop) {
+    fields(slide,{"through_us","fraction_step","each_side"});
+    const auto& sketch = reference.report.at("sketch");
+    const auto step = sketch.at("step_us").get<Index>();
+    const auto steps = sketch.at("steps").get<Index>();
+    const auto last = clock_index(slide,"through_us",sketch,steps/2);
+    const auto pitch = checked(slide,"fraction_step",1e-8,.5);
+    const auto radius = strict_int64(slide.at("each_side"),"each_side");
+    if (radius<1 || radius>100) throw std::invalid_argument("每侧笔位数量须在 1 至 100 之间");
+    json plan{{"through_us",last*step},{"fraction_step",pitch},{"each_side",radius},
+        {"status","not_checked"},{"options",json::array()}};
+    if (last<min_intervals || steps-last<=min_intervals || reference.report.at("status")!="completed") {
+        plan["diagnostic"]="需要已校核的原稿，分界两侧各至少 9 帧";
+        return plan;
+    }
+    const auto& m = frozen.at("marker");
+    const auto f = checked(m,"fraction",0,1);
+    const auto bar = bar_id(m,sketch.at("bars"));
+    const auto normal = m.at("normal_mm").get<double>();
+    const Direction dir(frozen);
+    const auto center = frozen.at("center_mm").get<PinXY>();
+    const auto v0 = dir.project(center)[1];
+    const auto frames = std::span(reference.frames).first(last+1);
+    struct Candidate {
+        Marker pen;
+        Index first{}, last{};
+        double peak = std::numeric_limits<double>::infinity();
+    };
+    Candidate original, best[2];
+    int count[2]{};
+    const auto inspect = [&](int distance) {
+        const Marker pen{bar,f+distance*pitch,normal};
+        if (pen.fraction<0 || pen.fraction>1) return;
+        const auto check = verify(frames,0,dir,pen,center,true);
+        if (check.at("passes").empty()) return;
+        const auto& pass = check.at("passes").front();
+        if (pass.at("status")!="inside" && pass.at("status")!="outside") return;
+        const auto a = pass.at("start_us").get<Index>()/step;
+        const auto b = pass.at("end_us").get<Index>()/step;
+        if (distance && (original.first>=b || original.last<=a)) return;
+        const double peak = pass.at("max_offset_mm").get<double>();
+        if (!distance) original = {pen,a,b,peak};
+        ++count[0];
+        if (peak<best[0].peak) best[0]={pen,a,b,peak};
+        if (!a || b==last) return;
+        const auto before = dir.project(pen.position(frames[a-1]));
+        const auto after = dir.project(pen.position(frames[b+1]));
+        if (before[0]>dir.project(pen.position(frames[a]))[0] ||
+            after[0]<dir.project(pen.position(frames[b]))[0]) return;
+        const auto score = std::max({peak,std::abs(before[1]-v0),std::abs(after[1]-v0)});
+        ++count[1];
+        if (score<best[1].peak) best[1]={pen,a-1,b+1,score};
+    };
+    inspect(0);
+    if (!count[0]) {
+        plan["diagnostic"]="原笔位在前段没有可核对的首次行程";
+        return plan;
+    }
+    for (int i=1; i<=radius; ++i) {
+        if (stop.stop_requested()) throw Cancelled{};
+        inspect(-i);
+        inspect(i);
+    }
+    const auto append = [&](const char* rule, const Candidate& c, int locations) {
+        if (!locations) return;
+        auto fixed = frozen;
+        fixed["marker"]=c.pen.document();
+        plan["options"].push_back({{"rule",rule},{"frozen",fixed},{"locations",locations},
+            {"prefix_peak_mm",c.peak},{"start_us",frames[c.first].time_us},{"end_us",frames[c.last].time_us},
+            {"positions",json::array()}});
+    };
+    append("original",original,1);
+    append("first_pass",best[0],count[0]);
+    append("one_extra_frame",best[1],count[1]);
+    plan["status"]=count[1] ? "selected" : "partial";
+    if (!count[1]) plan["diagnostic"]="没有在两端各多一帧且仍连续前进的行程";
+    return plan;
 }
 
 } // namespace world

@@ -1,0 +1,36 @@
+{
+  "frozen": {
+    "band_mm": 0.5,
+    "center_mm": [
+      147.8992445684471,
+      8.693790892601331
+    ],
+    "direction_deg": 0,
+    "edge": [
+      1,
+      2
+    ],
+    "marker": {
+      "bar": 1,
+      "fraction": 0.65,
+      "normal_mm": 8
+    },
+    "travel_mm": 30
+  },
+  "pin": 3,
+  "offsets_mm": [
+    [
+      0.05,
+      0
+    ],
+    [
+      -0.05,
+      0
+    ]
+  ],
+  "slide": {
+    "through_us": 650000,
+    "fraction_step": 0.0001,
+    "each_side": 50
+  }
+}

@@ -1,7 +1,7 @@
 // A controlled experiment. No search score and no implicit edit. Each result
 // compares a moved pin to its own baseline at the same load and duration.
 #include "experiment_internal.hpp"
-#include "linkage.hpp"
+#include "linkage_internal.hpp"
 
 namespace world {
 namespace {
@@ -104,7 +104,7 @@ int contrast(const json& before, json& after, double threshold) {
 // baseline are independently solved twice at the same wall-clock horizon.
 // Deliberately compare the first departure, never a best-looking later pass.
 json check_stroke_moves(const json& base, const json& query, const LinkageProgress& progress, std::stop_token stop) {
-    fields(query,{"pin","offsets_mm","frozen"});
+    fields(query,{"pin","offsets_mm","frozen","slide"});
     const Moves moves(base,query);
     const auto step = base.at("step_us").get<int>(), steps = base.at("steps").get<int>();
     if (step%2 || steps > 10000 || base.at("bars").size()*steps > 60000)
@@ -116,6 +116,7 @@ json check_stroke_moves(const json& base, const json& query, const LinkageProgre
     json result{{"format","genesis.linkage.stroke_test"},{"format_version",1},
         {"sketch",base},{"sketch_fingerprint",fingerprint(base)},{"probe",query},
         {"basis","first_departure"},{"moves",json::array()}};
+    json plan;
     const auto trial = [&](const json& sketch, bool original) {
         json reading{{"status","not_checked"},{"step_us",sketch.at("step_us")},
             {"sketch_fingerprint",fingerprint(sketch)}};
@@ -125,6 +126,11 @@ json check_stroke_moves(const json& base, const json& query, const LinkageProgre
             reading["experiment_fingerprint"] = doc.at("experiment_fingerprint");
             reading["original_evaluation"] = doc.at("original_evaluation");
             const auto row = measure_linkage_stroke(run,{{"frozen",query.at("frozen")}});
+            if (query.contains("slide")) {
+                if (done==0)
+                    plan=propose_pen_positions(run,query.at("frozen"),query.at("slide"),stop);
+                observe_pen_positions(plan,run,done/2,done%2 ? "smaller_step" : "original_step",stop);
+            }
             if (doc.at("status") != "completed") {
                 reading["diagnostic"]=doc.at("diagnostic");
             } else if (row.at("check").at("passes").empty()) {
@@ -187,6 +193,10 @@ json check_stroke_moves(const json& base, const json& query, const LinkageProgre
     if (stop.stop_requested()) throw Cancelled{};
     result["attempted"]=done;
     result["compared"]=compared;
+    if (!plan.empty()) {
+        compare_pen_positions(plan,result);
+        result["slide"]=std::move(plan);
+    }
     result["status"] = compared == moves.offsets.size() ? "completed" : compared ? "partial" : "not_checked";
     if (!valid) result["diagnostic"]="原稿首次行程未能在两种步长下均留在通道内，不能判断移点是否致其越界";
     else if (compared != moves.offsets.size()) result["diagnostic"]="部分位移未能完成对照，请查看各行诊断";

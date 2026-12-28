@@ -45,7 +45,10 @@ struct LinkageJob {
 struct StrokeStudy {
     double direction{}, travel = 30, width = .5;
     int split = -1, selected_pass = 0, pin{};
-    bool show_test{};
+    enum class Tab { observations, offsets, pens };
+    Tab tab = Tab::observations;
+    int option{};
+    bool finer{};
     world::PinXY delta{.05,0};
     nlohmann::json result, retained, tested;
     std::vector<world::PinXY> ink;
@@ -92,6 +95,7 @@ struct LinkagePanel {
     // One isolated read-only trial. Its controls never edit the source.
     std::unique_ptr<LinkagePanel> preview;
     int inspected{};
+    int inspect_after_us = -1;
 
     bool dirty() const { return sketch != saved; }
     bool replay() const { return (page == Page::trace || page == Page::stroke) && !run.frames.empty(); }
@@ -100,6 +104,7 @@ struct LinkagePanel {
     void display_stroke(nlohmann::json verified);
     void focus_stroke(int pass);
     void inspect_move(int index);
+    void inspect_pen(int position);
     bool reproduced() const;
     void adopt_preview();
     void select_page(Page next);
@@ -128,6 +133,7 @@ void draw_linkage_canvas(LinkagePanel& panel, float height);
 void draw_linkage_transport(LinkagePanel& panel);
 void draw_linkage_readings(LinkagePanel& panel);
 void draw_stroke_study(LinkagePanel& panel);
+void draw_pen_positions(LinkagePanel& panel);
 void draw_stroke_preview(LinkagePanel& source);
 void draw_linkage_experiment(LinkagePanel& panel);
 void draw_linkage_bom(const LinkagePanel& panel);

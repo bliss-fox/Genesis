@@ -141,7 +141,7 @@ void check_reopening(const json& source) {
             p.notice.find("samples[20]")!=std::string::npos,"corrupt sample published");
     p.load(source);
     wait_for(p);
-    require(!p.dirty() && p.undo.empty() && p.replay() && !p.playing && p.stroke.show_test &&
+    require(!p.dirty() && p.undo.empty() && p.replay() && !p.playing && p.stroke.tab==StrokeStudy::Tab::offsets &&
             p.study()==source,"desktop did not reproduce all trial fields");
     p.low=-1;
     p.high=30;
@@ -241,6 +241,31 @@ void check_jobs(LinkagePanel& p, const fs::path& folder, const fs::path& output)
     p.preview.reset();
     require(!p.dirty() && p.cursor==saved_cursor && p.stroke.tested==tested && p.sketch.document()==ink,
             "preview changed the source study");
+    const auto& options=tested.at("slide").at("options");
+    require(options.size()==3 && options.at(1).at("positions").at(2).at("disagreement_count")==1,
+            "a step-size disagreement disappeared");
+    p.stroke.option=1;
+    p.inspect_pen(2);
+    wait_for(*p.preview);
+    require(p.reproduced() && p.preview->stroke.result.at("check").at("outside_count")==1 &&
+            p.preview->stroke.result.at("check").at("passes").at(0).at("peak_in_travel")==false,
+            "failed to reproduce the bracket-only excursion");
+    p.preview.reset();
+    p.stroke.finer=true;
+    p.inspect_pen(2);
+    wait_for(*p.preview);
+    require(p.reproduced() && p.preview->stroke.result.at("check").at("inside_count")==1,
+            "finer playback did not expose the disagreement");
+    p.preview.reset();
+    p.stroke.option=2;
+    p.inspect_pen(1);
+    wait_for(*p.preview);
+    require(p.reproduced(),"could not inspect the guarded pen");
+    p.adopt_preview();
+    require(!p.dirty() && p.sketch.document()==ink && p.stroke.tested==tested && p.cursor==saved_cursor &&
+            p.page==LinkagePanel::Page::trace && p.bar==1 && std::abs(p.fraction-.6502)<1e-10 &&
+            p.normal==8. && p.run.frames.size()==3251,"taking a pen changed the machine or its recorded motion");
+    p.select_page(LinkagePanel::Page::stroke);
     p.inspect_move(1);
     wait_for(*p.preview);
     require(p.reproduced(),"reverse position did not reproduce");

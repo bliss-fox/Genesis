@@ -64,7 +64,7 @@ void LinkagePanel::restore(world::LinkageReview verified) {
             stroke.pin = probe.at("pin").get<int>();
             stroke.delta = probe.at("offsets_mm").front().get<Point>();
             stroke.tested = std::move(verified.stroke_test);
-            stroke.show_test = true;
+            stroke.tab = StrokeStudy::Tab::offsets;
         }
     }
     notice = std::format("已复算并核对 {} 帧。换个问题试试。",run.frames.size());
