@@ -498,7 +498,8 @@ def test_stage4_ai_diagnostics_and_isolated_comparison(tmp_path: Path) -> None:
     }
     sim = {"solver": "chrono_sparse_qr", "gravity_m_s2": [0.0, -9.80665, 0.0], "step_us": 1000, "steps": 150}
 
-    # 1. Run baseline -> gravity torque ~= 0.181 kg * 9.81 * 0.07 m ~= 0.125 N*m > 0.05 N*m -> insufficient_power!
+    # The arm's centre is 60 mm from the shaft. Gravity initially opposes
+    # the drive with about 0.107 N*m, more than the baseline and weak torques.
     base_rep = run_cli("--assembly", "-", stdin_json={"design": arm_design, "simulation": sim})
     # Note: 3D smooth run completes physics_status=passed; let's inspect diagnostic + isolated comparison!
     diag = run_cli("--analyze-assembly", "-", stdin_json={"design": arm_design, "simulation": sim, "last_report": base_rep})
@@ -535,16 +536,27 @@ def test_stage4_ai_diagnostics_and_isolated_comparison(tmp_path: Path) -> None:
 
     weak = {"id": "weak", "patch_kind": "assembly_physics",
             "patch": {"drive": dict(arm_design["drive"], torque_nm=0.06)}}
+    slow = {"id": "slow", "patch_kind": "assembly_physics",
+            "patch": {"drive": dict(arm_design["drive"], torque_nm=0.14)}}
     short = {"id": "short", "patch_kind": "assembly_physics",
              "patch": {"simulation": dict(sim, steps=sim["steps"] // 2)}}
     target = {"min_input_rotation_deg": 45.0}
     tested = run_cli("--compare-candidates", "-", stdin_json={
         "design": arm_design, "simulation": sim, "target": target,
         "assembly_limits": {"joint_residual_mm": 0.001},
-        "proposals": [weak, proposals[0], short],
+        "proposals": [weak, slow, proposals[0], short],
     })
-    weak_result, strong_result, short_result = tested["candidates"]
-    assert weak_result["metrics"]["target_status"] == "failed"
+    weak_result, slow_result, strong_result, short_result = tested["candidates"]
+    for metrics in (tested["base_metrics"], weak_result["metrics"]):
+        assert metrics["verified_by_chrono"] and metrics["physics_status"] == "passed"
+        assert metrics["outcome"] == metrics["drive_status"] == "insufficient_power"
+        assert metrics["target_status"] == metrics["target_evaluation"]["status"] == "not_checked"
+        assert metrics["target_evaluation"]["diagnostic"] and "checks" not in metrics["target_evaluation"]
+    measured = slow_result["metrics"]
+    assert measured["drive_status"] == "forward" and measured["outcome"] == "target_not_met"
+    assert measured["target_status"] == "failed"
+    angle = measured["target_evaluation"]["checks"]["min_input_rotation_deg"]
+    assert angle["status"] == "failed" and 0 < angle["actual"] < angle["required"] == 45.0
     assert strong_result["metrics"]["target_status"] == "passed"
     assert short_result["status"] == "patch_rejected"
     assert tested["recommended_candidate_id"] == "cand-strong"
@@ -563,7 +575,10 @@ def test_stage4_ai_diagnostics_and_isolated_comparison(tmp_path: Path) -> None:
     assert persisted["target"] == target
     assert persisted["assembly_limits"] == {"joint_residual_mm": 0.001}
     assert run_cli("--load-work", str(saved))["format_version"] == 8
-    assert run_cli("--compare-candidates", str(saved))["base_metrics"]["target_status"] == "failed"
+    restored = run_cli("--compare-candidates", str(saved))["base_metrics"]
+    assert restored["outcome"] == "insufficient_power"
+    assert restored["target_evaluation"] == tested["base_metrics"]["target_evaluation"]
+    assert restored["target_status"] == "not_checked"
     persisted["target"]["min_input_rotation_deg"] = 30.0
     saved.write_text(json.dumps(persisted), encoding="utf-8")
     assert "指纹" in run_cli("--load-work", str(saved), expect_ok=False)["diagnostic"]
