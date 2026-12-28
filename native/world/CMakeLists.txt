@@ -21,7 +21,7 @@ set(occt_extra_runtime_dlls
     libwebp.dll libwebpmux.dll OpenEXR.dll OpenEXRCore.dll openjp2.dll
     openjph.dll raw.dll tiff.dll zlib.dll zstd.dll)
 add_library(world SHARED
-    src/geometry.cpp src/cad_io.cpp src/connections.cpp src/dynamics.cpp src/dynamics_3d.cpp
+    src/geometry.cpp src/cad_io.cpp src/cad_interference.cpp src/connections.cpp src/dynamics.cpp src/dynamics_3d.cpp
     src/trajectory.cpp src/automation.cpp src/ai_advisor.cpp src/linkage.cpp src/linkage_probe.cpp
     src/linkage_stroke.cpp src/linkage_pen.cpp src/linkage_review.cpp src/linkage_route.cpp src/linkage_window.cpp
     src/handoff.cpp src/handoff_plan.cpp src/handoff_review.cpp src/handoff_beam.cpp

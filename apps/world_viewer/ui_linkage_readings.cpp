@@ -1,6 +1,7 @@
 #include "ui_linkage.hpp"
 #include "ui_linkage_tools.hpp"
 #include <format>
+#include <unordered_map>
 
 namespace genesis::ui {
 using namespace linkage_ui;
@@ -282,6 +283,50 @@ void draw_linkage_experiment(LinkagePanel& p) {
         p.fit = true;
     }
     ImGui::EndDisabled();
+}
+
+void draw_linkage_interference(LinkagePanel& p) {
+    if (!p.prepared) return;
+    const bool checking = p.job && p.job->purpose == LinkagePanel::Task::interference;
+    if (action(p.interference.empty() ? "检查初始实体干涉" : "重新检查初始实体干涉", true, -1)) {
+        try { p.start(LinkagePanel::Task::interference); }
+        catch (const std::exception& error) { p.notice = error.what(); }
+    }
+    const auto& result = p.interference;
+    if (result.empty()) {
+        if (!checking && !p.job) explain("初始位置未检。理想转轴允许实体重叠，运动试算不检查碰撞。", warm);
+        return;
+    }
+    const auto overlap = result.at("overlap_count").get<size_t>();
+    const auto uncertain = result.at("contact_or_uncertain_count").get<size_t>();
+    const auto missing = result.at("not_checked_count").get<size_t>();
+    explain(std::format("原位 {} 对   重叠 {}   接触或待定 {}   未检 {}",
+        result.at("pair_count").get<size_t>(), overlap, uncertain, missing),
+        overlap ? red : (missing || uncertain ? warm : mint));
+    explain(overlap ? "同一空间里有多个实体。试制前还需分层、留间隙并设计销孔。" :
+                      "这里只看初始位置。尚未检查运动中的碰撞与制造间隙。");
+    if (!ImGui::CollapsingHeader("逐对读数  ·  OCCT")) return;
+    std::unordered_map<std::string,std::string> labels;
+    for (const char* side : {"project", "example"})
+        for (const auto& group : p.bom.at(side).at("groups"))
+            for (const auto& row : group.at("rows"))
+                for (const auto& id : row.at("part_ids"))
+                    labels.emplace(id.get<std::string>(), row.value("name","待确认"));
+    const auto label = [&](const json& id) {
+        const auto& key = id.get_ref<const std::string&>();
+        return labels.contains(key) ? labels.at(key) : key;
+    };
+    for (const auto& pair : result.at("pairs")) {
+        const auto& ids = pair.at("part_ids");
+        const auto name = label(ids.at(0)) + " / " + label(ids.at(1));
+        if (pair.at("status") == "overlap")
+            explain(std::format("{}  重叠 {:.6g} mm³",name,pair.at("common_volume_mm3").get<double>()),red);
+        else if (pair.at("status") == "separated")
+            explain(std::format("{}  间距 {:.6g} mm",name,pair.at("distance_mm").get<double>()),mint);
+        else
+            explain(name + "  " + pair.value("diagnostic","未检"), warm);
+    }
+    explain("逐对体积可能重复覆盖同一空间，不作合计。");
 }
 
 void draw_linkage_bom(const LinkagePanel& p) {

@@ -1,4 +1,5 @@
 #include "ui_linkage.hpp"
+#include "cad_io.hpp"
 #include <algorithm>
 #include <cmath>
 #include <format>
@@ -219,6 +220,7 @@ void LinkagePanel::refresh() {
     run = {};
     prepared = {};
     bom = timing = {};
+    interference = {};
     problem.clear();
     notice.clear();
     timing_error.clear();
@@ -315,13 +317,16 @@ void LinkagePanel::start(Task purpose) {
     task->window=std::move(question_for_trial);
     // Reuse an immutable snapshot when only the observation changed.
     if (purpose==Task::route && !run.frames.empty()) task->result.run=run;
-    task->worker = std::jthread([task, doc, probe](std::stop_token stop) {
+    task->worker = std::jthread([task, doc, probe, view=prepared](std::stop_token stop) {
         try {
-            if (task->purpose==Task::compare || task->purpose==Task::sensitivity || task->purpose==Task::supplement) {
-                task->comparisons = world::challenge_linkage(doc, probe, [task](size_t done, size_t total) {
-                    task->total = total;
-                    task->progress = done;
-                }, stop);
+            const auto progress = [task](size_t done, size_t total) {
+                task->total = total;
+                task->progress = done;
+            };
+            if (task->purpose==Task::interference) {
+                task->comparisons = world::check_static_interference(view, progress, stop);
+            } else if (task->purpose==Task::compare || task->purpose==Task::sensitivity || task->purpose==Task::supplement) {
+                task->comparisons = world::challenge_linkage(doc, probe, progress, stop);
             } else if (task->purpose==Task::route) {
                 if (task->result.run.frames.empty()) task->result.run=world::run_linkage(doc,stop);
                 task->result.measurement=world::measure_linkage_stroke(task->result.run,probe,stop);
@@ -337,7 +342,9 @@ void LinkagePanel::start(Task purpose) {
     playing = false;
     notice.clear();
     // The original comparison stays visible while collecting missing data.
-    if (supplement || purpose == Task::route) {
+    if (purpose == Task::interference) {
+        interference = {};
+    } else if (supplement || purpose == Task::route) {
         select_page(Page::stroke);
     } else if (purpose == Task::sensitivity) {
         stroke.tested = {};
@@ -374,6 +381,11 @@ void LinkagePanel::collect() {
         notice = "已取消，未采用这次试验";
     } else if (!task->error.empty()) {
         notice = task->verify_only ? "复核失败，仍展示原读数。"+task->error : task->error;
+    } else if (task->purpose == Task::interference) {
+        if (!prepared || task->comparisons.at("bom") != bom)
+            notice = "装配已变动，未采用这次干涉检查";
+        else
+            interference = std::move(task->comparisons);
     } else if (task->purpose == Task::revisit) {
         try {
             if (task->verify_only) {

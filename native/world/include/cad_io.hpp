@@ -7,7 +7,9 @@
 #include <array>
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -75,6 +77,12 @@ WORLD_CAD_API CadExportResult export_stl_file(
     const View& view,
     const std::filesystem::path& path,
     bool binary = true);
+
+// Read-only, static check at the exact world placements used by CAD export.
+// A separated initial pair is not a swept-volume or assembly-clearance proof.
+using CadPairProgress = std::function<void(std::size_t completed, std::size_t total)>;
+WORLD_CAD_API nlohmann::json check_static_interference(
+    const View& view, const CadPairProgress& progress = {}, std::stop_token stop = {});
 
 #undef WORLD_CAD_API
 

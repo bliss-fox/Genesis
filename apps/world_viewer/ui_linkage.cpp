@@ -122,7 +122,7 @@ void fields(LinkagePanel& p) {
             }
         }
     }
-    explain("理想平面转轴，未检查碰撞、销孔或层间避让。");
+    explain("理想平面转轴。到「清单」检查初始干涉，运动过程未检查碰撞。");
 }
 
 void drawing_tools(LinkagePanel& p) {
@@ -302,7 +302,7 @@ void Client::draw_linkage() {
         update_window_title();
         request_guarded_action(main_hwnd,GuardAction::open_linkage_copy,"linkage_copy");
     }
-    help("在工作台打开新作品。当前作品如有更改会提示保存。");
+    help("在工作台打开新作品。理想铰点没有销孔，建议先到清单检查初始干涉。");
     ImGui::EndDisabled();
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -357,11 +357,13 @@ void Client::draw_linkage() {
     ImGui::EndDisabled();
     if (p.job) {
         const auto total = p.job->total.load(), done = p.job->progress.load();
-        ImGui::TextColored(mint,"%s",p.job->purpose == LinkagePanel::Task::solve ? "求解运动并复核半步误差…" :
+        const bool interference=p.job->purpose == LinkagePanel::Task::interference;
+        ImGui::TextColored(mint,"%s",interference ? "OCCT 正在逐对检查初始实体…" :
+            p.job->purpose == LinkagePanel::Task::solve ? "求解运动并复核半步误差…" :
             p.job->purpose == LinkagePanel::Task::revisit ? "正在复算记录并逐帧核对…" :
             p.job->purpose == LinkagePanel::Task::route ? "核对工况，复查同一条通道…" : "按同一工况逐项复算…");
         ImGui::ProgressBar(total ? float(done)/float(total) : -float(ImGui::GetTime()),{-1,0},
-            total ? std::format("{} / {}",done,total).c_str() : "Chrono");
+            total ? std::format("{} / {}",done,total).c_str() : (interference ? "OCCT" : "Chrono"));
     }
     if (!p.notice.empty()) explain(p.notice, warm);
     if (!p.problem.empty()) explain(p.problem,red);
@@ -416,7 +418,18 @@ void Client::draw_linkage() {
         }
     }
     else if (p.page == Page::compare) draw_linkage_experiment(p);
-    else draw_linkage_bom(p);
+    else {
+        draw_linkage_interference(p);
+        if (!p.interference.empty() && ImGui::Button("导出初始干涉读数",{-1,0})) {
+            try {
+                if (auto file=choose_handoff_file(true,L"interference.json",L"导出初始干涉读数")) {
+                    world::save_json_document_atomic(*file,p.interference);
+                    p.notice="已另存初始干涉读数和同版清单。";
+                }
+            } catch (const std::exception& e) { p.notice = e.what(); }
+        }
+        draw_linkage_bom(p);
+    }
     if (p.replay() || (p.page == Page::compare && !p.comparisons.empty())) {
         ImGui::Spacing();
         const bool trace_page = p.replay();

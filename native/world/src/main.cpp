@@ -110,6 +110,7 @@ int wmain(int argc, wchar_t** argv) {
             throw std::runtime_error(
                 "usage: world_release [--assembly] <experiment.json | -> | "
                 "--import-step <file.step> [--density <kg/m3>] [--density-source <str>] [--out-design <out.json>] | "
+                "--check-interference <in.json | -> | "
                 "--export-step <in.json> <out.step> | --export-gltf <in.json> <out.glb|out.gltf> | "
                 "--export-stl <in.json> <out.stl> [--ascii] | --compile-part <part.json> | "
                 "--save-work <in.json> <out.json> [--work-id <id>] | --load-work <work.json> | "
@@ -178,6 +179,9 @@ int wmain(int argc, wchar_t** argv) {
                 {"assembly_bom", world::view_assembly_bom(view)},
                 {"archive_format_version", world::work_archive_format_version(view)}
             };
+        } else if (cmd == L"--check-interference") {
+            if (argc != 3) throw std::invalid_argument("--check-interference <in.json | ->");
+            result = world::check_static_interference(load_view_from_json_arg(argv[2]));
         } else if (cmd == L"--export-step" || cmd == L"--export-gltf" || cmd == L"--export-stl") {
             if (argc < 4) throw std::invalid_argument("export requires <in.json> <out_path>");
             const auto view = load_view_from_json_arg(argv[2]);
@@ -370,7 +374,8 @@ int wmain(int argc, wchar_t** argv) {
         result = {{"records", json::array()}, {"evaluation", {{"status", "incomplete"}}},
                   {"trajectory", {{"status", "incomplete"}}},
                   {"diagnostic", error.what()}};
-        if (argc > 1 && (std::wstring_view(argv[1]) == L"--linkage" ||
+        if (argc > 1 && (std::wstring_view(argv[1]) == L"--check-interference" ||
+                         std::wstring_view(argv[1]) == L"--linkage" ||
                          std::wstring_view(argv[1]) == L"--revisit-linkage" ||
                          std::wstring_view(argv[1]) == L"--challenge-linkage" ||
                          std::wstring_view(argv[1]) == L"--study-handoff" ||

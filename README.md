@@ -21,6 +21,8 @@ C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0
 
 **八个方向都试过，够了吗？** [打开位移回放](docs/LINKAGE_AGENT.md#offsets)，再选一个同距离的方向。对比两档步长，看看越界发生在入口前还是行程中。
 
+**真能装在一起吗？** 打开「清单 → 检查初始实体干涉」，逐对读出[重叠体积与间距](docs/LINKAGE.md#interference)。理想平面运动可以成立，几件实体仍可能占用同一空间。
+
 **给智能体一个可复查的问题。** 不接模型也可以直接运行[问题文件](docs/LINKAGE_AGENT.md)，保留原图、摘要和完整试验。可选的本机 MCP 接口能在副本中试一张改图，不能写入作品。还可以[生成离线实验手记](docs/LINKAGE_AGENT.md#notebook)，让另一位创作者拖动笔尖，带走新的问题。
 
 **如果一台机器没能完成你给它的任务，你愿意再看它运行一次吗？**<br>

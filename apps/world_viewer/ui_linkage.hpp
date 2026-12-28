@@ -32,7 +32,7 @@ struct LinkageSketch {
 };
 
 struct LinkageJob {
-    enum class Purpose { solve, compare, sensitivity, recheck, revisit, route, supplement };
+    enum class Purpose { solve, compare, sensitivity, recheck, revisit, route, supplement, interference };
     std::atomic_size_t progress{}, total{};
     std::atomic_bool done{};
     Purpose purpose = Purpose::solve;
@@ -87,7 +87,7 @@ struct LinkagePanel {
     unsigned editing{};
     std::string notice, problem;
     world::View prepared;
-    nlohmann::json bom;
+    nlohmann::json bom, interference;
     std::unique_ptr<LinkageJob> job;
     world::LinkageRun run;
     int cursor{};
@@ -160,4 +160,5 @@ void draw_linkage_window(LinkagePanel& panel);
 void draw_stroke_preview(LinkagePanel& source);
 void draw_linkage_experiment(LinkagePanel& panel);
 void draw_linkage_bom(const LinkagePanel& panel);
+void draw_linkage_interference(LinkagePanel& panel);
 } // namespace genesis::ui

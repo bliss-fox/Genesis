@@ -432,6 +432,22 @@ void check_same_route(LinkagePanel& p, const fs::path& folder) {
     wait_for(p);
     require(p.study()==independent && p.fraction==.4,
             "repeating a measurement silently used the free tracer");
+    p.select_page(LinkagePanel::Page::parts);
+    const auto saved_cursor=p.cursor;
+    p.start(LinkagePanel::Task::interference);
+    p.cancel();
+    wait_for(p);
+    require(p.interference.empty() && p.study()==independent, "cancelled geometry check published a result");
+    p.start(LinkagePanel::Task::interference);
+    wait_for(p);
+    require(p.interference.at("status")=="overlap" && p.interference.at("bom")==p.bom &&
+            p.interference.at("overlap_count").get<int>()>0, "interference missing or wrong BOM");
+    require(p.study()==independent && p.cursor==saved_cursor && p.page==LinkagePanel::Page::parts,
+            "geometry inspection changed the recorded experiment");
+    auto moved=p.sketch;
+    moved.points.at(1)[1]+=1.0;
+    p.change(std::move(moved));
+    require(p.interference.empty(),"an edited sketch retained the previous interference result");
     p.load(read("linkage-ink.json"));
     require(p.stroke.route.empty(),"a separate drawing inherited a question");
 }
