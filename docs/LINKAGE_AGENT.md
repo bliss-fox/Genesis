@@ -11,6 +11,7 @@
 .\.venv\Scripts\python.exe scripts\linkage_lab.py native\world\examples\ask-pen.json --out build\watch-pen
 .\.venv\Scripts\python.exe scripts\linkage_lab.py native\world\examples\ask-again.json --input build\watch-pen\study.json --out build\watch-again
 .\.venv\Scripts\python.exe scripts\linkage_lab.py native\world\examples\ask-timing.json
+.\.venv\Scripts\python.exe scripts\linkage_lab.py native\world\examples\ask-relay.json --out build\relay
 ```
 
 | 问题 | 可以查到什么 |
@@ -19,8 +20,9 @@
 | [找一段近似直线](../native/world/examples/ask-pen.json) | 前 650 ms 提议一支笔，固定通道后检查后续经过。支点向右挪 0.05 mm 会越界。只看首次行程选出的新笔位，在向左挪支点时被两种步长判成不同结果。查看 [逐帧依据](LINKAGE.md#stroke)。 |
 | [在旧记录上追问](../native/world/examples/ask-again.json) | 先复算上一行的原记录，再问 650 ms 以后从 10° 到 35° 比倒回来慢多少。该段只有一组完整往返，耗时比约为 2.44 至 2.48。 |
 | [换一张图](../native/world/examples/ask-timing.json) | 同一个角区在另一台机器上首次去程较慢，后两次回程较慢。返回三个时刻的笔尖坐标。 |
+| [只接手一道题](../native/world/examples/ask-relay.json) | 把 [固定世界通道](LINKAGE.md#route) 交给第二张图。各自选一支笔，再用两种步长检查后段。改稿在支点移动 ±0.20 mm 时留在带内，在 ±1 mm 时越界。注意两台机器的笔位不同。 |
 
-在新目录中，`request.json` 是问题，`answer.json` 是面向观察者的摘要，`sketch.json` 是可编辑草图。观察与试笔得到 `study.json`，移点对照得到 `comparison.json`。在桌面打开“草图 / 试验记录”，选择草图或完整记录。对照文件需要用同一问题和草图重跑。原稿和新问题分别保留。
+在新目录中，`request.json` 是问题，`answer.json` 是面向观察者的摘要，`sketch.json` 是可编辑草图。观察与试笔得到 `study.json`，移点对照得到 `comparison.json`。在桌面打开“草图 / 试验记录”，选择草图或完整记录。对照文件需要用同一问题和草图重跑。原稿和新问题分别保留。 有可传递的世界通道时，`route.json` 只含通道、时间和动力条件。可以单独交给下一位创作者。
 
 ## 可选的本地智能体入口
 
@@ -37,7 +39,7 @@
 
 > 先用 genesis_inspect 读 ink 的原始输入。别提前告诉我运行结果，让我猜挪动支点会怎样。再用 genesis_compare 比较移动 D 和不动 D 两种情况，向左、向上各移 20 mm，把阻尼换成 0.075 再各做一次。把时长翻倍后，原先的观察还成立吗？保留原目标、失败条件和所有未检项。最后请提出一个能推翻自己看法的新试验。
 
-每次提供一种输入。用 `source` 指定 `ink`、`start`、`branch` 或人工载入的 `selected`，也可用 `sketch` 传入 [v1 草图](LINKAGE.md)。点和杆均从 0 编号，时间为整数微秒，坐标和位移为毫米，角度为度，阻尼单位 N·m·s/rad。四个命令均不接受文件路径。
+每次提供一种输入。用 `source` 指定 `ink`、`start`、`branch`、`relay` 或人工载入的 `selected`，也可用 `sketch` 传入 [v1 草图](LINKAGE.md)。点和杆均从 0 编号，时间为整数微秒，坐标和位移为毫米，角度为度，阻尼单位 N·m·s/rad。四个命令均不接受文件路径。
 
 | 工具 | 额外参数与证据 |
 |---|---|

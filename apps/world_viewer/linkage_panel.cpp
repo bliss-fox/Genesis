@@ -233,6 +233,7 @@ void LinkagePanel::refresh() {
     probe_pin = selected >= 0 ? selected : sketch.output;
     stroke.pin = probe_pin;
     bar = std::clamp(bar, 0, std::max(0, static_cast<int>(sketch.bars.size())-1));
+    stroke.route_bar = std::clamp(stroke.route_bar,0,std::max(0,int(sketch.bars.size())-1));
     if (sketch.bars.empty()) return;
     try {
         prepared = world::prepare_linkage(sketch.document());
@@ -242,25 +243,55 @@ void LinkagePanel::refresh() {
     }
 }
 
+void LinkagePanel::accept_route(json route) {
+    if (job || !prepared) throw std::invalid_argument("先画好或打开一张能试算的草图，再打开通道");
+    world::validate_linkage_route(sketch.document(),route);
+    playing = false;
+    stroke.clear();
+    stroke.retained = {};
+    stroke.route = std::move(route);
+    stroke.route_bar = bar;
+    stroke.manual_pen = false;
+    stroke.pin = sketch.output;
+    stroke.travel = stroke.route.at("travel_mm").get<double>();
+    stroke.direction = stroke.route.at("direction_deg").get<double>();
+    stroke.width = stroke.route.at("band_mm").get<double>();
+    select_page(Page::stroke);
+    fit = true;
+    notice = "已收到通道。原图和动力不变，选一根杆试试看。";
+}
+
 void LinkagePanel::start(Task purpose) {
     if (job || !prepared) return;
+    if (purpose==Task::solve && page==Page::stroke && !stroke.route.empty()) purpose=Task::route;
     // Imported sketches can use integer coordinates. Preserve the original
     // JSON number types and therefore the document fingerprint in a probe.
-    const auto doc = purpose==Task::sensitivity && !run.frames.empty() ?
+    const auto doc = (purpose==Task::sensitivity || purpose==Task::route) && !run.frames.empty() ?
         run.report.at("sketch") : sketch.document();
     json probe{{"pin", probe_pin}, {"offsets_mm", json::array({offset})},
         {"test_damping_nm_s_per_rad", test_damping}, {"double_duration", extend}};
-    if (purpose == Task::sensitivity) {
+    if (purpose == Task::route) {
+        world::validate_linkage_route(doc,stroke.route);
+        probe={{"route",stroke.route}};
+        // The free tracer can move independently of a recorded test.
+        // Repeat its locked marker until the user starts a new question.
+        if (stroke.manual_pen && stroke.result.contains("frozen"))
+            probe["marker"]=stroke.result.at("frozen").at("marker");
+        else if (stroke.manual_pen) probe["marker"]={{"bar",bar},{"fraction",fraction},{"normal_mm",normal}};
+        else probe["bar"]=stroke.route_bar;
+    } else if (purpose == Task::sensitivity) {
         const auto [x,y] = stroke.delta;
         probe = {{"pin",stroke.pin},{"offsets_mm",{{x,y},{-x,-y}}},{"frozen",stroke.result.at("frozen")}};
-        if (stroke.result.contains("search")) {
-            probe["slide"]={{"through_us",stroke.result.at("search").at("through_us")},
+        if (stroke.result.contains("search") || stroke.result.at("question").contains("route")) {
+            probe["slide"]={{"through_us",world::linkage_route(run,stroke.result).at("through_us")},
                             {"fraction_step",.0001},{"each_side",50}};
         }
     }
     auto pending = std::make_unique<LinkageJob>();
     auto* task = pending.get();
     task->purpose = purpose;
+    // Reuse an immutable snapshot when only the observation changed.
+    if (purpose==Task::route && !run.frames.empty()) task->result.run=run;
     task->worker = std::jthread([task, doc, probe](std::stop_token stop) {
         try {
             if (task->purpose == Task::compare || task->purpose == Task::sensitivity) {
@@ -268,6 +299,9 @@ void LinkagePanel::start(Task purpose) {
                     task->total = total;
                     task->progress = done;
                 }, stop);
+            } else if (task->purpose==Task::route) {
+                if (task->result.run.frames.empty()) task->result.run=world::run_linkage(doc,stop);
+                task->result.measurement=world::measure_linkage_stroke(task->result.run,probe,stop);
             } else {
                 task->result.run = world::run_linkage(doc, stop);
             }
@@ -279,7 +313,9 @@ void LinkagePanel::start(Task purpose) {
     job = std::move(pending);
     playing = false;
     notice.clear();
-    if (purpose == Task::sensitivity) {
+    if (purpose == Task::route) {
+        select_page(Page::stroke);
+    } else if (purpose == Task::sensitivity) {
         stroke.tested = {};
         stroke.tab = StrokeStudy::Tab::offsets;
         stroke.option = 0;
@@ -320,6 +356,20 @@ void LinkagePanel::collect() {
         } catch (const std::exception& e) {
             notice = e.what();
         }
+    } else if (task->purpose == Task::route) {
+        if (task->result.run.frames.empty()) {
+            notice=task->result.run.report.value("diagnostic","缺少轨迹，未检");
+            return;
+        }
+        if (run.frames.empty()) {
+            run=std::move(task->result.run);
+            cursor=from=0;
+            retrace();
+            measure();
+        }
+        stroke.clear();
+        display_stroke(std::move(task->result.measurement));
+        if (stroke.result.contains("frozen")) stroke.retained=stroke.result.at("frozen");
     } else if (task->purpose == Task::sensitivity) {
         stroke.tested = std::move(task->comparisons);
     } else if (task->purpose == Task::compare) {
@@ -420,7 +470,15 @@ void LinkagePanel::find_stroke(bool reuse) {
     stroke.clear();
     try {
         json q;
-        if (reuse) q = {{"frozen",stroke.retained}};
+        if (reuse && !stroke.route.empty()) {
+            const auto& pen=stroke.retained.at("marker");
+            q={{"route",stroke.route},{"marker",pen}};
+            stroke.manual_pen=true;
+            bar=pen.at("bar").get<int>();
+            fraction=pen.at("fraction").get<double>();
+            normal=pen.at("normal_mm").get<double>();
+            retrace();
+        } else if (reuse) q = {{"frozen",stroke.retained}};
         else {
             const auto split = stroke.split < 0 ? sketch.steps/2 : stroke.split;
             q = {{"travel_mm",stroke.travel},{"band_mm",stroke.width},
@@ -433,6 +491,15 @@ void LinkagePanel::find_stroke(bool reuse) {
         stroke.clear();
         stroke.error = e.what();
     }
+}
+
+void LinkagePanel::use_stroke_pen() {
+    const auto& marker=stroke.result.at("frozen").at("marker");
+    bar=marker.at("bar").get<int>();
+    fraction=marker.at("fraction").get<double>();
+    normal=marker.at("normal_mm").get<double>();
+    retrace();
+    select_page(Page::trace);
 }
 
 void LinkagePanel::display_stroke(json verified) {

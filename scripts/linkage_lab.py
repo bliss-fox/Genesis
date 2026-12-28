@@ -14,7 +14,7 @@ from time import monotonic
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "native/world/examples"
 ENGINE = ROOT / "build/world/world_release.exe"
-EXAMPLE_NAMES = ("ink", "start", "branch")
+EXAMPLE_NAMES = ("ink", "start", "branch", "relay")
 MAX_BYTES = 64 * 1024 * 1024
 
 
@@ -109,6 +109,20 @@ def target(data):
                   "insufficient_power", "target_evaluation")
 
 
+def portable_route(study, stroke):
+    """Only copy conditions and world geometry. Never pass along a bar or a conclusion."""
+    if "route" in stroke["question"]:
+        return stroke["question"]["route"]
+    if "search" not in stroke or "frozen" not in stroke:
+        return None
+    return {
+        "format": "genesis.linkage.route", "format_version": 1,
+        **select(stroke["frozen"], "center_mm", "direction_deg", "travel_mm", "band_mm"),
+        "through_us": stroke["search"]["through_us"], "end_us": study["samples"][-1]["time_us"],
+        **select(study["sketch"], "torque_nm", "damping_nm_s_per_rad", "gravity_y_m_s2"),
+    }
+
+
 def observation(study, times):
     result = select(study, "status", "diagnostic", "sample_count", "experiment_fingerprint", "sketch_fingerprint")
     result["simulation_status"] = study["status"]
@@ -131,7 +145,10 @@ def observation(study, times):
                             "pair_count": len(p["pairs"]), "first_pairs": p["pairs"][:8]}
     if "stroke" in m:
         s = m["stroke"]
-        stroke = select(s, "status", "diagnostic", "source", "question", "search", "frozen")
+        stroke = select(s, "status", "diagnostic", "source", "question", "search", "fit", "frozen")
+        route = portable_route(study, s)
+        if route:
+            result["route"] = route
         if "check" in s:
             c = s["check"]
             stroke["check"] = {k: v for k, v in c.items() if k != "passes"}
@@ -229,6 +246,8 @@ class Experiment:
         if self.study is not None:
             files["study.json"] = self.study
             files["sketch.json"] = self.study["sketch"]
+            if "route" in self.answer:
+                files["route.json"] = self.answer["route"]
         if self.comparison is not None:
             files["comparison.json"] = self.comparison
             files["sketch.json"] = self.comparison["sketch"]
@@ -255,7 +274,7 @@ class Lab:
         if name in EXAMPLE_NAMES:
             return document(EXAMPLES / f"linkage-{name}.json"), None
         if name != "selected" or self.selected is None:
-            raise ValueError("Use ink, start, branch or a selected document supplied at startup")
+            raise ValueError("Use ink, start, branch, relay or a selected document supplied at startup")
         if self.selected["format"] == "genesis.linkage":
             return self.selected, None
         review = engine_call("--revisit-linkage", self.selected, stop=stop)
@@ -307,7 +326,7 @@ class Lab:
                 answer["pen_test"] = {"status": "not_checked", "diagnostic": answer["diagnostic"]}
             else:
                 probe = {"pin": args["pin"], "offsets_mm": args["offsets_mm"], "frozen": stroke["frozen"],
-                         "slide": {"through_us": stroke["search"]["through_us"],
+                         "slide": {"through_us": answer["route"]["through_us"],
                                    "fraction_step": args.get("fraction_step", .0001),
                                    "each_side": args.get("each_side", 50)}}
                 study["stroke_test"] = engine_call("--challenge-linkage", sketch, question=probe, stop=stop)

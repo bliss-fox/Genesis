@@ -18,7 +18,7 @@ def obj(properties, required=()):
     return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
 
 
-STROKE = obj({
+SEARCH = obj({
     "travel_mm": {"type": "number", "minimum": .01, "maximum": 50000},
     "band_mm": {"type": "number", "minimum": .000001, "maximum": 10000, "description": "Full width."},
     "direction_deg": {"type": "number", "minimum": -360, "maximum": 360},
@@ -26,6 +26,16 @@ STROKE = obj({
 }, ("travel_mm", "band_mm", "direction_deg"))
 MARKER = obj({"bar": INDEX, "fraction": {**NUMBER, "minimum": -10, "maximum": 10},
               "normal_mm": {**NUMBER, "minimum": -10000, "maximum": 10000}}, ("bar", "fraction", "normal_mm"))
+ROUTE_FIELDS = {
+    "format": {"const": "genesis.linkage.route"}, "format_version": {"const": 1},
+    "center_mm": PAIR, "direction_deg": NUMBER, "travel_mm": NUMBER, "band_mm": NUMBER,
+    "through_us": INDEX, "end_us": INDEX, "torque_nm": NUMBER,
+    "damping_nm_s_per_rad": NUMBER, "gravity_y_m_s2": NUMBER,
+}
+ROUTE = obj(ROUTE_FIELDS, ROUTE_FIELDS)
+STROKE = {"type": "object", "description": "Search a corridor, or try an existing route on a new bar or given pen.",
+          "oneOf": [SEARCH, obj({"route": ROUTE, "bar": INDEX}, ("route", "bar")),
+                    obj({"route": ROUTE, "marker": MARKER}, ("route", "marker"))]}
 PARAMS = {
     "measurement": obj({"band_deg": PAIR, "from_us": INDEX, "tracer": MARKER, "stroke": STROKE}),
     "times_us": {"type": "array", "items": INDEX, "maxItems": 8,

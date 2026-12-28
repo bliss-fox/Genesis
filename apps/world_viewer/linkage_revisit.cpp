@@ -52,7 +52,20 @@ void LinkagePanel::restore(world::LinkageReview verified) {
     if (readings.contains("stroke")) {
         select_page(Page::stroke);
         const auto& q = readings.at("stroke").at("question");
-        const auto& spec = q.contains("frozen") ? q.at("frozen") : q;
+        if (q.contains("route")) {
+            accept_route(q.at("route"));
+            stroke.manual_pen=q.contains("marker");
+            if (stroke.manual_pen) {
+                const auto& marker=q.at("marker");
+                if (!readings.contains("tracer")) {
+                    bar=marker.at("bar").get<int>();
+                    fraction=marker.at("fraction").get<double>();
+                    normal=marker.at("normal_mm").get<double>();
+                    retrace();
+                }
+            } else stroke.route_bar=q.at("bar").get<int>();
+        }
+        const auto& spec = q.contains("route") ? q.at("route") : q.contains("frozen") ? q.at("frozen") : q;
         stroke.travel = spec.at("travel_mm").get<double>();
         stroke.direction = spec.at("direction_deg").get<double>();
         stroke.width = spec.at("band_mm").get<double>();

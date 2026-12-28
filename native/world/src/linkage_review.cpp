@@ -12,7 +12,7 @@ void require_same(const json& archived, const json& regenerated, std::string_vie
         throw std::invalid_argument(std::format("记录中的 {} 与本机复算不一致，未采用",label));
 }
 
-json reproduce_measurement(const LinkageRun& run, const json& readings) {
+json reproduce_measurement(const LinkageRun& run, const json& readings, std::stop_token stop) {
     fields(readings,{"tracer","passages","stroke"});
     json query = json::object();
     json invalid_time;
@@ -38,7 +38,7 @@ json reproduce_measurement(const LinkageRun& run, const json& readings) {
             }
         }
     }
-    auto regenerated = measure_linkage(run,query);
+    auto regenerated = measure_linkage(run,query,stop);
     if (!invalid_time.empty()) regenerated["passages"]=std::move(invalid_time);
     require_same(readings,regenerated,"measurement");
     return regenerated;
@@ -78,7 +78,7 @@ LinkageReview reproduce_linkage(const json& study, const LinkageProgress& progre
         require_same(samples.at(i),linkage_sample(run.frames[i]),std::format("samples[{}]",i));
     }
     if (study.contains("measurement"))
-        verified.measurement = reproduce_measurement(run,study.at("measurement"));
+        verified.measurement = reproduce_measurement(run,study.at("measurement"),stop);
     if (progress) progress(1,1+extra);
     if (test) {
         const auto& archived = study.at("stroke_test");
@@ -87,9 +87,9 @@ LinkageReview reproduce_linkage(const json& study, const LinkageProgress& progre
             question.at("frozen")!=verified.measurement.at("stroke").at("frozen"))
             throw std::invalid_argument("移点对照没有沿用原试验的笔位和通道");
         const auto& stroke=verified.measurement.at("stroke");
-        if (question.contains("slide") && stroke.contains("search") &&
+        if (question.contains("slide") && (stroke.contains("search") || stroke.at("question").contains("route")) &&
             question.at("slide").value("through_us",sketch.at("steps").get<int>()/2*sketch.at("step_us").get<int>())!=
-                stroke.at("search").at("through_us"))
+                linkage_route(run,stroke).at("through_us"))
             throw std::invalid_argument("通道和试移笔位须使用同一个时间分界");
         verified.stroke_test = challenge_linkage(sketch,question,[&](size_t done, size_t total) {
             if (progress) progress(1+done,1+total);

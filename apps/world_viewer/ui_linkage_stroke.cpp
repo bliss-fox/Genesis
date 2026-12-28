@@ -181,6 +181,55 @@ bool paired_step(const LinkagePanel& source) {
     return action(std::format("用 {} 微秒重算同一段",step).c_str(),false,-1);
 }
 
+void route_question(LinkagePanel& p) {
+    auto& d=p.stroke;
+    const auto& r=d.route;
+    const auto [x,y]=r.at("center_mm").get<world::PinXY>();
+    ImGui::SeparatorText("同一条通道  /  换台机器");
+    ImGui::TextColored(mint,"行程 %g mm   总宽 %g mm   %g°",d.travel,d.width,d.direction);
+    ImGui::Text("中心 (%.6g, %.6g) mm",x,y);
+    ImGui::Text("前 %g ms 选笔   观察至 %g ms",r.at("through_us").get<double>()*.001,
+        r.at("end_us").get<double>()*.001);
+    explain(std::format("扭矩 {:g} N·m，阻尼 {:g} N·m·s/rad，重力 {:g} m/s²",
+        r.at("torque_nm").get<double>(),r.at("damping_nm_s_per_rad").get<double>(),
+        r.at("gravity_y_m_s2").get<double>()));
+    if (!p.sketch.bars.empty()) {
+        const auto name=[&](int i) {
+            const auto [a,b]=p.sketch.bars.at(i);
+            return std::format("杆 {}{}",char('A'+a),char('A'+b));
+        };
+        if (ImGui::Checkbox("使用试读页当前的笔位",&d.manual_pen)) d.clear();
+        if (d.manual_pen) {
+            explain(std::format("{}   比例 {:.9g}   偏距 {:.9g} mm",name(p.bar),p.fraction,p.normal));
+        } else {
+            ImGui::SetNextItemWidth(8*em());
+            if (ImGui::BeginCombo("在哪根杆上找笔",name(d.route_bar).c_str())) {
+                for (int i=0; i<int(p.sketch.bars.size()); ++i)
+                    if (ImGui::Selectable(name(i).c_str(),i==d.route_bar)) {
+                        d.route_bar=i;
+                        d.clear();
+                    }
+                ImGui::EndCombo();
+            }
+        }
+        ImGui::BeginDisabled(!p.prepared);
+        if (action(d.manual_pen ? "锁定笔位，检查后段" : p.run.frames.empty() ?
+                   "试算并在这根杆上找笔" : "用已有读数找笔",true,-1)) {
+            try { p.start(LinkagePanel::Task::route); }
+            catch (const std::exception& e) { p.notice=e.what(); }
+        }
+        ImGui::EndDisabled();
+    }
+    if (d.result.contains("diagnostic")) explain(d.result.at("diagnostic").get<std::string>(),warm);
+    if (!d.error.empty()) explain(d.error,warm);
+    explain("通道的位置和方向固定。自动找笔只看前段。后段逐次检查，不用第二次经过修正笔位。");
+    if (ImGui::Button("退出这道题")) {
+        d.route=d.retained={};
+        d.clear();
+        p.notice.clear();
+    }
+}
+
 void question(LinkagePanel& p) {
     auto& d = p.stroke;
     ImGui::SeparatorText("能不能沿直线送一段？");
@@ -244,7 +293,8 @@ void summary(const LinkagePanel& p) {
 void draw_stroke_study(LinkagePanel& p) {
     auto& d = p.stroke;
     if (!d.result.contains("frozen")) {
-        question(p);
+        if (d.route.empty()) question(p);
+        else route_question(p);
         return;
     }
     const auto& r = d.result;
@@ -272,23 +322,38 @@ void draw_stroke_study(LinkagePanel& p) {
         const auto& s = r.at("search");
         ImGui::Text("%d 个笔位  ·  最长 %.3f mm",s.at("locations").get<int>(),s.at("best_travel_mm").get<double>());
         ImGui::TextColored(muted,"蓝色为发现段。只统计 %g ms 之后。",s.at("through_us").get<double>()*.001);
+    } else if (r.at("question").contains("route")) {
+        ImGui::TextColored(mint,"固定通道   只看 %g ms 之后",d.route.at("through_us").get<double>()*.001);
+        if (r.contains("fit")) {
+            const auto& fit=r.at("fit");
+            ImGui::TextDisabled("前段试 %d 次   含两侧帧峰值 %.6g mm",
+                fit.at("evaluations").get<int>(),fit.at("prefix_peak_mm").get<double>());
+        } else ImGui::TextDisabled("沿用给定笔位");
     } else ImGui::TextColored(warm,"从 %.3f ms 复查固定通道，未重新选线。",
         r.at("check").at("from_us").get<double>()*.001);
     if (r.contains("diagnostic")) explain(r.at("diagnostic").get<std::string>(),warm);
     observations(p);
+    if (ImGui::Button("在试读页用这支笔",{-1,0})) {
+        p.use_stroke_pen();
+        return;
+    }
+    if (!d.route.empty()) {
+        if (ImGui::Button("换根杆或换支笔")) d.clear();
+        else {
+            ImGui::SameLine();
+            if (ImGui::Button("退出这道题")) {
+                d.route=d.retained={};
+                d.clear();
+                p.notice.clear();
+            }
+        }
+        return;
+    }
     if (ImGui::Button("固定供下次复查")) {
         d.retained=r.at("frozen");
         p.notice="已固定。改动后，在直线页点「复查固定通道」。";
     }
     ImGui::SameLine();
-    if (ImGui::Button("移笔到这里")) {
-        const auto& marker=r.at("frozen").at("marker");
-        p.bar=marker.at("bar").get<int>();
-        p.fraction=marker.at("fraction").get<double>();
-        p.normal=marker.at("normal_mm").get<double>();
-        p.retrace();
-        p.select_page(LinkagePanel::Page::trace);
-    }
     if (ImGui::Button("换个条件再找")) d.clear();
     explain("虚拟笔没有质量，不校核实体安装与帧间运动。");
 }

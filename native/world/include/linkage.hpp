@@ -29,10 +29,16 @@ struct LinkageRun {
 LINKAGE_API View prepare_linkage(const nlohmann::json& sketch);
 LINKAGE_API LinkageRun run_linkage(const nlohmann::json& sketch, std::stop_token stop = {});
 LINKAGE_API nlohmann::json describe_linkage(const LinkageRun& run, bool include_samples);
-LINKAGE_API nlohmann::json measure_linkage(const LinkageRun& run, const nlohmann::json& query);
+LINKAGE_API nlohmann::json measure_linkage(const LinkageRun& run, const nlohmann::json& query,
+    std::stop_token stop = {});
 LINKAGE_API nlohmann::json measure_linkage_passages(
     const LinkageRun& run, double low_deg, double high_deg, std::int64_t from_us = 0);
-LINKAGE_API nlohmann::json measure_linkage_stroke(const LinkageRun& run, const nlohmann::json& question);
+LINKAGE_API nlohmann::json measure_linkage_stroke(const LinkageRun& run, const nlohmann::json& question,
+    std::stop_token stop = {});
+// A receiving sketch supplies its own bars and pen. The world corridor, time
+// window and applied conditions travel separately from the original machine.
+LINKAGE_API nlohmann::json linkage_route(const LinkageRun& run, const nlohmann::json& stroke);
+LINKAGE_API void validate_linkage_route(const nlohmann::json& sketch, const nlohmann::json& route);
 LINKAGE_API nlohmann::json observe_linkage_pen(const LinkageRun& run, const nlohmann::json& frozen,
     std::int64_t through_us);
 LINKAGE_API PinXY linkage_tracer(const LinkageFrame& frame, std::size_t bar, double fraction, double normal_mm);

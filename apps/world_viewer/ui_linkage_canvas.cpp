@@ -61,6 +61,12 @@ struct Canvas {
             }
         };
         for (const auto& a : p.sketch.points) include(a);
+        if (p.page==Page::stroke && !p.stroke.route.empty()) {
+            const auto xy=p.stroke.route.at("center_mm").get<Point>();
+            const double r=.5*std::hypot(p.stroke.travel,p.stroke.width);
+            include({xy[0]-r,xy[1]-r});
+            include({xy[0]+r,xy[1]+r});
+        }
         if (p.replay()) {
             for (const auto& f : p.run.frames) for (const auto& a : f.pins_mm) include(a);
             for (const auto& a : p.path()) include(a);
@@ -215,7 +221,7 @@ struct Canvas {
 
     void channel() const {
         const auto& r = p.stroke.result;
-        const auto& f = r.at("frozen");
+        const auto& f = r.contains("frozen") ? r.at("frozen") : p.stroke.route;
         const double a = f.at("direction_deg").get<double>()*std::numbers::pi/180;
         const double length = .5*f.at("travel_mm").get<double>();
         const double width = .5*f.at("band_mm").get<double>();
@@ -229,6 +235,7 @@ struct Canvas {
             const double tag = width + em*.55/p.scale;
             draw->AddLine(pt(x,-tag),pt(x,tag),amber,2.2f);
         }
+        if (!r.contains("frozen")) return;
         const auto i = p.stroke.selected_pass;
         const auto& passes = r.at("check").at("passes");
         if (i >= 0 && passes.empty()) return;
@@ -304,6 +311,7 @@ struct Canvas {
             draw->AddText({v.x+em,v.y-em*.5f},coral,"候选");
         }
         for (int i = 0; i < static_cast<int>(s.points.size()); ++i) point(i,hit);
+        if (line_mode && active_bar<0 && !p.stroke.route.empty()) channel();
         if (p.replay() && active_bar >= 0) {
             const auto& [a,b] = p.run.frames[p.cursor].bars_mm[active_bar];
             const auto pos = screen(p.path()[p.cursor]);

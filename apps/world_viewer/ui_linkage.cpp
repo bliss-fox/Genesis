@@ -192,6 +192,10 @@ bool Client::confirm_linkage_replace() {
 
 bool Client::load_linkage_file(const fs::path& source) {
     auto doc = world::parse_strict_json(world::read_document(source));
+    if (doc.is_object() && doc.value("format","")=="genesis.linkage.route") {
+        linkage.accept_route(std::move(doc));
+        return true;
+    }
     const bool study = doc.is_object() && doc.value("format","")=="genesis.linkage.study";
     // Validate the input before offering to replace anything. Study claims
     // are then verified on a background worker before replacing the panel.
@@ -255,7 +259,7 @@ void Client::draw_linkage() {
     ImGui::SameLine();
     try {
         if (ImGui::Button("打开") || (!p.job && ctrl && ImGui::IsKeyPressed(ImGuiKey_O,false))) {
-            if (auto file = choose_handoff_file(false,L"",L"打开连杆草图或复查试验记录")) load_linkage_file(*file);
+            if (auto file = choose_handoff_file(false,L"",L"打开连杆草图、试验记录或独立通道")) load_linkage_file(*file);
         }
     } catch (const std::exception& e) { p.notice = e.what(); }
     ImGui::SameLine();
@@ -269,6 +273,12 @@ void Client::draw_linkage() {
                 {"起步   /   每次都一样快吗？","linkage-start.json"},
                 {"分叉   /   关掉电机，让它落下","linkage-branch.json"}}}) {
                 if (ImGui::MenuItem(name)) load_linkage_file(exe_dir/"examples"/filename);
+            }
+            if (ImGui::MenuItem("接力   /   同一通道，换台机器") &&
+                load_linkage_file(exe_dir/"examples"/"linkage-relay.json")) {
+                load_linkage_file(exe_dir/"examples"/"linkage-route.json");
+                p.stroke.delta={.2,0};
+                p.notice="与画笔示例相比，只将 C 向左移了 10 mm。";
             }
         } catch (const std::exception& e) { p.notice = e.what(); }
         ImGui::EndPopup();
@@ -334,7 +344,8 @@ void Client::draw_linkage() {
     if (p.job) {
         const auto total = p.job->total.load(), done = p.job->progress.load();
         ImGui::TextColored(mint,"%s",p.job->purpose == LinkagePanel::Task::solve ? "求解运动并复核半步误差…" :
-            p.job->purpose == LinkagePanel::Task::revisit ? "正在复算记录并逐帧核对…" : "按同一工况逐项复算…");
+            p.job->purpose == LinkagePanel::Task::revisit ? "正在复算记录并逐帧核对…" :
+            p.job->purpose == LinkagePanel::Task::route ? "核对工况，复查同一条通道…" : "按同一工况逐项复算…");
         ImGui::ProgressBar(total ? float(done)/float(total) : -float(ImGui::GetTime()),{-1,0},
             total ? std::format("{} / {}",done,total).c_str() : "Chrono");
     }
@@ -352,7 +363,26 @@ void Client::draw_linkage() {
     ImGui::BeginDisabled(bool(p.job));
     if (p.page == Page::draw) fields(p);
     else if (p.page == Page::trace) draw_linkage_readings(p);
-    else if (p.page == Page::stroke) draw_stroke_study(p);
+    else if (p.page == Page::stroke) {
+        draw_stroke_study(p);
+        const auto& r=p.stroke.result;
+        if (!p.job && !r.contains("frozen") && p.stroke.route.empty() && ImGui::Button("从文件接手一条通道",{-1,0})) {
+            try {
+                if (auto file=choose_handoff_file(false,L"",L"接手独立通道"))
+                    p.accept_route(world::parse_strict_json(world::read_document(*file)));
+            } catch (const std::exception& e) { p.notice=e.what(); }
+        }
+        if (!p.job && r.contains("frozen") && r.contains("search") &&
+            ImGui::Button("只导出这道题  ·  不含机器",{-1,0})) {
+            try {
+                auto route=world::linkage_route(p.run,r);
+                if (auto file=choose_handoff_file(true,L"linkage.route.json",L"只保存世界通道、时间和动力条件")) {
+                    world::save_json_document_atomic(*file,route);
+                    p.notice="已保存通道。对方可以用另一张草图打开这道题。";
+                }
+            } catch (const std::exception& e) { p.notice=e.what(); }
+        }
+    }
     else if (p.page == Page::compare) draw_linkage_experiment(p);
     else draw_linkage_bom(p);
     if (p.replay() || (p.page == Page::compare && !p.comparisons.empty())) {

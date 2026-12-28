@@ -32,7 +32,7 @@ struct LinkageSketch {
 };
 
 struct LinkageJob {
-    enum class Purpose { solve, compare, sensitivity, recheck, revisit };
+    enum class Purpose { solve, compare, sensitivity, recheck, revisit, route };
     std::atomic_size_t progress{}, total{};
     std::atomic_bool done{};
     Purpose purpose = Purpose::solve;
@@ -51,6 +51,9 @@ struct StrokeStudy {
     bool finer{};
     world::PinXY delta{.05,0};
     nlohmann::json result, retained, tested;
+    nlohmann::json route;
+    int route_bar{};
+    bool manual_pen{};
     std::vector<world::PinXY> ink;
     std::string error;
     void clear();
@@ -102,6 +105,8 @@ struct LinkagePanel {
     bool replay() const { return (page == Page::trace || page == Page::stroke) && !run.frames.empty(); }
     const std::vector<Point>& path() const { return page == Page::stroke ? stroke.ink : ink; }
     void find_stroke(bool reuse);
+    void accept_route(nlohmann::json route);
+    void use_stroke_pen();
     void display_stroke(nlohmann::json verified);
     void focus_stroke(int pass);
     void inspect_move(int index);

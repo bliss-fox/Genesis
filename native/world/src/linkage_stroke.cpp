@@ -142,7 +142,9 @@ json verify(std::span<const LinkageFrame> frames, Index start, const Direction& 
 }
 } // namespace
 
-json measure_linkage_stroke(const LinkageRun& run, const json& q) {
+json measure_linkage_stroke(const LinkageRun& run, const json& q, std::stop_token stop) {
+    if (stop.stop_requested()) throw Cancelled{};
+    if (q.contains("route")) return measure_transferred_route(run,q,stop);
     const auto& sketch = run.report.at("sketch");
     const auto& bars = sketch.at("bars");
     const auto steps = sketch.at("steps").get<Index>();
@@ -209,6 +211,70 @@ json measure_linkage_stroke(const LinkageRun& run, const json& q) {
     result["check"]=check;
     result["status"]=check.at("status");
     if (check.contains("diagnostic")) result["diagnostic"]=check.at("diagnostic");
+    return result;
+}
+
+// Fit to the first full departure in a disjoint prefix. The fixed world
+// centre never follows the pen. Both guard samples must still move forward.
+json fit_route_marker(const LinkageRun& run, const json& route, Index bar, std::stop_token stop) {
+    const auto& sketch=run.report.at("sketch");
+    const auto through=route.at("through_us").get<std::int64_t>();
+    const auto split=static_cast<Index>(through/sketch.at("step_us").get<std::int64_t>());
+    const auto frames=std::span(run.frames).first(split+1);
+    const Direction dir(route);
+    const auto center=coordinates<2>(route.at("center_mm"),"center_mm");
+    const auto v0=dir.project(center)[1];
+    const double half=sketch.at("width_mm").get<double>()*.5;
+    struct Trial {
+        int along{}, normal{};
+        Index begin{}, end{};
+        double peak=std::numeric_limits<double>::infinity();
+    } best;
+    int count=0, eligible=0;
+    const auto marker=[&](int along, int normal) -> Marker {
+        return {bar,along/100000.,normal/8000.*half};
+    };
+    const auto inspect=[&](int along,int normal) {
+        if (stop.stop_requested()) throw Cancelled{};
+        if (along<0 || along>100000 || normal < -8000 || normal>8000) return;
+        ++count;
+        const auto pen=marker(along,normal);
+        const auto check=verify(frames,0,dir,pen,center,true);
+        if (check.at("passes").empty()) return;
+        const auto& pass=check.at("passes").front();
+        if (pass.at("status")!="inside" && pass.at("status")!="outside") return;
+        const Index a=pass.at("start_us").get<Index>()/sketch.at("step_us").get<Index>();
+        const Index b=pass.at("end_us").get<Index>()/sketch.at("step_us").get<Index>();
+        if (!a || b>=split) return;
+        const auto prev=dir.project(pen.position(frames[a-1]));
+        const auto next=dir.project(pen.position(frames[b+1]));
+        if (prev[0]>dir.project(pen.position(frames[a]))[0] ||
+            next[0]<dir.project(pen.position(frames[b]))[0]) return;
+        ++eligible;
+        const auto peak=std::max({pass.at("max_offset_mm").get<double>(),
+                                  std::abs(prev[1]-v0),std::abs(next[1]-v0)});
+        if (peak<best.peak) best={along,normal,a-1,b+1,peak};
+    };
+    for (int f=0; f<=100; ++f)
+        for (int n=-8; n<=8; ++n) inspect(f*1000,n*1000);
+    if (eligible) {
+        for (int stride : {100,10,1}) {
+            const auto seed=best;
+            for (int u=-10; u<=10; ++u)
+                for (int v=-10; v<=10; ++v)
+                    if (u || v) inspect(seed.along+stride*u,seed.normal+stride*v);
+        }
+    }
+    json result{{"status",eligible ? "selected" : "not_checked"},{"through_us",through},
+                {"evaluations",count},{"eligible",eligible},{"rule","first_pass_with_neighbors"}};
+    if (!eligible) {
+        result["diagnostic"]="所选杆的前段网格上未发现两端可多看一帧的完整行程。可换杆或给定笔位";
+        return result;
+    }
+    result["marker"]=marker(best.along,best.normal).document();
+    result["start_us"]=frames[best.begin].time_us;
+    result["end_us"]=frames[best.end].time_us;
+    result["prefix_peak_mm"]=best.peak;
     return result;
 }
 

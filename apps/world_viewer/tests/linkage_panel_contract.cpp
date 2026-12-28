@@ -307,6 +307,62 @@ void check_jobs(LinkagePanel& p, const fs::path& folder, const fs::path& output)
     p.load(ink);
     require(p.stroke.retained.empty(),"a different drawing inherited the last pen");
 }
+void check_same_route(LinkagePanel& p, const fs::path& folder) {
+    const auto read=[&](const char* file){return world::parse_strict_json(world::read_document(folder/file));};
+    const auto route=read("linkage-route.json");
+    const auto relay=read("linkage-relay.json");
+    p.load(read("linkage-ink.json"));
+    p.select_page(LinkagePanel::Page::stroke);
+    p.start();
+    wait_for(p);
+    require(world::linkage_route(p.run,p.stroke.result)==route,"wrong portable question exported");
+    auto wrong=route;
+    wrong["end_us"]=1300400;
+    rejects([&]{p.accept_route(wrong);});
+    require(p.stroke.result.contains("search"),"invalid route replaced an existing reading");
+    p.load(relay);
+    p.accept_route(route);
+    canvas_frame(p,325,210);
+    require(p.page==LinkagePanel::Page::stroke && !p.dirty() && p.stroke.route_bar==1,
+            "receiving a question changed the drawing");
+    p.start();
+    wait_for(p);
+    require(p.stroke.result.at("source")=="route_fit" &&
+            p.stroke.result.at("check").at("inside_count")==2 && p.sketch.document()==relay,
+            "the second sketch did not use the same route");
+    const auto study=p.study();
+    const auto original=p.run.report.at("experiment_fingerprint");
+    p.start();
+    p.cancel();
+    wait_for(p);
+    require(p.study()==study,"cancelled measurement changed the original");
+    p.load(study);
+    wait_for(p);
+    require(p.stroke.route==route && p.stroke.result.at("fit")==study.at("measurement").at("stroke").at("fit"),
+            "the transferred observation was not verified on reopen");
+    p.use_stroke_pen();
+    require(p.page==LinkagePanel::Page::trace && p.ink==p.stroke.ink && !p.dirty(),
+            "free tracer did not follow the selected pen");
+    p.select_page(LinkagePanel::Page::stroke);
+    p.stroke.clear();
+    p.stroke.manual_pen=true;
+    p.start();
+    wait_for(p);
+    require(p.stroke.result.at("source")=="route_marker" && p.run.report.at("experiment_fingerprint")==original &&
+            p.stroke.result.at("check")==study.at("measurement").at("stroke").at("check"),
+            "explicit pen did not reproduce the fitted pen");
+    p.fraction=.4;
+    p.retrace();
+    const auto independent=p.study();
+    p.load(independent);
+    wait_for(p);
+    p.start();
+    wait_for(p);
+    require(p.study()==independent && p.fraction==.4,
+            "repeating a measurement silently used the free tracer");
+    p.load(read("linkage-ink.json"));
+    require(p.stroke.route.empty(),"a separate drawing inherited a question");
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) try {
@@ -321,6 +377,7 @@ int wmain(int argc, wchar_t** argv) try {
     check_first_sheet();
     check_editing(panel);
     check_jobs(panel,argv[1],argv[2]);
+    check_same_route(panel,argv[1]);
     ImGui::DestroyContext();
     std::cout << R"({"ok":true})";
     return 0;
