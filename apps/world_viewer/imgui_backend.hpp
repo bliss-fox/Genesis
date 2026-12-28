@@ -39,6 +39,7 @@ private:
     bool initialized_ = false;
     HWND hwnd_ = nullptr;
     wi::graphics::GraphicsDevice* device_ = nullptr;
+    ImVector<ImWchar> glyph_ranges_; // ImGui retains the range data with its font configuration.
     wi::graphics::Shader vs_;
     wi::graphics::Shader ps_;
     wi::graphics::InputLayout input_layout_;

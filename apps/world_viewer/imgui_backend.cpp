@@ -77,7 +77,11 @@ bool ImGuiWickedBackend::init(HWND hwnd, wi::graphics::GraphicsDevice* device,
     if (!cjk_path.empty()) {
         const auto u8 = cjk_path.u8string();
         std::string utf8_path(reinterpret_cast<const char*>(u8.data()), u8.size());
-        io.Fonts->AddFontFromFileTTF(utf8_path.c_str(), font_px, &fcfg, io.Fonts->GetGlyphRangesChineseFull());
+        ImFontGlyphRangesBuilder ranges;
+        ranges.AddRanges(io.Fonts->GetGlyphRangesChineseFull());
+        ranges.AddChar(0x2192); // Right arrow used in PLC transition diagnostics.
+        ranges.BuildRanges(&glyph_ranges_);
+        io.Fonts->AddFontFromFileTTF(utf8_path.c_str(), font_px, &fcfg, glyph_ranges_.Data);
     } else {
         io.Fonts->AddFontDefault(&fcfg);
     }
