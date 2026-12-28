@@ -11,6 +11,8 @@ C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0
 
 **Can the pen travel straight for 30 mm?** Pick a pen position using the first half of the recording. Check it on later samples and replay what happens when support D moves by 0.05 mm.
 
+**把试验交给另一个人。** 导出全部读数，对方从空白工作台点「草图 / 试验记录」。应用核对原题和每一帧，再让对方换笔、换角区、量一段你没打算量的运动。[重开一份记录](docs/LINKAGE.md#revisit)
+
 **如果一台机器没能完成你给它的任务，你愿意再看它运行一次吗？**<br>
 *If a machine failed the task you set it, would you watch it run one more time?*
 

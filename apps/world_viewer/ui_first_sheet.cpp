@@ -71,10 +71,11 @@ bool Client::draw_first_sheet() {
     const float half = (ImGui::GetContentRegionAvail().x-gap)*.5f;
     if (ImGui::Button("打开作品",{half,0})) request_open_work(main_hwnd);
     ImGui::SameLine();
-    if (ImGui::Button("打开草图",{half,0})) {
+    if (ImGui::Button("草图 / 试验记录",{half,0})) {
         try {
-            if (auto file = choose_handoff_file(false,L"",L"打开连杆草图"))
+            if (auto file = choose_handoff_file(false,L"",L"打开连杆草图或复查试验记录")) {
                 if (load_linkage_file(*file)) open_linkage();
+            }
         } catch (const std::exception& e) { show_notice(e.what(),6000); }
     }
     ImGui::Spacing();

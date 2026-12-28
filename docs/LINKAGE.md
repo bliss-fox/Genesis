@@ -76,3 +76,27 @@ $x = ".\native\world\examples"
 2. 每根杆沿长边从 0 到 1 每隔 0.05 取一个比例，沿左法向从负半宽到正半宽均分 4 段。前进投影须不减，横向极差不超过总宽。取最长片段的中心，截取指定长度，横向中心取两极值中点。未找到时保留最大长度和诊断，不能判定所有笔位都不行。
 3. 复制输出的 `measurement.stroke.frozen` 整个对象作为 `stroke.frozen`，可加 `stroke.from_us` 指定复查起点，默认从头开始。端点顺序必须保持一致。每次从入口前最后一帧量到出口首帧，至少 8 个间隔。查看 `check.passes` 中的 `inside`、`outside`、`reversed` 和 `not_checked`，不要把已测量理解为全部留在带内。
 4. 也可把同一对象放在移点问题顶层 `frozen`，其余只给 `pin` 和 `offsets_mm`。传给 `--challenge-linkage`。步长须为偶数微秒，至多 10000 步、60000 个杆步。查阅每一行的 `observation`、`finding` 及两种步长的 `first` 或诊断。首次不完整或两次判断不一致则未检。对照完成不表示设计通过。
+
+<a id="revisit"></a>
+## 下一位观察者要看什么？
+
+从「试读」或「直线」点「导出全部读数和笔迹」。把这个完整的 `.json` 文件交给另一个人就够了。对方从启动页「草图 / 试验记录」或连杆界面 Ctrl+O 打开。也可传给 `Genesis.exe --linkage`。
+
+应用先从原始草图重新试算，在临时副本里逐帧核对。若记录含两种步长、三个位置的对照，还会再跑六次。界面显示进度，可取消。只有全部一致才替换当前草图。换笔、换角度、调整计时起点或再问一个直线问题直接读取本轮帧。若要保留最初的问题，把新记录另存为另一文件。
+
+以下示例让第一位观察者只问往返时间，下一位观察者在同一台机器上找一段直线。
+
+```powershell
+$w = ".\build\world\world_release.exe"
+$x = ".\native\world\examples"
+$review = & $w --linkage "$x\linkage-ink.json" --samples --measure "$x\linkage-measure.json" |
+    & $w --revisit-linkage - --measure "$x\linkage-stroke.json" | ConvertFrom-Json
+$review.status
+$review.original_evaluation.target_status
+$review.previous_measurement.passages.pairs
+$review.measurement.stroke.check.passes
+```
+
+- 只需验证文件时，运行 `--revisit-linkage <记录路径>`。输出 `genesis.linkage.review` v1。可用 `--measure` 提出新的只读问题。旧读数和旧对照分别在 `previous_measurement`、`previous_stroke_test`，新问题在 `measurement`。
+- `reproduced` 表示本机重新得到同样的记录。原始目标、物理校核、动力状态和每个问题各自判定。原目标可能失败，观察也可能未检。核对失败返回非零、`not_checked` 和诊断。直接查看点、线、帧时以重新计算的数据为准。
+- 需要完整记录和同一数值环境。只含摘要、丢帧、改写读数、缺少问题条件或版本差异导致数值不一致时会拒绝。不把整数时戳改成浮点数，不用表格软件重新保存原件。单个文档上限 64 MiB。复现不能证明文件出自谁。详见 [ADR-042](DECISIONS.md#adr-042)。

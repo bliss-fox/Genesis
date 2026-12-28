@@ -191,11 +191,13 @@ bool Client::confirm_linkage_replace() {
 }
 
 bool Client::load_linkage_file(const fs::path& source) {
-    const auto doc = world::parse_strict_json(world::read_document(source));
-    // Validate before offering to replace anything.
-    const auto checked = LinkageSketch::read(doc);
+    auto doc = world::parse_strict_json(world::read_document(source));
+    const bool study = doc.is_object() && doc.value("format","")=="genesis.linkage.study";
+    // Validate the input before offering to replace anything. Study claims
+    // are then verified on a background worker before replacing the panel.
+    (void)LinkageSketch::read(study ? doc.at("sketch") : doc);
     if (!confirm_linkage_replace()) return false;
-    linkage.load(checked.document());
+    linkage.load(std::move(doc));
     return true;
 }
 
@@ -253,7 +255,7 @@ void Client::draw_linkage() {
     ImGui::SameLine();
     try {
         if (ImGui::Button("打开") || (!p.job && ctrl && ImGui::IsKeyPressed(ImGuiKey_O,false))) {
-            if (auto file = choose_handoff_file(false,L"",L"打开连杆草图")) load_linkage_file(*file);
+            if (auto file = choose_handoff_file(false,L"",L"打开连杆草图或复查试验记录")) load_linkage_file(*file);
         }
     } catch (const std::exception& e) { p.notice = e.what(); }
     ImGui::SameLine();
@@ -331,7 +333,8 @@ void Client::draw_linkage() {
     ImGui::EndDisabled();
     if (p.job) {
         const auto total = p.job->total.load(), done = p.job->progress.load();
-        ImGui::TextColored(mint,"%s",p.job->purpose == LinkagePanel::Task::solve ? "求解运动并复核半步误差…" : "按同一工况逐项复算…");
+        ImGui::TextColored(mint,"%s",p.job->purpose == LinkagePanel::Task::solve ? "求解运动并复核半步误差…" :
+            p.job->purpose == LinkagePanel::Task::revisit ? "正在复算记录并逐帧核对…" : "按同一工况逐项复算…");
         ImGui::ProgressBar(total ? float(done)/float(total) : -float(ImGui::GetTime()),{-1,0},
             total ? std::format("{} / {}",done,total).c_str() : "Chrono");
     }

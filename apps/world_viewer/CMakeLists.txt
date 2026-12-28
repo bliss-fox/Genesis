@@ -54,7 +54,8 @@ target_include_directories(viewer_handoff_contract SYSTEM PRIVATE "${repo}/build
 target_link_libraries(viewer_handoff_contract PRIVATE "${world}/world.lib")
 
 # Exercise native input, undo, measurement, cancellation and isolated comparisons.
-add_executable(viewer_linkage_contract tests/linkage_panel_contract.cpp linkage_panel.cpp ui_linkage_canvas.cpp)
+add_executable(viewer_linkage_contract tests/linkage_panel_contract.cpp linkage_panel.cpp linkage_revisit.cpp
+    ui_linkage_canvas.cpp)
 target_compile_features(viewer_linkage_contract PRIVATE cxx_std_20)
 target_compile_options(viewer_linkage_contract PRIVATE /utf-8 /W4 /permissive- /external:anglebrackets /external:W0)
 target_include_directories(viewer_linkage_contract PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${repo}/native/world/include")

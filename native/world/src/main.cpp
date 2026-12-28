@@ -114,6 +114,7 @@ int wmain(int argc, wchar_t** argv) {
                 "--export-stl <in.json> <out.stl> [--ascii] | --compile-part <part.json> | "
                 "--save-work <in.json> <out.json> [--work-id <id>] | --load-work <work.json> | "
                 "--linkage <sketch.json | -> [--samples] [--measure <question.json>] | "
+                "--revisit-linkage <study.json | -> [--measure <new-question.json>] | "
                 "--challenge-linkage <sketch.json | -> <probe.json> | "
                 "--study-handoff <assembly.json> <questions-or-study.json> [part-id] | "
                 "--review-handoff <assembly.json> <questions-or-study.json> <observations.json> [--instrument <file>] | "
@@ -234,6 +235,23 @@ int wmain(int argc, wchar_t** argv) {
             if (argc != 4) throw std::invalid_argument("--challenge-linkage <sketch.json | -> <probe.json>");
             const auto sketch = world::parse_strict_json(read_input_arg(argv[2]));
             result = world::challenge_linkage(sketch, world::parse_strict_json(read_input_arg(argv[3])));
+        } else if (cmd == L"--revisit-linkage") {
+            if ((argc != 3 && argc != 5) || (argc == 5 && std::wstring_view(argv[3])!=L"--measure"))
+                throw std::invalid_argument("--revisit-linkage <study.json | -> [--measure <new-question.json>]");
+            json question;
+            if (argc==5) {
+                question=world::parse_strict_json(read_input_arg(argv[4]));
+                if (!question.is_object() || question.empty()) throw std::invalid_argument("需要连杆测量问题");
+            }
+            const auto review=world::reproduce_linkage(world::parse_strict_json(read_input_arg(argv[2])));
+            const auto& report=review.run.report;
+            result={{"format","genesis.linkage.review"},{"format_version",1},{"status","reproduced"},
+                {"sample_count",review.run.frames.size()},{"sketch_fingerprint",report.at("sketch_fingerprint")},
+                {"experiment_fingerprint",report.at("experiment_fingerprint")},
+                {"original_evaluation",report.at("original_evaluation")}};
+            if (!review.measurement.empty()) result["previous_measurement"]=review.measurement;
+            if (!review.stroke_test.empty()) result["previous_stroke_test"]=review.stroke_test;
+            if (argc==5) result["measurement"]=world::measure_linkage(review.run,question);
         } else if (cmd == L"--linkage") {
             if (argc < 3) throw std::invalid_argument("--linkage <sketch.json | -> [--samples] [--measure <question.json>]");
             bool samples = false;
@@ -348,6 +366,7 @@ int wmain(int argc, wchar_t** argv) {
                   {"trajectory", {{"status", "incomplete"}}},
                   {"diagnostic", error.what()}};
         if (argc > 1 && (std::wstring_view(argv[1]) == L"--linkage" ||
+                         std::wstring_view(argv[1]) == L"--revisit-linkage" ||
                          std::wstring_view(argv[1]) == L"--challenge-linkage" ||
                          std::wstring_view(argv[1]) == L"--study-handoff" ||
                          std::wstring_view(argv[1]) == L"--probe-handoff" ||

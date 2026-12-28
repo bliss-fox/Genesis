@@ -38,5 +38,14 @@ using LinkageProgress = std::function<void(std::size_t completed, std::size_t to
 LINKAGE_API nlohmann::json challenge_linkage(const nlohmann::json& sketch, const nlohmann::json& probe,
     const LinkageProgress& progress = {}, std::stop_token stop = {});
 
+// Return only regenerated data, never observations copied from an untrusted
+// file. The caller decides if/when to publish the new trial.
+struct LinkageReview {
+    LinkageRun run;
+    nlohmann::json measurement, stroke_test;
+};
+LINKAGE_API LinkageReview reproduce_linkage(const nlohmann::json& study,
+    const LinkageProgress& progress = {}, std::stop_token stop = {});
+
 #undef LINKAGE_API
 } // namespace world

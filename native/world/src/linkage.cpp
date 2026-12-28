@@ -1,7 +1,7 @@
 // Compile a graph drawn in the XY plane into ordinary parts and revolute
 // connections. No named machine, kinematic prescription or special solver.
 #include "experiment_internal.hpp"
-#include "linkage.hpp"
+#include "linkage_internal.hpp"
 
 namespace world {
 namespace {
@@ -277,16 +277,18 @@ LinkageRun run_linkage(const json& s, std::stop_token stop) {
     return result;
 }
 
+json linkage_sample(const LinkageFrame& frame) {
+    return {{"time_us", frame.time_us}, {"input_deg", frame.input_deg},
+        {"output_deg", frame.output_deg}, {"output_rad_s", frame.output_rad_s},
+        {"input_j", frame.input_j}, {"absorbed_j", frame.absorbed_j},
+        {"pins_mm", frame.pins_mm}, {"bars_mm", frame.bars_mm}};
+}
+
 json describe_linkage(const LinkageRun& run, bool include_samples) {
     auto report = run.report;
     if (include_samples) {
         auto& samples = report["samples"] = json::array();
-        for (const auto& frame : run.frames) {
-            samples.push_back({{"time_us", frame.time_us}, {"input_deg", frame.input_deg},
-                {"output_deg", frame.output_deg}, {"output_rad_s", frame.output_rad_s},
-                {"input_j", frame.input_j}, {"absorbed_j", frame.absorbed_j},
-                {"pins_mm", frame.pins_mm}, {"bars_mm", frame.bars_mm}});
-        }
+        for (const auto& frame : run.frames) samples.push_back(linkage_sample(frame));
     }
     return report;
 }

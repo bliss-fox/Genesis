@@ -69,6 +69,14 @@ void check_first_sheet() {
     p.from=p.sketch.steps;
     p.measure();
     require(!p.suggested_band && p.timing.at("status")=="not_checked","suggestion crossed the cutoff");
+    p.low=45;
+    p.high=15;
+    p.measure();
+    const auto invalid = p.study();
+    p.load(invalid);
+    wait_for(p);
+    require(p.low==45 && p.high==15 && !p.timing_error.empty() && p.study()==invalid,
+            "invalid angle bounds were silently replaced when reopening");
 }
 
 void check_editing(LinkagePanel& p) {
@@ -112,6 +120,37 @@ void check_editing(LinkagePanel& p) {
         rejects([&] { p.load(bad); });
         require(p.sketch.document()==partial,"bad import clobbered open drawing");
     }
+}
+
+void check_reopening(const json& source) {
+    LinkagePanel p;
+    p.connect({20,10},-1);
+    const auto old = p.sketch;
+    const auto old_undo = p.undo.size();
+    p.load(source);
+    require(p.sketch==old && p.dirty(),"unverified sketch replaced the open draft");
+    p.cancel();
+    wait_for(p);
+    require(p.sketch==old && p.dirty() && p.undo.size()==old_undo && !p.notice.empty(),
+            "cancelling an import lost the draft");
+    auto corrupt = source;
+    corrupt.at("samples").at(20).at("output_deg")=-123.;
+    p.load(std::move(corrupt));
+    wait_for(p);
+    require(p.sketch==old && p.dirty() && p.undo.size()==old_undo &&
+            p.notice.find("samples[20]")!=std::string::npos,"corrupt sample published");
+    p.load(source);
+    wait_for(p);
+    require(!p.dirty() && p.undo.empty() && p.replay() && !p.playing && p.stroke.show_test &&
+            p.study()==source,"desktop did not reproduce all trial fields");
+    p.low=-1;
+    p.high=30;
+    p.measure();
+    const auto after = p.study();
+    require(after.at("measurement").at("passages").at("pairs").size()==2 &&
+            after.at("samples")==source.at("samples") &&
+            after.at("original_evaluation")==source.at("original_evaluation"),
+            "a new question altered the original run");
 }
 
 void check_jobs(LinkagePanel& p, const fs::path& folder, const fs::path& output) {
@@ -185,6 +224,7 @@ void check_jobs(LinkagePanel& p, const fs::path& folder, const fs::path& output)
     p.start(LinkagePanel::Task::sensitivity);
     wait_for(p);
     const auto readings = p.study();
+    check_reopening(readings);
     const auto& tested = readings.at("stroke_test");
     require(tested.at("status")=="completed" && tested.at("moves").at(0).at("finding")=="counterexample" &&
             tested.at("moves").at(1).at("finding")=="inside_again" &&

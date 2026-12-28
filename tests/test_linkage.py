@@ -1,5 +1,6 @@
 """From arbitrary pin graphs to independent dynamics and comparable observations."""
 
+from copy import deepcopy
 from decimal import Decimal
 import json
 import math
@@ -402,3 +403,68 @@ def test_desktop_canvas_and_worker(study, tmp_path):
     assert report["samples"] == study["samples"]
     assert report["measurement"]["tracer"] != study["measurement"]["tracer"]
     assert report["measurement"]["passages"] == study["measurement"]["passages"]
+
+
+def test_revisit_preserves_the_evidence_and_changes_only_the_question(study, tmp_path):
+    q = {"band_deg": [-1, 30], "tracer": {"bar": 0, "fraction": .25, "normal_mm": 10}}
+    result = cli(study, "--measure", question(tmp_path, q), mode="--revisit-linkage")
+    assert result["format"] == "genesis.linkage.review" and result["status"] == "reproduced"
+    assert result["sample_count"] == len(study["samples"])
+    assert result["previous_measurement"] == study["measurement"]
+    assert result["original_evaluation"] == study["original_evaluation"]
+    assert result["original_evaluation"]["target_status"] == "failed"
+    assert result["measurement"]["tracer"]["marker"] == q["tracer"]
+    assert len(result["measurement"]["passages"]["pairs"]) == 2
+    assert result["measurement"] == cli(example(), "--measure", question(tmp_path, q))["measurement"]
+
+
+@pytest.fixture(scope="module")
+def short_study():
+    return cli(dict(example(), steps=100), "--samples", "--measure", EXAMPLES / "linkage-measure.json")
+
+
+@pytest.mark.parametrize(("path", "replacement"), [
+    (("samples",), []),
+    (("samples", -1, "time_us"), 39999),
+    (("samples", -1, "time_us"), 40000.0),
+    (("samples", -1, "bars_mm", 0, 1, 0), 1234.567),
+    (("samples", -1, "input_j"), -1),
+    (("sketch", "min_swing_deg"), 1),
+    (("original_evaluation", "target_status"), "passed"),
+    (("bom", "example", "groups", 0, "rows", 0, "planned_qty"), 0),
+    (("measurement", "tracer", "samples", 0, "xy_mm", 0), -99),
+    (("trust",), True),
+    (("samples",), None),
+    (("format_version",), 1.0),
+    (("status",), "cancelled"),
+    (("stroke_test",), {"probe": {"offsets_mm": [[1, 0]], "frozen": {}}}),
+])
+def test_revisit_never_accepts_an_inconsistent_export(short_study, path, replacement):
+    s = deepcopy(short_study)
+    parent = s
+    for key in path[:-1]:
+        parent = parent[key]
+    if replacement is None:
+        del parent[path[-1]]
+    else:
+        parent[path[-1]] = replacement
+    result = cli(s, mode="--revisit-linkage", ok=False)
+    assert result["status"] == "not_checked" and result["diagnostic"]
+    assert result["samples"] == [] and result["evaluation"]["target_status"] == "not_checked"
+    assert "measurement" not in result and "previous_measurement" not in result
+
+
+def test_revisit_allows_a_genuine_unanswered_question(short_study):
+    result = cli(short_study, mode="--revisit-linkage")
+    assert result["status"] == "reproduced"
+    assert result["previous_measurement"]["passages"]["status"] == "not_checked"
+    assert result["original_evaluation"]["target_status"] == "failed"
+
+
+def test_revisit_rejects_a_forged_support_comparison(tmp_path, stroke):
+    source = cli(example(), "--samples", "--measure", EXAMPLES / "linkage-stroke.json")
+    q = {"frozen": stroke["frozen"], "pin": 3, "offsets_mm": [[.05, 0]]}
+    source["stroke_test"] = cli(example(), question(tmp_path, q), mode="--challenge-linkage")
+    source["stroke_test"]["moves"][0]["finding"] = "inside_again"
+    result = cli(source, mode="--revisit-linkage", ok=False)
+    assert result["status"] == "not_checked" and "stroke_test" in result["diagnostic"]

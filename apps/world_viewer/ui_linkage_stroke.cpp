@@ -104,8 +104,17 @@ void sensitivity(LinkagePanel& p) {
     ImGui::SeparatorText("从头复算  /  首次进入");
     ImGui::TextDisabled("最大偏差 mm   %d / %d 微秒    允许 %.5g",p.sketch.step_us,p.sketch.step_us/2,d.width*.5);
     row("原稿",d.tested.at("reference"),-1);
-    row("正向",d.tested.at("moves").at(0),0);
-    row("反向",d.tested.at("moves").at(1),1);
+    const auto& moves = d.tested.at("moves");
+    const bool symmetric = moves.size()==2 &&
+        moves.at(1).at("offset_mm").get<world::PinXY>()==world::PinXY{-x,-y};
+    for (int i=0; i<static_cast<int>(moves.size()); ++i) {
+        const auto& move = moves.at(i);
+        if (!symmetric) {
+            const auto [dx,dy] = move.at("offset_mm").get<world::PinXY>();
+            explain("记录位移 "+offset(dx,dy)+" mm");
+        }
+        row(symmetric ? (i==0 ? "正向":"反向") : "移点",move,i);
+    }
     if (d.tested.contains("diagnostic")) explain(d.tested.at("diagnostic").get<std::string>(),warm);
     explain("点回放在副本中复算，查看首次越界或偏差最大的那一帧。");
     explain("移动点还改变相邻杆的尺寸和惯量。两种步长同意也不能确定实际加工公差。");
@@ -223,7 +232,8 @@ void draw_stroke_study(LinkagePanel& p) {
         const auto& s = r.at("search");
         ImGui::Text("%d 个笔位  ·  最长 %.3f mm",s.at("locations").get<int>(),s.at("best_travel_mm").get<double>());
         ImGui::TextColored(muted,"蓝色为发现段。只统计 %g ms 之后。",s.at("through_us").get<double>()*.001);
-    } else explain("本次从头复查固定通道，未重新选线。",warm);
+    } else ImGui::TextColored(warm,"从 %.3f ms 复查固定通道，未重新选线。",
+        r.at("check").at("from_us").get<double>()*.001);
     if (r.contains("diagnostic")) explain(r.at("diagnostic").get<std::string>(),warm);
     observations(p);
     if (ImGui::Button("固定供下次复查")) {
@@ -254,8 +264,8 @@ void draw_stroke_preview(LinkagePanel& source) {
     ImGui::SameLine();
     const auto pin = source.stroke.pin;
     const auto [x,y] = p.sketch.points.at(pin);
-    ImGui::TextColored(warm,"%s回放   /   %c  移至 (%.7g, %.7g) mm    原稿未改动",
-        source.inspected==0 ? "正向":"反向",'A'+pin,x,y);
+    ImGui::TextColored(warm,"位置 %d 回放   /   %c  移至 (%.7g, %.7g) mm    原稿未改动",
+        source.inspected+1,'A'+pin,x,y);
     const auto space = ImGui::GetContentRegionAvail();
     const auto height = space.y-2*ImGui::GetFrameHeightWithSpacing()-em()*4.35f;
     ImGui::BeginChild("##preview-canvas",{std::max(em()*10,space.x-em()*23),space.y});

@@ -117,8 +117,12 @@ void LinkagePanel::select_page(Page next) {
     page = next;
 }
 
-void LinkagePanel::load(const json& doc) {
+void LinkagePanel::load(json doc) {
     if (job) return;
+    if (doc.is_object() && doc.value("format","")=="genesis.linkage.study") {
+        revisit(std::move(doc));
+        return;
+    }
     auto next = LinkageSketch::read(doc);
     undo.clear();
     redo.clear();
@@ -240,7 +244,10 @@ void LinkagePanel::refresh() {
 
 void LinkagePanel::start(Task purpose) {
     if (job || !prepared) return;
-    const auto doc = sketch.document();
+    // Imported sketches can use integer coordinates. Preserve the original
+    // JSON number types and therefore the document fingerprint in a probe.
+    const auto doc = purpose==Task::sensitivity && !run.frames.empty() ?
+        run.report.at("sketch") : sketch.document();
     json probe{{"pin", probe_pin}, {"offsets_mm", json::array({offset})},
         {"test_damping_nm_s_per_rad", test_damping}, {"double_duration", extend}};
     if (purpose == Task::sensitivity) {
@@ -258,7 +265,7 @@ void LinkagePanel::start(Task purpose) {
                     task->progress = done;
                 }, stop);
             } else {
-                task->run = world::run_linkage(doc, stop);
+                task->result.run = world::run_linkage(doc, stop);
             }
         } catch (const std::exception& e) {
             task->error = e.what();
@@ -298,6 +305,15 @@ void LinkagePanel::collect() {
         notice = "已取消，未采用这次试验";
     } else if (!task->error.empty()) {
         notice = task->error;
+    } else if (task->purpose == Task::revisit) {
+        try {
+            LinkagePanel checked;
+            checked.open = open;
+            checked.restore(std::move(task->result));
+            *this = std::move(checked);
+        } catch (const std::exception& e) {
+            notice = e.what();
+        }
     } else if (task->purpose == Task::sensitivity) {
         stroke.tested = std::move(task->comparisons);
     } else if (task->purpose == Task::compare) {
@@ -305,7 +321,7 @@ void LinkagePanel::collect() {
         static constexpr const char* ideas[]{"unspecified", "larger_both", "smaller_both", "reversal"};
         comparisons["prediction"] = ideas[prediction];
     } else {
-        run = std::move(task->run);
+        run = std::move(task->result.run);
         if (run.frames.empty()) {
             notice = run.report.value("diagnostic", "本次没有可回放的读数");
             return;
@@ -402,20 +418,24 @@ void LinkagePanel::find_stroke(bool reuse) {
             q = {{"travel_mm",stroke.travel},{"band_mm",stroke.width},
                  {"direction_deg",stroke.direction},{"split_us",run.frames.at(split).time_us}};
         }
-        stroke.result = world::measure_linkage_stroke(run,q);
-        if (!stroke.result.contains("frozen")) return;
-        const auto& marker = stroke.result.at("frozen").at("marker");
-        const auto i = marker.at("bar").get<size_t>();
-        const auto f = marker.at("fraction").get<double>(), h = marker.at("normal_mm").get<double>();
-        for (const auto& t : run.frames) stroke.ink.push_back(world::linkage_tracer(t,i,f,h));
-        fit = true;
-        if (!stroke.result.at("check").at("passes").empty()) focus_stroke(0);
-        else if (!reuse) focus_stroke(-1);
-        else seek(0);
+        display_stroke(world::measure_linkage_stroke(run,q));
     } catch (const std::exception& e) {
         stroke.clear();
         stroke.error = e.what();
     }
+}
+
+void LinkagePanel::display_stroke(json verified) {
+    stroke.result = std::move(verified);
+    if (!stroke.result.contains("frozen")) return;
+    const auto& marker = stroke.result.at("frozen").at("marker");
+    const auto i = marker.at("bar").get<size_t>();
+    const auto f = marker.at("fraction").get<double>(), h = marker.at("normal_mm").get<double>();
+    for (const auto& t : run.frames) stroke.ink.push_back(world::linkage_tracer(t,i,f,h));
+    fit = true;
+    if (!stroke.result.at("check").at("passes").empty()) focus_stroke(0);
+    else if (stroke.result.contains("search")) focus_stroke(-1);
+    else seek(0);
 }
 
 void LinkagePanel::focus_stroke(int pass) {
@@ -476,7 +496,8 @@ json LinkagePanel::study() const {
     if (!stroke.result.empty()) out["measurement"]["stroke"] = stroke.result;
     if (!stroke.tested.empty()) out["stroke_test"] = stroke.tested;
     if (!timing_error.empty())
-        out["measurement"]["passages"] = {{"status", "not_checked"}, {"diagnostic", timing_error}};
+        out["measurement"]["passages"] = {{"status","not_checked"},{"diagnostic",timing_error},
+            {"band_deg",{low,high}},{"from_us",run.frames.at(from).time_us}};
     return out;
 }
 

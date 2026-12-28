@@ -32,12 +32,12 @@ struct LinkageSketch {
 };
 
 struct LinkageJob {
-    enum class Purpose { solve, compare, sensitivity, recheck };
+    enum class Purpose { solve, compare, sensitivity, recheck, revisit };
     std::atomic_size_t progress{}, total{};
     std::atomic_bool done{};
     Purpose purpose = Purpose::solve;
     std::string error;
-    world::LinkageRun run;
+    world::LinkageReview result;
     nlohmann::json comparisons;
     std::jthread worker; // destroyed first, cancels and joins before result storage
 };
@@ -97,12 +97,15 @@ struct LinkagePanel {
     bool replay() const { return (page == Page::trace || page == Page::stroke) && !run.frames.empty(); }
     const std::vector<Point>& path() const { return page == Page::stroke ? stroke.ink : ink; }
     void find_stroke(bool reuse);
+    void display_stroke(nlohmann::json verified);
     void focus_stroke(int pass);
     void inspect_move(int index);
     bool reproduced() const;
     void adopt_preview();
     void select_page(Page next);
-    void load(const nlohmann::json& doc);
+    void load(nlohmann::json doc);
+    void revisit(nlohmann::json study);
+    void restore(world::LinkageReview verified);
     void change(LinkageSketch next, unsigned control = 0);
     void step_history(bool back);
     void connect(Point point, int hit);
