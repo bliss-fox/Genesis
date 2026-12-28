@@ -51,10 +51,10 @@ function bounds(trace, tips) {
   return box;
 }
 
-function projection(width, height, box, sketch) {
+function projection(width, height, box, sketch, compact) {
   const pad = width > 500 ? 45 : 26;
-  const upper = width > 500 ? 73 : 52;
-  const lower = width > 500 ? 62 : 43;
+  const upper = compact ? 48 : width > 500 ? 73 : 52;
+  const lower = compact ? 37 : width > 500 ? 62 : 43;
   const [a, b, x, y] = box;
   const scale = Math.min(Math.max(1, width - 2*pad)/(x-a+sketch.width_mm),
     Math.max(1, height-upper-lower)/(y-b+sketch.width_mm));
@@ -82,7 +82,7 @@ function background(c, width, height, map) {
   const x = width > 500 ? 23 : 14, y = height - 16;
   line(c, x, y, x+pitch, y, "#b5ced1"); line(c, x, y-3, x, y+3, "#b5ced1");
   line(c, x+pitch, y-3, x+pitch, y+3, "#b5ced1");
-  c.fillStyle = "#b5ced1"; c.font = font(11); c.fillText(+grid.toPrecision(3) + " mm", x, y-7);
+  c.textAlign = "left"; c.fillStyle = "#b5ced1"; c.font = font(11); c.fillText(+grid.toPrecision(3) + " mm", x, y-7);
 }
 
 function anchor(c, x, y, r) {
@@ -133,10 +133,10 @@ function tracePath(c, ink, a, b, map, color, width) {
   c.stroke(); c.restore();
 }
 
-function mechanism(canvas, trace, cursor, ink, marker, box, frozen, showTrail) {
+function mechanism(canvas, trace, cursor, ink, marker, box, frozen, showTrail, compact = false) {
   const {c, width, height} = surface(canvas);
   const s = trace.sketch;
-  const map = projection(width,height,box,s);
+  const map = projection(width,height,box,s,compact);
   background(c,width,height,map);
   const frame = trace.frames[cursor];
   const links = s.bars.map((_,i) => {
@@ -200,12 +200,12 @@ function mechanism(canvas, trace, cursor, ink, marker, box, frozen, showTrail) {
 
 // Magnify the measured lateral direction. Never interpolate a crossing or
 // promote an off-corridor bracket sample to an in-travel measurement.
-function profile(canvas, trace, cursor, pen, frozen, pass) {
+function profile(canvas, trace, cursor, pen, frozen, pass, sharedRange = 0) {
   const {c, width, height} = surface(canvas);
-  const x0 = 45, w = Math.max(width-x0-12,1), mid = (height-15)/2, amplitude = mid-9;
+  const x0 = 51, w = Math.max(width-x0-12,1), mid = (height-15)/2, amplitude = mid-9;
   const step = trace.sketch.step_us;
   const start = pass.start_us/step, end = pass.end_us/step;
-  const limit = frozen.band_mm/2, range = Math.max(pass.max_offset_mm*1.04, limit*1.16);
+  const limit = frozen.band_mm/2, range = Math.max(pass.max_offset_mm*1.04, limit*1.16, sharedRange);
   const a = frozen.direction_deg*Math.PI/180, ca = Math.cos(a), sa = Math.sin(a);
   const samples = [];
   for (let i = start; i <= end; i++) {
@@ -219,7 +219,9 @@ function profile(canvas, trace, cursor, pen, frozen, pass) {
   c.font=font(11); c.fillStyle="#506269"; c.textAlign="right";
   for (const sign of [1,0,-1]) {
     const y = mid-bound*sign;
-    c.fillText(sign ? (sign>0?"+":"−")+limit.toFixed(2) : "0",x0-6,y+4);
+    const tick = bound < 14 ? range : limit;
+    const labelY = bound < 14 ? mid-amplitude*sign : y;
+    c.fillText(sign ? (sign>0?"+":"−")+tick.toFixed(2) : "0",x0-11,labelY+4);
     c.setLineDash(sign?[4,3]:[]);
     line(c,x0,y,x0+w,y,sign?"#50867a":"#8bb5ab80");
   }

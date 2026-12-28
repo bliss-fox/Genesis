@@ -86,10 +86,12 @@ for (const mutate of [
 def test_generated_data_cannot_terminate_a_script(tmp_path):
     check = r"""
 from linkage_tour import render
-html = render({"name": "</script><img onerror=alert(1)>"})
-assert html.count("</script>") == 2
-assert "/*MOTION*/" not in html and "<img" not in html and r"\u003c/script>" in html
-assert "connect-src 'none'" in html
+for page in ("index", "relay"):
+    html = render({"name": "</script><img onerror=alert(1)>"}, page)
+    assert html.count("</script>") == 2
+    assert "/*MOTION*/" not in html and "<img" not in html and r"\u003c/script>" in html
+    assert "connect-src 'none'" in html
+    assert "installDownloads();" in html
 """
     subprocess.run([sys.executable, "-c", check], cwd=SCRIPTS, check=True)
     dest = tmp_path / "existing"
@@ -98,3 +100,36 @@ assert "connect-src 'none'" in html
     sentinel.write_text("keep")
     p = subprocess.run([sys.executable, SCRIPTS / "linkage_tour.py", "--out", dest], capture_output=True)
     assert p.returncode and sentinel.read_text() == "keep"
+
+
+def test_portable_downloads_include_only_selected_files(tmp_path):
+    code = r"""
+from base64 import b64decode
+import gzip
+from pathlib import Path
+import sys
+from linkage_tour import attachments
+e = Path(sys.argv[1]) / 'Evidence'
+e.mkdir()
+(e / 'unrelated.json').write_text('do not embed')
+for name in ['study.json', 'route.json']:
+    (e / name).write_bytes(name.encode() + bytes(range(256)))
+result = attachments(e, [{'file': 'Evidence/study.json'}], ['route.json'], [])
+assert tuple(result) == ('Evidence/route.json', 'Evidence/study.json')
+for path, raw in result.items():
+    assert gzip.decompress(b64decode(raw, validate=True)) == (e.parent/path).read_bytes()
+"""
+    subprocess.run([sys.executable, "-c", code, tmp_path], cwd=SCRIPTS, check=True)
+
+
+def test_late_checks_keep_partial_and_exterior_peaks_separate():
+    from verify_linkage_tour import crossings
+
+    route = {"direction_deg": 0, "center_mm": [5, 0], "travel_mm": 10, "band_mm": .5}
+    one = [(x, .01) for x in range(11)]
+    two = [(-.01, -.35)] + one[1:]
+    cut = one[:9]
+    result = crossings(one + two + cut, 0, route)
+    assert [p["status"] for p in result] == ["inside", "outside", "not_checked"]
+    assert result[1]["peak"] == .35 and result[1]["travel"] == .01 and result[1]["outside"] == 0
+    assert crossings(one+two+cut, len(one), route) == result[1:]

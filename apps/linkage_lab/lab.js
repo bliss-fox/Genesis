@@ -1,41 +1,9 @@
-const $ = id => document.getElementById(id);
-const lab = JSON.parse($("data").textContent);
-$("data").remove();
-const wire = ["original_step", "smaller_step"];
 const names = ["原笔位", "只看首段", "两端多看一帧"];
 const descriptions = ["前半程找直线", "比较首段峰值", "入口、出口各扩一帧"];
-const meanings = {inside:"带内", outside:"越界", reversed:"反向", not_checked:"未检", disagreement:"分歧"};
-const char = index => String.fromCharCode(65 + index);
 const steps = lab.traces.slice(0,2).map(t => t.sketch.step_us);
 const shifts = lab.options[0].positions.map(row => row.offset_mm[0]);
-const shiftText = n => n === 0 ? "原位" : (n>0 ? "+" : "−") + Math.abs(n).toFixed(2);
-const mm = n => n.toFixed(6);
 const pct = marker => (100*marker.fraction).toFixed(2) + "%";
-const barName = (sketch,i) => sketch.bars[i].map(char).join("");
-const text = (id,value) => { $(id).textContent = value; };
 const mono = n => String(Number(n.toFixed(2)));
-const printable = v => (typeof v === "string" && v.trim()) || Number.isFinite(v) ? String(v) : "待确认";
-const nodes = (target,...items) => $(target).replaceChildren(...items);
-function el(tag, value, cls) {
-  const node = document.createElement(tag);
-  if (value != null) node.textContent = value;
-  if (cls) node.className = cls;
-  return node;
-}
-function button(value, fn) {
-  const node = el("button",value);
-  node.onclick = fn;
-  return node;
-}
-function switcher(id, values, select) {
-  nodes(id, ...values.map((v,i) => button(v, () => select(i))));
-}
-function mark(id, index) {
-  Array.from($(id).children).forEach((b,i) => b.setAttribute("aria-pressed", String(i === index)));
-}
-function number(id, value, unit) {
-  nodes(id,document.createTextNode(value),el("small"," "+unit));
-}
 function reportWarning(message = "") {
   text("warning",message);
   $("warning").hidden = !message;
@@ -49,7 +17,6 @@ const frozen = () => chosen().frozen;
 const position = () => chosen().positions[shift];
 const checks = () => position()[wire[resolution]].passes;
 const pairStatus = () => position().pairs[encounter];
-const badge = code => el("span",meanings[code],"badge "+code);
 const title = () => shift === 0 ? "原支点 D" : "D "+shiftText(shifts[shift])+" mm";
 const penTitle = () => barName(trace.sketch,marker.bar)+" · "+pct(marker)+" · 偏距 "+(+marker.normal_mm.toFixed(4))+" mm";
 
@@ -122,6 +89,7 @@ function showResult() {
     " N·m·s/rad，重力 "+s.gravity_y_m_s2+" m/s²。杆宽 "+s.width_mm+" mm，厚度 "+s.thickness_mm+" mm。");
   $("controlled").hidden=loose; $("free").hidden=!loose;
   $("compare").hidden=imported; $("window").hidden=imported;
+  document.querySelector(".next").hidden=imported;
   $("downloads").hidden=imported; $("history").hidden=imported; $("private").hidden=!imported;
   document.querySelectorAll("nav a[href='#compare'],nav a[href='#window']").forEach(a=>a.hidden=imported);
   text("serial",imported?"01":"03");
@@ -246,43 +214,6 @@ function penDrag(e) {
   }
 }
 
-function makeTable(headers,rows) {
-  const wrap=el("div",null,"scroll"), table=el("table");
-  const line=(tag,values)=>{
-    const row=el("tr");
-    for (const value of values) {
-      const cell=el(tag);
-      cell.append(value instanceof Node?value:printable(value));
-      row.append(cell);
-    }
-    return row;
-  };
-  const head=el("thead"), body=el("tbody");
-  head.append(line("th",headers));
-  for (const row of rows) body.append(line("td",row));
-  table.append(head,body); wrap.append(table); return wrap;
-}
-
-function showParts(bom) {
-  const body=$("parts");
-  body.replaceChildren();
-  $("bom").querySelector("summary").textContent="同版物料清单　/　"+printable(bom.bom_version);
-  for (const key of ["project","example"]) {
-    const groups=bom[key].groups, label=key==="example"?"示例":"项目";
-    if (!groups.length) continue;
-    const rows=[];
-    for (const group of groups) {
-      const category=printable(group.category);
-      for (const r of group.rows)
-        rows.push([category,r.name,r.part_number,r.planned_qty,r.instance_count]);
-      rows.push([el("strong",category+"小计"),group.kind_count+" 种","—",
-        group.has_unknown_planned_qty?"待确认":group.planned_qty_total,group.instance_count]);
-    }
-    body.append(el("h3",label+" · "+printable(bom.bom_version)),
-      makeTable(["类别","名称","编号","计划用量","所选装配实例"],rows));
-  }
-}
-
 function showMatrix() {
   const body=$("matrix");
   for (const [i,options] of [lab.options,lab.long].entries()) {
@@ -322,11 +253,6 @@ function duration(index) {
   text("shiftTitle",flip?"换了阻尼，变化方向相反。":"多看一倍时间，两个角跨度都增大。");
   text("shiftNote",flip?"高阻尼下，改稿在这段时间里摆得更小。注意它的输入终角，再切到 2.6 秒。":
     "早先看到的减小只发生在较短的观察窗里。这里比较一段时间的角跨度，仍无法推断稳态。");
-}
-function download(content,type,name) {
-  const url=URL.createObjectURL(new Blob([content],{type}));
-  const link=el("a"); link.href=url; link.download=name; document.body.append(link); link.click();
-  link.remove(); setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
 function csv() {
   const rows=["time_us,input_deg,output_deg,bar_index,fraction,normal_mm,pen_x_mm,pen_y_mm"];

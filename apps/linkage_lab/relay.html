@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Genesis · 同一道题，两台机器</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header><div class="wrap bar">
+<a class="brand" href="#top" aria-label="Genesis 首页"><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><path d="M6 23 15 6 28 17 18 27Z" stroke="currentColor" stroke-width="3" fill="none"/><g stroke="currentColor" stroke-width="2.5" fill="var(--paper)"><circle cx="6" cy="23" r="4"/><circle cx="15" cy="6" r="4"/><circle cx="28" cy="17" r="4"/><circle cx="18" cy="27" r="4"/></g><circle cx="15" cy="6" r="2.7" fill="var(--ember)"/></svg>GENESIS</a>
+<span class="edition">实验手记 <b>02</b></span>
+<nav><a href="#readings">逐次读数</a><a href="#make">自己接题</a><!--BRIEF--></nav>
+<a href="index.html" class="line back">← 第一台机器</a>
+</div></header>
+<main class="wrap" id="top">
+<div class="intro">
+<div><div class="slug">同一道题　/　两台机器　·　示例</div>
+<h1>把 C 左移 10 mm，笔还走得直吗？</h1>
+<p>两台机器走同一条通道。试着挪动支座 D，再让它们用相同的笔位。</p></div>
+<div class="spec"><small>水平行程　/　允许横偏</small><b>30 mm　±0.25 mm</b></div>
+</div>
+<section class="config" aria-label="对照条件">
+<div><b>D 水平位移 · mm</b><div id="shift" class="switch" aria-label="支座位移"></div></div>
+<div><b>沿 BC 的比例和偏距</b><div id="policy" class="switch" aria-label="选笔方式"></div></div>
+<div><b>采样步长</b><div id="step" class="switch" aria-label="步长"></div></div>
+</section>
+
+<div class="transport">
+<div class="timeline">
+<button id="play" title="播放 / 暂停" aria-label="播放">▶</button>
+<button class="icon" id="prev" aria-label="上一帧">‹</button>
+<input id="cursor" type="range" min="0" value="0" aria-label="共同回放时刻">
+<button class="icon" id="next" aria-label="下一帧">›</button>
+<output id="clock" class="mono"></output>
+<select id="rate" aria-label="播放速度">
+<option value=".05">0.05×</option><option value=".2" selected>0.2×</option><option value=".5">0.5×</option><option value="1">1×</option>
+</select>
+</div>
+<div class="modes"><button id="together" class="glass">同一时刻</button><button id="separate" class="glass">各看峰值</button></div>
+</div>
+
+<template id="pair">
+<article class="sheet">
+<div class="scene">
+<canvas class="machine" role="img"></canvas>
+<div class="strip"><h2 class="label"></h2><span class="location"></span><span class="stamp mono"></span></div>
+<div class="stylus"></div></div>
+<div class="graph">
+<div class="row"><span class="measure"></span><span class="excess"></span></div>
+<canvas class="plot" tabindex="0" role="img"></canvas>
+<div class="row caption"><span class="flags"></span><button class="text focus"></button></div>
+</div>
+</article></template>
+<section class="pair" id="desks" aria-label="两张草图"></section>
+<div class="below">
+<div class="switch" id="encounter" aria-label="650 毫秒之后的行程"></div>
+<p class="caption">两图同尺度，纵向放大。绿带允许横偏 ±0.25 mm。点放大图看实测帧。</p>
+<button id="reset" class="text">恢复初始对照</button>
+</div>
+<div class="explain" role="status"><div class="summary" id="summary"></div><p id="interpretation"></p></div>
+<p class="caption" id="goal"></p>
+
+<section class="section" id="readings">
+<div class="sec-head"><span class="serial">01</span><div><h2>峰值发生在行程里面吗？</h2>
+<p>下表列出当前条件下的后段经过。点时刻可同时定位两台机器。未走完的一段只能看已有样本。</p></div></div>
+<div id="history"></div>
+<p class="caption">包围帧包含刚进入前和刚离开后的样本。行程内只统计沿线投影落在 0–30 mm 的样本。分歧仍需复查，两个步长一致也无法证明帧间精度。</p>
+<details><summary>两支笔是怎么确定的？</summary>
+<div id="fit"></div>
+<p>先用甲图找到一个固定在世界坐标中的通道。比较两台机器时，各自只用原支座位置的前 650 ms 在 BC 上选笔。用同一套网格和局部细化规则，比较首次正向经过并在入口、出口包围帧外各多看一帧。乙图从探索过的方案中挑出，属于已知示例。</p>
+<p>笔位锁好后，另做五种支座位置和两档步长的完整求解。只核对 650 ms 之后的采样。「都用甲笔位」锁住从 B 到 C 的比例和法向偏距。杆长不同，离 B 的绝对距离也会不同。虚拟笔不带质量。</p>
+<p id="conditions"></p></details>
+<details><summary>两台机器的同版物料清单</summary>
+<div id="boms"></div></details>
+</section>
+<section class="section" id="make">
+<div class="sec-head"><span class="serial">02</span><div><h2>下一张图，由你来画</h2>
+<p>只带走通道，试试另一种结构。也可以下载当前记录，在桌面端独立复算。</p></div></div>
+<div class="files">
+<div><h3>从自己的草图开始</h3>
+<p>在 Genesis 的「画连杆」里新建草图。设置相同的扭矩、阻尼、重力和时长，再打开通道文件。在「直线」页选杆，也可以自己放笔。</p>
+<div class="actions"><a href="Evidence/route.json" class="primary" download>只拿通道文件 ↓</a><a href="Evidence/route-relay/request.json" class="line" download>本机试验问题 ↓</a></div>
+<p class="caption">两张图都按理想平面连杆计算。没有校核孔位、实体安装、碰撞和加工公差。CAD 为原支座位置的示例。</p>
+</div>
+<div class="filegrid">
+<a href="Evidence/route-ink/sketch.json" download>甲 · 编辑草图</a>
+<a href="Evidence/route-relay/sketch.json" download>乙 · 编辑草图</a>
+<a id="record0" download>甲 · 运动记录</a><a id="record1" download>乙 · 运动记录</a>
+<a id="trial0" download>甲 · 整组试验</a><a id="trial1" download>乙 · 整组试验</a>
+<a href="Evidence/cad/pen.step" download>甲 · AP242</a><a href="Evidence/cad/relay.step" download>乙 · AP242</a>
+<a href="Evidence/cad/pen.glb" download>甲 · GLB</a><a href="Evidence/cad/relay.glb" download>乙 · GLB</a>
+<a href="Evidence/cad/pen.genesis.json" download>甲 · 正式作品格式</a><a href="Evidence/cad/relay.genesis.json" download>乙 · 正式作品格式</a>
+</div></div>
+<p class="caption">运动记录保留各自选笔时的测量。交叉用笔时，请同时下载整组试验文件，以该文件的笔位和逐次读数为准。网页只播放本机引擎生成的离散样本。</p>
+</section>
+<footer><strong>GENESIS</strong><span>本地实验手记　/　示例 02</span><a href="index.html">← 第一台机器</a><a href="#top">回到顶部 ↑</a></footer>
+</main>
+<script id="data" type="application/json">/*MOTION*/</script>
+<script>/*SCRIPT*/</script>
+</body>
+</html>

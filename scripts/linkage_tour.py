@@ -1,10 +1,12 @@
 """Build an offline field notebook from independently solved Genesis examples."""
 import argparse
+from base64 import b64encode
 from copy import deepcopy
+import gzip
 from pathlib import Path
 import subprocess
 
-from linkage_lab import ENGINE, EXAMPLES, ROOT, Lab, document, encode, engine_call, select
+from linkage_lab import ENGINE, EXAMPLES, ROOT, Lab, document, encode, engine_call, portable_route, select
 
 ASSETS = ROOT / "apps/linkage_lab"
 RESOLUTIONS = ("original_step", "smaller_step")
@@ -22,15 +24,15 @@ def solve(lab, folder, request):
     return trial
 
 
-def run_exports(evidence):
+def run_exports(evidence, source="pen", name="pen"):
     folder = evidence / "cad"
-    folder.mkdir()
-    for operation, name in (("--save-work", "pen.genesis.json"), ("--export-step", "pen.step"),
-                            ("--export-gltf", "pen.glb")):
-        target = folder / name
-        subprocess.run([ENGINE, operation, evidence / "pen/sketch.json", target], check=True,
+    folder.mkdir(exist_ok=True)
+    for operation, ext in (("--save-work", ".genesis.json"), ("--export-step", ".step"),
+                           ("--export-gltf", ".glb")):
+        target = folder / (name + ext)
+        subprocess.run([ENGINE, operation, evidence / source / "sketch.json", target], check=True,
                        cwd=folder, capture_output=True, timeout=90)
-        require(target.is_file() and target.stat().st_size > 100, "Missing " + name)
+        require(target.is_file() and target.stat().st_size > 100, "Missing " + target.name)
 
 
 def variants(study):
@@ -54,6 +56,15 @@ def verify_variant(data, expected):
         require(data[key] == expected[key], "Different experiment in motion trace: " + key)
     require(data["sample_count"] == len(data["samples"]) == data["sketch"]["steps"] + 1,
             "Incomplete trace")
+
+
+def attachments(evidence, traces, extra, designs):
+    """Include only named, generated files. A notebook can travel by itself."""
+    files = {trace["file"] for trace in traces}
+    files.update("Evidence/" + name for name in extra)
+    files.update(f"Evidence/cad/{part}.{ext}" for part in designs for ext in ("genesis.json", "glb", "step"))
+    return {name: b64encode(gzip.compress((evidence.parent / name).read_bytes(), compresslevel=4, mtime=0)).decode()
+            for name in sorted(files)}
 
 
 def generate(evidence):
@@ -91,6 +102,115 @@ def generate(evidence):
     run_exports(evidence)
 
 
+def relay_evidence(evidence):
+    """Keep the same question, even when the second drawing changes a joint."""
+    original = document(evidence / "pen/study.json")
+    route = document(EXAMPLES / "linkage-route.json")
+    stroke = original["measurement"]["stroke"]
+    require(portable_route(original, stroke) == route, "The original question changed")
+    (evidence / "route.json").write_bytes(encode(route))
+    raw = document(EXAMPLES / "ask-relay.json")
+    require(raw["arguments"]["stroke"]["route"] == route, "Another route was requested")
+    for source in ("ink", "relay"):
+        request = deepcopy(raw)
+        request["arguments"]["source"] = source
+        folder = evidence / ("route-" + source)
+        study = solve(Lab(), folder, request).study
+        check = study["stroke_test"]
+        fitted = study["measurement"]["stroke"]
+        require(fitted["frozen"] == check["probe"]["frozen"], "The pen changed during perturbation")
+        require(engine_call("--revisit-linkage", study)["status"] == "reproduced", "Could not repeat the relay")
+        relay_recordings(folder, study, route)
+    exchange_pens(evidence)
+
+
+def relay_name(index, method):
+    if method == "smaller_step":
+        return f"fine-{index}.json"
+    return "study.json" if index == 0 else f"shift-{index}.json"
+
+
+def relay_recordings(folder, study, route):
+    check = study["stroke_test"]
+    frozen = study["measurement"]["stroke"]["frozen"]
+    q = {"stroke": {"route": route, "marker": frozen["marker"]}}
+    for i, (_, sketch, expected) in enumerate(variants(study)):
+        if i == 0:
+            continue
+        pos, step = divmod(i, 2)
+        method = RESOLUTIONS[step]
+        changed = engine_call("--linkage", sketch, samples=True, question=q)
+        verify_variant(changed, expected)
+        row = check["slide"]["options"][0]["positions"][pos]
+        require(changed["measurement"]["stroke"]["check"] == row[method],
+                "Another support or pen was used")
+        (folder / relay_name(pos, method)).write_bytes(encode(changed))
+
+
+def exchange_pens(evidence):
+    # Hold the local coordinates constant across both designs. This is a
+    # separate trial from fitting a fresh marker on each design.
+    for source, other in (("ink", "relay"), ("relay", "ink")):
+        request = document(evidence / ("route-" + source) / "request.json")
+        donor = document(evidence / ("route-" + other) / "study.json")
+        q = request["arguments"]["stroke"]
+        del q["bar"]
+        q["marker"] = donor["measurement"]["stroke"]["fit"]["marker"]
+        trial = Lab().run(request["name"], request["arguments"])
+        swapped = trial.study
+        # These pens miss even without moving D. Keep the individual readings,
+        # and keep the refusal to attribute their misses to the displacement.
+        check = swapped["stroke_test"]
+        require(trial.answer["status"] == check["status"] == "not_checked"
+                and check["reference"]["observation"] == "outside"
+                and all(m["finding"] == "not_checked" for m in check["moves"])
+                and check["slide"]["status"] == "selected", "Unexpected crossed-pen result")
+        require(engine_call("--revisit-linkage", swapped)["status"] == "reproduced",
+                "The transferred pen failed to reproduce")
+        trial.publish(evidence / ("cross-" + source), request)
+
+
+def relay_payload(evidence):
+    route = document(evidence / "route.json")
+    designs = []
+    for source in ("ink", "relay"):
+        folder = evidence / ("route-" + source)
+        study = document(folder / "study.json")
+        check = study["stroke_test"]
+        fit = study["measurement"]["stroke"]["fit"]
+        option = check["slide"]["options"][0]
+        swapped = document(evidence / ("cross-" + source) / "study.json")
+        cross = swapped["stroke_test"]["slide"]["options"][0]
+        require(option["rule"] == cross["rule"] == "original" and option["frozen"]["marker"] == fit["marker"]
+                and swapped["measurement"]["stroke"]["question"]["route"] == route,
+                "The relay must keep one pen on each design")
+        recordings = []
+        for j, ((_, sketch, expected), (_, alternate, trial)) in enumerate(
+                zip(variants(study), variants(swapped), strict=True)):
+            i, step = divmod(j, 2)
+            method = RESOLUTIONS[step]
+            name = relay_name(i, method)
+            data = study if j == 0 else document(folder / name)
+            verify_variant(data, expected)
+            verify_variant(data, trial)
+            reading = data["measurement"]["stroke"]
+            require(data["sketch"] == sketch == alternate and reading["question"]["route"] == route
+                    and reading["frozen"] == option["frozen"] and reading["check"] == option["positions"][i][method]
+                    and all(row["positions"][i][method]["passes"] for row in (cross, option)),
+                    "Inconsistent recording for the transferred route")
+            path = (folder / name).relative_to(evidence).as_posix()
+            recordings.append(pack_motion(data, path))
+        designs.append({"fit": fit, "recordings": recordings, "option": option, "cross": cross})
+    for d, other in zip(designs, reversed(designs)):
+        require(d["cross"]["frozen"] == other["option"]["frozen"], "Crossed pen was not transferred")
+        require([r["offset_mm"] for r in d["option"]["positions"]] ==
+                [r["offset_mm"] for r in other["cross"]["positions"]], "Mismatched offsets")
+    extra = ["route.json", "route-relay/request.json", "route-ink/sketch.json", "route-relay/sketch.json",
+             "cross-ink/study.json", "cross-relay/study.json"]
+    files = attachments(evidence, (t for d in designs for t in d["recordings"]), extra, ["pen", "relay"])
+    return {"designs": designs, "route": route, "files": files}
+
+
 def pack_motion(data, file):
     s = data["sketch"]
     packed = []
@@ -119,17 +239,23 @@ def payload(evidence):
         require(sketch == data["sketch"], "Unexpected trace input")
         traces.append(pack_motion(data, name))
     extended = document(evidence / "long/study.json")
-    return {"traces": traces, "options": options, "search": study["measurement"]["stroke"]["search"],
+    files = attachments(evidence, traces, ["pen/sketch.json", "long/study.json", "pen/answer.json",
+                                         "again/answer.json", "shift/comparison.json"], ["pen"])
+    return {"traces": traces, "options": options, "files": files, "search": study["measurement"]["stroke"]["search"],
             "pin": trial["probe"]["pin"], "long": extended["stroke_test"]["slide"]["options"],
             "shift": document(evidence / "shift/answer.json"), "again": document(evidence / "again/answer.json")}
 
 
-def render(data):
-    template = (ASSETS / "index.html").read_text(encoding="utf-8")
+def render(data, page="index"):
+    require(page in ("index", "relay"), "Unknown notebook page")
+    template = (ASSETS / (page + ".html")).read_text(encoding="utf-8")
     scripts = "\n".join((ASSETS / name).read_text(encoding="utf-8")
-                        for name in ("measurement.js", "paint.js", "lab.js"))
-    for tag, source in (("/*STYLE*/", (ASSETS / "lab.css").read_text(encoding="utf-8")),
-                        ("/*SCRIPT*/", '(() => {\n"use strict";\n' + scripts + '\n})();')):
+                        for name in ("measurement.js", "paint.js", "notebook.js",
+                                     "lab.js" if page == "index" else "relay.js"))
+    styles = (ASSETS / "lab.css").read_text(encoding="utf-8")
+    if page == "relay":
+        styles += "\n" + (ASSETS / "relay.css").read_text(encoding="utf-8")
+    for tag, source in (("/*STYLE*/", styles), ("/*SCRIPT*/", '(() => {\n"use strict";\n' + scripts + '\n})();')):
         require(template.count(tag) == 1, "Invalid template")
         template = template.replace(tag, source)
     require(template.count("/*MOTION*/") == 1, "Missing data slot")
@@ -142,7 +268,10 @@ def main():
     folder = parser.parse_args().out.resolve()
     folder.mkdir(parents=True, exist_ok=False)
     generate(folder / "Evidence")
+    relay_evidence(folder / "Evidence")
+    run_exports(folder / "Evidence", "route-relay", "relay")
     (folder / "index.html").write_text(render(payload(folder / "Evidence")), encoding="utf-8")
+    (folder / "relay.html").write_text(render(relay_payload(folder / "Evidence"), "relay"), encoding="utf-8")
     print(folder / "index.html")
 
 

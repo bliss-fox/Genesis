@@ -61,6 +61,8 @@ footer{padding:30px 0;color:var(--muted);font-size:13px}footer strong{letter-spa
 .instrument{min-height:0}.stage{min-height:clamp(266px,73vw,350px)}.strip{font-size:11px;gap:6px;padding:12px}.glass{padding:3px 7px;font-size:11px}.mono{font-size:11px}#scope{display:none}#tip{font-size:11px;right:10px;bottom:8px}.transport{padding:9px 12px 14px}.read{font-size:11px;gap:5px}.timeline{gap:5px}.timeline select{padding:5px 2px;font-size:12px}.card{padding:16px}.stats strong{font-size:clamp(19px,5.7vw,26px)}.stats small{font-size:11px}.stats span,.text,.caption,.below{font-size:12px}.card h2{font-size:18px}.row{gap:6px}#step button{font-size:12px;padding:6px}
 .pens{padding:10px 10px 0;gap:6px}.pens button{padding:10px 6px}.pens button b,.pens button span{font-size:12px}.pens button strong{font-size:clamp(16px,4.7vw,25px)}.pens button span{line-height:1.45}.switch button{padding:4px 7px}.options{gap:6px}.options button:not(.text){padding:8px 10px}.options button{font-size:13px}td,th{padding:8px;font-size:12px}.files,.duration{padding:17px}.files p,.duration p{font-size:13px}.actions .line,.actions .primary{padding:8px 12px}.filegrid{gap:4px 10px}footer{font-size:11px}footer strong{display:none}
 }
+
+.next{margin-top:26px;background:#e3f0e8;border-color:#c8ddd3}.next p{margin-top:6px}.next .row{flex-wrap:wrap;gap:18px}.next a:hover{text-decoration:none}
 @media(prefers-reduced-motion:no-preference){button,a{transition:background-color .15s,color .15s,border-color .15s}}
 
 @media(min-width:901px) and (max-height:830px){
