@@ -698,6 +698,19 @@ void LinkagePanel::inspect_move(int index) {
     preview = std::move(other);
 }
 
+void LinkagePanel::inspect_window(int position, int pass, bool fine) {
+    if (job || preview) return;
+    const auto& positions=stroke.tested.at("slide").at("options").front().at("positions");
+    const auto* step=fine?"smaller_step":"original_step";
+    const auto& row=positions.at(position);
+    if (!row.contains(step) || pass<0 || pass>=static_cast<int>(row.at(step).at("passes").size()))
+        throw std::invalid_argument("该步长没有这次经过的记录，未检");
+    stroke.option=0;
+    stroke.finer=fine;
+    inspect_pen(position);
+    preview->inspect_pass=pass;
+}
+
 void LinkagePanel::inspect_pen(int position, bool switch_step) {
     if (job || (!switch_step && preview)) return;
     if (switch_step && (!preview || preview->inspect_after_us<0 || position!=inspected || !reproduced())) return;

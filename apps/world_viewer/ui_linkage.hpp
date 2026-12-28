@@ -140,6 +140,7 @@ struct LinkagePanel {
     void display_stroke(nlohmann::json verified);
     void focus_stroke(int pass);
     void inspect_move(int index);
+    void inspect_window(int position, int pass, bool fine);
     void inspect_pen(int position, bool switch_step = false);
     bool reproduced() const;
     void adopt_preview();
@@ -173,6 +174,7 @@ void draw_linkage_readings(LinkagePanel& panel);
 void draw_stroke_study(LinkagePanel& panel);
 void draw_pen_positions(LinkagePanel& panel);
 void draw_linkage_window(LinkagePanel& panel);
+void draw_window_pair(const LinkagePanel& source);
 void draw_stroke_preview(LinkagePanel& source);
 void draw_linkage_experiment(LinkagePanel& panel);
 void draw_linkage_bom(const LinkagePanel& panel);

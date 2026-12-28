@@ -124,6 +124,16 @@ void check_editing(LinkagePanel& p) {
     }
 }
 
+void timing_frame(LinkagePanel& p) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize({340,560});
+    ImGui::Begin("Timing");
+    if (p.preview) draw_window_pair(p);
+    else draw_linkage_window(p);
+    ImGui::End();
+    ImGui::Render();
+}
+
 void check_reopening(const json& source) {
     LinkagePanel p;
     p.connect({20,10},-1);
@@ -159,6 +169,19 @@ void check_reopening(const json& source) {
             p.stroke.recorded_position({-.05,0})==2 && p.stroke.recorded_position({.02,.03})==-1 &&
             timing().at("positions").at(1).at("status")=="within_samples" &&
             timing().at("status")=="not_checked" && p.study()==source,"unmeasured offset disappeared");
+    timing_frame(p);
+    const int position=p.stroke.recorded_position({-.05,0});
+    rejects([&]{p.inspect_window(position,100,true);});
+    require(!p.preview,"a missing encounter silently replayed another pass");
+    p.stroke.option=1;
+    p.inspect_window(position,0,true);
+    wait_for(*p.preview);
+    require(p.reproduced() && p.inspected==2 && p.stroke.option==0 && p.stroke.finer &&
+            p.preview->stroke.selected_pass==0 && p.preview->sketch.step_us==200,
+            "timing preview changed the marker, step or offset");
+    timing_frame(p);
+    p.preview.reset();
+    require(p.study()==source && timing().at("status")=="not_checked","a preview overwrote a missing reading");
     p.start();
     require(p.job && p.job->purpose==LinkagePanel::Task::supplement,"F5 ignored the missing position");
     p.cancel();
@@ -311,6 +334,7 @@ void check_jobs(LinkagePanel& p, const fs::path& folder, const fs::path& output)
     const auto uncertain=timing();
     require(uncertain.at("status")=="unresolved" || uncertain.at("status")=="disagreement",
             "a sub-frame deadline was treated as conclusive");
+    timing_frame(p);
     p.stroke.minimum_ms=-.1;
     rejects([&]{ (void)timing(); });
     p.stroke.minimum_ms=0;

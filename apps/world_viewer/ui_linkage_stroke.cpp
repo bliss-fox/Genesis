@@ -177,7 +177,7 @@ bool paired_step(const LinkagePanel& source) {
     const bool different = row.at("pairs").at(i)=="disagreement";
     const char* label = status=="inside" ? "带内" : status=="outside" ? "越界" : "反向";
     ImGui::TextColored(different ? warm : mint,"%s   %d 微秒  %s   峰值 %.6g mm",
-        different ? "有分歧" : "同判断",step,label,other.at("max_offset_mm").get<double>());
+        different ? "横偏分歧" : "横偏同判",step,label,other.at("max_offset_mm").get<double>());
     return action(std::format("用 {} 微秒重算同一段",step).c_str(),false,-1);
 }
 
@@ -399,7 +399,8 @@ void draw_stroke_preview(LinkagePanel& source) {
     } else if (p.inspect_after_us>=0) {
         summary(p);
         ImGui::SeparatorText("同一通道  /  复查后段");
-        ImGui::TextDisabled("只看 %.3f ms 之后",p.inspect_after_us*.001);
+        if (source.timing_active()) draw_window_pair(source);
+        else ImGui::TextDisabled("只看 %.3f ms 之后",p.inspect_after_us*.001);
         const auto& check=p.stroke.result.at("check");
         if (check.contains("diagnostic")) explain(check.at("diagnostic").get<std::string>(),warm);
         observations(p);
