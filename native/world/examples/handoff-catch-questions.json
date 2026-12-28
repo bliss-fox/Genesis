@@ -1,0 +1,134 @@
+{
+  "part_id": "part-payload",
+  "questions": {
+    "late_trigger": {
+      "x_mm": [
+        40,
+        65
+      ],
+      "y_mm": [
+        19,
+        21.5
+      ],
+      "duration_us": 100000,
+      "min_vx_mm_s": 100,
+      "exit_at_us": 800000,
+      "delay_range_us": [
+        20000,
+        40000,
+        1000
+      ],
+      "arrive_by_us": 520000,
+      "trigger_x_mm": 40
+    },
+    "early_trigger": {
+      "x_mm": [
+        40,
+        65
+      ],
+      "y_mm": [
+        19,
+        21.5
+      ],
+      "duration_us": 100000,
+      "min_vx_mm_s": 100,
+      "exit_at_us": 800000,
+      "delay_range_us": [
+        20000,
+        40000,
+        1000
+      ],
+      "arrive_by_us": 520000,
+      "trigger_x_mm": 37
+    },
+    "forward_40": {
+      "x_mm": [
+        40,
+        65
+      ],
+      "y_mm": [
+        19,
+        21.5
+      ],
+      "duration_us": 100000,
+      "min_vx_mm_s": 100,
+      "exit_at_us": 800000,
+      "delay_range_us": [
+        20000,
+        40000,
+        1000
+      ],
+      "arrive_by_us": 520000,
+      "trigger_x_mm": 40,
+      "receive": {
+        "x_mm": [
+          65,
+          115
+        ],
+        "y_mm": [
+          19,
+          21.5
+        ],
+        "z_mm": [
+          -1,
+          1
+        ],
+        "duration_us": 100000,
+        "min_vx_mm_s": 100
+      }
+    },
+    "forward_37": {
+      "x_mm": [
+        40,
+        65
+      ],
+      "y_mm": [
+        19,
+        21.5
+      ],
+      "duration_us": 100000,
+      "min_vx_mm_s": 100,
+      "exit_at_us": 800000,
+      "delay_range_us": [
+        20000,
+        40000,
+        1000
+      ],
+      "arrive_by_us": 520000,
+      "trigger_x_mm": 37,
+      "receive": {
+        "x_mm": [
+          65,
+          115
+        ],
+        "y_mm": [
+          19,
+          21.5
+        ],
+        "z_mm": [
+          -1,
+          1
+        ],
+        "duration_us": 100000,
+        "min_vx_mm_s": 100
+      }
+    },
+    "settled": {
+      "x_mm": [
+        116,
+        125
+      ],
+      "y_mm": [
+        19,
+        21.5
+      ],
+      "z_mm": [
+        -1,
+        1
+      ],
+      "start_us": 1350000,
+      "duration_us": 100000,
+      "max_speed_mm_s": 5
+    }
+  }
+}

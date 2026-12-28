@@ -24,6 +24,11 @@ void History::State::Entry::check_removal_dependencies(
         return std::ranges::find(connection_ids, id) != connection_ids.end();
     };
     std::vector<std::string> affected;
+    if (input.contains("target") && input.at("target").contains("handoff")) {
+        const auto& binding = input.at("target").at("handoff");
+        if (removes_part(binding.at("part_id").get_ref<const std::string&>()))
+            affected.push_back("工件交接目标 " + std::string(part_id));
+    }
     std::set<std::string> affected_sensors;
     for (const auto& sensor : sensors) {
         if (removes_part(sensor.part_id) || removes_part(sensor.target_part_id) ||
@@ -237,6 +242,50 @@ PreparedPartCommit History::prepare_duplicate_part(const View& base, const std::
         candidate_raw = std::move(copied_view);
     }
     return prepare_add_part(base, candidate_raw);
+}
+
+PreparedPartCommit History::prepare_set_handoff(const View& base, const json& handoff_or_null) const {
+    if (!state || !base || base != current()) throw std::invalid_argument("stale design base");
+    if (base->state != DesignState::assembly)
+        throw std::invalid_argument("工件交接目标仅支持装配视图");
+
+    auto input = base->input;
+    auto target = input.value("target", json::object());
+    if (handoff_or_null.is_null()) target.erase("handoff");
+    else target["handoff"] = handoff_or_null;
+    if (target.empty()) input.erase("target");
+    else input["target"] = std::move(target);
+    if (input == base->input)
+        throw std::invalid_argument("工件交接目标未发生变更");
+    return prepare_trial_edit(base, std::move(input));
+}
+
+PreparedPartCommit History::prepare_trial_extension(const View& base, std::int64_t observe_until_us) const {
+    if (!state || !base || base != current()) throw std::invalid_argument("stale design base");
+    if (base->state != DesignState::assembly)
+        throw std::invalid_argument("仅支持延长装配试算");
+    const auto sim = parse_simulation(base->input.at("simulation"));
+    const auto step_us = sim.step_ns / 1000;
+    if (observe_until_us <= step_us * sim.steps || observe_until_us % step_us != 0 ||
+        observe_until_us / step_us > 100'000)
+        throw std::invalid_argument("延长试算须晚于原末帧，且对齐原步长，总步数不能超过 100000");
+    auto input = base->input;
+    input["simulation"]["steps"] = observe_until_us / step_us;
+    return prepare_trial_edit(base, std::move(input));
+}
+
+PreparedPartCommit History::prepare_trial_edit(const View& base, json input) const {
+    auto next = state->current_entry;
+    next.input = std::move(input);
+    auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->owner = state;
+    impl->base = base;
+    impl->successor = std::make_shared<State>(*state);
+    auto& after = *impl->successor;
+    after.future.clear();
+    after.commit_entry(std::move(next), after.past);
+    impl->view = after.current;
+    return PreparedPartCommit{std::move(impl)};
 }
 
 PreparedPartCommit History::prepare_delete_part(const View& base, const std::string& part_id) const {

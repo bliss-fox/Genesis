@@ -123,6 +123,7 @@ public:
     json energy_budget = json::object();
     json drive_summary = json::object();
     json load_summary = json::object();
+    json context = json::object();
     // UI-thread playback state (never affects Chrono physics stepping!)
     bool has_shown = false;
     size_t shown = 0, skipped = 0;
@@ -189,11 +190,14 @@ public:
                 drive_summary = report.at("trajectory").at("drive_summary");
             if (report.at("trajectory").contains("load_summary"))
                 load_summary = report.at("trajectory").at("load_summary");
+            context = world::handoff_run_context(report);
             save(path, report);
         } catch (const std::exception& ex) {
             status = "error";
             evaluation = trajectory = "incomplete";
             outcome = physics_status = "computation_failed";
+            target_status = "not_checked";
+            context.clear();
             diagnostic = ex.what();
         }
         done.store(true, std::memory_order_release);
@@ -203,6 +207,22 @@ public:
     size_t total_slots() const { return slots.size(); }
     const world::AssemblyFrame* published_frame_at(size_t idx) const {
         return (idx < published() && idx < slots.size()) ? &slots[idx] : nullptr;
+    }
+
+    bool has_complete_measurements() const {
+        return done.load() && reported && revoked.empty() && status == "completed" &&
+               physics_status == "passed" && outcome != "insufficient_power" && published() == total_slots();
+    }
+
+    bool seek_completed(size_t index) {
+        if (hold_space_mode || stopped || !has_complete_measurements() || index >= published()) return false;
+        shown = index;
+        has_shown = true;
+        play_cursor_ns = slots[index].time_ns;
+        last_tick = Clock::now();
+        playback_completed = index + 1 == slots.size();
+        paused = !playback_completed;
+        return true;
     }
 
     void read_latest(world::AssemblyFrame& frame) {

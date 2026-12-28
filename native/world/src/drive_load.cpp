@@ -276,7 +276,7 @@ void validate_assembly_target_json(const json& target) {
     }
     fields(target, {"min_output_swing_deg", "min_output_displacement_deg",
                     "min_input_rotation_deg", "require_unidirectional_input",
-                    "min_load_work_j"});
+                    "min_load_work_j", "handoff"});
     for (const auto* key : {"min_output_swing_deg", "min_output_displacement_deg",
                             "min_input_rotation_deg", "min_load_work_j"}) {
         if (target.contains(key)) {
@@ -292,7 +292,9 @@ void validate_assembly_target_json(const json& target) {
     }
 }
 
-json evaluate_assembly_target_readonly(const json& target, const json& traj) {
+json evaluate_assembly_target_readonly(const json& target, const json& traj,
+                                       const Simulation& sim, const std::vector<AssemblySnapshot>& snapshots,
+                                       std::stop_token stop) {
     json checks = json::object();
     bool all_passed = true;
     const bool has_drive_sum = traj.contains("drive_summary") && traj.at("drive_summary").is_object();
@@ -382,6 +384,13 @@ json evaluate_assembly_target_readonly(const json& target, const json& traj) {
             checks["min_load_work_j"] = {{"required", req}, {"actual", act}, {"status", ok ? "passed" : "failed"}};
             if (!ok) all_passed = false;
         }
+    }
+    if (target.contains("handoff")) {
+        auto& handoff = checks["handoff"];
+        handoff = check_handoff(target.at("handoff"), sim, snapshots, stop);
+        if (handoff.at("status") == "not_checked")
+            return {{"status", "not_checked"}, {"diagnostic", handoff.at("diagnostic")}, {"checks", std::move(checks)}};
+        if (handoff.at("status") != "passed") all_passed = false;
     }
     return {{"status", all_passed ? "passed" : "failed"}, {"checks", std::move(checks)}};
 }

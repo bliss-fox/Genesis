@@ -1,0 +1,96 @@
+{
+  "format": "genesis.handoff.plan",
+  "format_version": 1,
+  "name": "侧开推架 P7 · 主推力 F 4.30 N，阻尼 b 20 N·s/m，刚度 k 12 N/m，侧开力 3 N",
+  "questions_file": "handoff-release-questions.json",
+  "density_pct": [95, 105],
+  "static_friction": [0.0025, 0.02],
+  "sliding_ratio": 0.9,
+  "step_us": [
+    1000,
+    250,
+    50
+  ],
+  "models": [
+    {
+      "id": "G1",
+      "name": "G1   F-1%  b-1%  k-10%",
+      "file": "handoff-gate.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-gate", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.257}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 19.8}],
+      "springs": [{"id": "spring-return", "stiffness": 10.8}]
+    },
+    {
+      "id": "G2",
+      "name": "G2   F-1%  b-1%  k+10%",
+      "file": "handoff-gate.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-gate", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.257}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 19.8}],
+      "springs": [{"id": "spring-return", "stiffness": 13.2}]
+    },
+    {
+      "id": "G3",
+      "name": "G3   F-1%  b+1%  k-10%",
+      "file": "handoff-gate.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-gate", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.257}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 20.2}],
+      "springs": [{"id": "spring-return", "stiffness": 10.8}]
+    },
+    {
+      "id": "G4",
+      "name": "G4   F-1%  b+1%  k+10%",
+      "file": "handoff-gate.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-gate", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.257}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 20.2}],
+      "springs": [{"id": "spring-return", "stiffness": 13.2}]
+    },
+    {
+      "id": "G5",
+      "name": "G5   F+1%  b-1%  k-10%",
+      "file": "handoff-gate.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-gate", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.343}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 19.8}],
+      "springs": [{"id": "spring-return", "stiffness": 10.8}]
+    },
+    {
+      "id": "G6",
+      "name": "G6   F+1%  b-1%  k+10%",
+      "file": "handoff-gate.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-gate", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.343}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 19.8}],
+      "springs": [{"id": "spring-return", "stiffness": 13.2}]
+    },
+    {
+      "id": "G7",
+      "name": "G7   F+1%  b+1%  k-10%",
+      "file": "handoff-gate.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-gate", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.343}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 20.2}],
+      "springs": [{"id": "spring-return", "stiffness": 10.8}]
+    },
+    {
+      "id": "G8",
+      "name": "G8   F+1%  b+1%  k+10%",
+      "file": "handoff-gate.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-gate", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.343}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 20.2}],
+      "springs": [{"id": "spring-return", "stiffness": 13.2}]
+    }
+  ]
+}

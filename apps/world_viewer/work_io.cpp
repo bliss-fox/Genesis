@@ -1,5 +1,6 @@
 #include "client.hpp"
 #include <cad_io.hpp>
+#include <document.hpp>
 #include <commdlg.h>
 #include <format>
 
@@ -77,6 +78,9 @@ void Client::update_window_title() {
     std::wstring title;
     if (sample_mode) {
         title = L"Genesis    /    重力试验台     ·     示例     |     Wicked Engine    DX12";
+    } else if (work_origin == "sample_derived" && current_work_path.empty()) {
+        title = L"Genesis    /    示例副本" + std::wstring(has_unsaved_changes() ? L" *" : L"") +
+                L"     |     Wicked Engine    DX12";
     } else if (!current_work_path.empty()) {
         const std::wstring fname = current_work_path.filename().wstring();
         const std::wstring star = has_unsaved_changes() ? L" *" : L"";
@@ -90,13 +94,13 @@ void Client::update_window_title() {
     SetWindowTextW(main_hwnd, title.c_str());
 }
 
-bool Client::save_work_to_path(const fs::path& path) {
+bool Client::save_work_to_path(const fs::path& file_path) {
     if (!design || !world::view_has_part(design)) {
         if (saved_experiment_fingerprint.has_value()) {
             edit_error = "当前不支持保存空作品：请先按 Z 撤销恢复零件，或选择放弃修改";
             show_notice(edit_error, 4000);
             record("work_save_failed", {
-                {"path", wide_to_utf8(path.wstring())},
+                {"path", wide_to_utf8(file_path.wstring())},
                 {"work_id", work_id},
                 {"reason", "empty_work_unsupported"},
                 {"diagnostic", edit_error}
@@ -150,22 +154,22 @@ bool Client::save_work_to_path(const fs::path& path) {
     }
     const bool fail_once = std::exchange(test_save_fail_once, false);
     try {
-        world::save_work_archive(path, design, work_id, session, &prov, fail_once);
+        world::save_work_archive(file_path, design, work_id, session, &prov, fail_once);
     } catch (const std::exception& ex) {
         edit_error = std::string("保存失败：") + ex.what();
-        record("work_save_failed", {{"path", wide_to_utf8(path.wstring())}, {"work_id", work_id},
+        record("work_save_failed", {{"path", wide_to_utf8(file_path.wstring())}, {"work_id", work_id},
                                     {"diagnostic", ex.what()}});
         return false;
     }
-    current_work_path = path;
+    current_work_path = file_path;
     sample_mode = false;
     saved_experiment_fingerprint = vdata.at("experiment_fingerprint").get<std::string>();
     edit_error.clear();
     update_window_title();
-    show_notice("已保存作品：" + wide_to_utf8(path.filename().wstring()), 3000);
+    show_notice("已保存作品：" + wide_to_utf8(file_path.filename().wstring()), 3000);
     const int saved_fmt_ver = world::work_archive_format_version(design);
     json ev{
-        {"path", wide_to_utf8(path.wstring())},
+        {"path", wide_to_utf8(file_path.wstring())},
         {"work_id", work_id},
         {"session_id", session},
         {"format_version", saved_fmt_ver},
@@ -243,13 +247,44 @@ bool Client::save_work(HWND h, bool save_as) {
     return save_work_to_path(chosen);
 }
 
-bool Client::open_work_from_path(const fs::path& path, bool startup) {
+void Client::open_handoff_copy(ui::HandoffCopy choice) {
+    if (unsaved_prompt_active() || closing_state || unsaved_guard.saving) return;
+    if (draft || creation || part_edit || active_build || connection_editing_active() ||
+        power_load_ui_active() || active || (active_assembly && active_assembly->hold_space_mode)) {
+        show_notice("请先确认或取消当前编辑或试动", 3000);
+        return;
+    }
+    if (active_assembly) release("open_handoff_copy");
+    pending_copy = std::move(choice);
+    request_guarded_action(main_hwnd, GuardAction::open_handoff_copy, "handoff_copy");
+}
+
+bool Client::open_work_from_path(const fs::path& file_path, bool startup, bool isolated_copy) {
+    const bool bundled = isolated_copy && pending_copy.bundled;
     world::LoadedWorkArchive loaded;
     try {
-        loaded = world::load_work_archive(path);
+        if (isolated_copy) {
+            if (pending_copy.plan) {
+                loaded.view = world::handoff_plan_case(pending_copy.plan, pending_copy.index);
+            } else {
+                const auto req = world::parse_strict_json(world::read_document(file_path));
+                loaded.view = world::prepare_assembly_view(req.at("design"), req);
+            }
+            const auto bom = world::view_assembly_bom(loaded.view);
+            if (bundled && (bom.at("project").at("total_kind_count") != 0 ||
+                            bom.at("example").at("total_instance_count") != world::view_part_count(loaded.view)))
+                throw std::invalid_argument("示例须在同版 BOM 中单独标记全部实例");
+            loaded.meta.work_id = "handoff-" + make_fresh_session_id();
+            loaded.meta.origin = bundled ? "sample_derived" : world::view_work_origin(loaded.view);
+            loaded.meta.issued_part_ids = world::view_issued_part_ids(loaded.view);
+            loaded.meta.issued_connection_ids = world::view_issued_connection_ids(loaded.view);
+            loaded.meta.format_version = world::work_archive_format_version(loaded.view);
+        } else {
+            loaded = world::load_work_archive(file_path);
+        }
     } catch (const std::exception& ex) {
         edit_error = std::string("打开存档失败：") + ex.what();
-        record("work_open_failed", {{"path", wide_to_utf8(path.wstring())}, {"diagnostic", ex.what()}});
+        record("work_open_failed", {{"path", wide_to_utf8(file_path.wstring())}, {"diagnostic", ex.what()}});
         return false;
     }
 
@@ -263,7 +298,7 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
         } catch (const std::exception& ex) {
             viewport.retire_part_gpu(staged, false);
             edit_error = std::string("打开存档准备渲染资源失败：") + ex.what();
-            record("work_open_failed", {{"path", wide_to_utf8(path.wstring())}, {"diagnostic", ex.what()}});
+            record("work_open_failed", {{"path", wide_to_utf8(file_path.wstring())}, {"diagnostic", ex.what()}});
             return false;
         }
 
@@ -293,8 +328,9 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
     history.reset(design);
     work_id = loaded.meta.work_id;
     work_origin = loaded.meta.origin.empty() ? std::string("user_created") : loaded.meta.origin;
-    current_work_path = fs::absolute(path);
-    saved_experiment_fingerprint = data.at("experiment_fingerprint").get<std::string>();
+    current_work_path = isolated_copy ? fs::path{} : fs::absolute(file_path);
+    if (isolated_copy && !bundled) saved_experiment_fingerprint.reset();
+    else saved_experiment_fingerprint = data.at("experiment_fingerprint").get<std::string>();
     part_raw_inputs.clear();
     part_thickness_sources.clear();
     last_click_part_id.clear();
@@ -343,6 +379,28 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
     }
     const auto pids = world::view_part_ids(design);
     active_part_id = pids.empty() ? std::string{} : pids.front();
+    const auto& input = world::view_input(design);
+    handoff = {};
+    if (input.contains("target") && input.at("target").contains("handoff")) {
+        active_part_id = input.at("target").at("handoff").at("part_id").get<std::string>();
+        handoff.open = true;
+    }
+    if (isolated_copy && pending_copy.plan) {
+        const auto& info = world::handoff_plan_info(pending_copy.plan);
+        const auto& model = info.at("models").at(pending_copy.index / info.at("runs_per_model").get<size_t>());
+        active_part_id = model.at("part_id").get<std::string>();
+        handoff.open = true;
+        handoff.source = design;
+        handoff.draft.part_id = active_part_id;
+        handoff.imported = info.at("questions");
+        handoff.plan = pending_copy.plan;
+        handoff.plan_part = active_part_id;
+        handoff.example = bundled;
+        handoff_comparison.focus_copy(pending_copy);
+        handoff.draft.load(info.at("questions").at(pending_copy.question));
+        handoff.notice = std::format("{} {}  ·  对照行 {}，当前副本独立重跑", bundled ? "示例" : "方案",
+                                     model.at("id").get<std::string>(), pending_copy.index);
+    }
     viewport.selected = active_part_id;
     if (dstate == world::DesignState::assembly) {
         pivot = {};
@@ -387,6 +445,7 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
     physics_status.clear();
     drive_status.clear();
     drive_behavior.clear();
+    target_status.clear();
     last_energy_budget.reset();
     diagnostic.clear();
     edit_error.clear();
@@ -396,17 +455,20 @@ bool Client::open_work_from_path(const fs::path& path, bool startup) {
         if (dstate != world::DesignState::assembly) viewport.pose(frame);
         viewport.fit_part();
         update_window_title();
-        show_notice("已打开作品（新会话，旧试算与授权已清零）：" + wide_to_utf8(path.filename().wstring()), 3200);
+        if (bundled) show_notice("已打开交接示例副本。运行试算后可在同一轨迹上改换问题。", 3200);
+        else if (isolated_copy) show_notice("已打开独立的对照副本。请另存为新作品。", 3200);
+        else show_notice("已打开作品（新会话，旧试算与授权已清零）：" + wide_to_utf8(file_path.filename().wstring()), 3200);
     }
 
     const auto rev = data.at("revision").get<size_t>();
     save_design_artifact(rev, design);
     const auto bom = world::view_assembly_bom(design, /*sample_mode=*/false);
     json opened_ev{
-        {"path", wide_to_utf8(current_work_path.wstring())},
+        {"path", wide_to_utf8(file_path.wstring())},
+        {"example", bundled}, {"isolated_copy", isolated_copy},
         {"format_version", loaded.meta.format_version},
         {"work_id", work_id},
-        {"restored_work_id", true},
+        {"restored_work_id", !isolated_copy},
         {"saved_from_session_id", loaded.meta.saved_from_session_id},
         {"previous_session_id", previous_session},
         {"session_id", session},
@@ -604,7 +666,7 @@ void Client::request_guarded_action(HWND h, GuardAction action, const char* trig
     if (action != GuardAction::close_window && !unsaved_guard.active() && !unsaved_guard.saving) {
         if (any_trial_active() || draft || creation || part_edit || active_build ||
             connection_editing_active()) {
-            if (action == GuardAction::open_work)
+            if (action == GuardAction::open_work || action == GuardAction::open_handoff_copy)
                 show_notice("请先确认或取消当前编辑/试动后再打开作品");
             return;
         }
@@ -653,6 +715,14 @@ void Client::execute_guard_action(HWND h, GuardAction action) {
     case GuardAction::open_work:
         open_work_dialog(h);
         break;
+    case GuardAction::open_handoff_copy: {
+        const bool replay = bool(pending_copy.plan);
+        const auto file = replay ? pending_copy.filename : exe_dir / "examples" / pending_copy.filename;
+        const bool opened = open_work_from_path(file, false, true);
+        pending_copy = {};
+        if (opened && replay) start_assembly_trial(false);
+        break;
+    }
     case GuardAction::new_part:
         begin_sketch(false);
         break;
@@ -664,6 +734,7 @@ bool Client::guard_resolve(HWND h, const char* choice) {
     const auto pending_action = *unsaved_guard.pending;
     if (std::string_view(choice) == "cancel") {
         if (auto act = unsaved_guard.cancel()) {
+            if (*act == GuardAction::open_handoff_copy) pending_copy = {};
             record("unsaved_guard_choice", {{"action", guard_action_name(*act)}, {"choice", "cancel"}});
         }
         return true;

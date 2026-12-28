@@ -1,4 +1,5 @@
 #include "imgui_backend.hpp"
+#include "ui_input.hpp"
 
 #include <backends/imgui_impl_win32.h>
 #include <algorithm>
@@ -260,8 +261,19 @@ bool ImGuiWickedBackend::want_capture_mouse() const {
     return initialized_ && ImGui::GetIO().WantCaptureMouse;
 }
 
-bool ImGuiWickedBackend::want_capture_keyboard() const {
-    return initialized_ && ImGui::GetIO().WantCaptureKeyboard;
+bool ImGuiWickedBackend::captures_pointer_at(POINT position) const {
+    return initialized_ && ui::captures_pointer_at({float(position.x), float(position.y)});
+}
+
+bool ImGuiWickedBackend::want_capture_keyboard(WPARAM key, bool editing) const {
+    if (!initialized_ || !ImGui::GetIO().WantCaptureKeyboard) return false;
+    // Keyboard navigation alone captures input whenever a dock has focus.
+    // Keep workspace shortcuts usable while preserving text edits and menus.
+    if (ImGui::IsAnyItemActive() || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) return true;
+    if (editing && key == VK_ESCAPE) return false;
+    if (key == VK_F5 || key == VK_F6 || key == VK_F7 || key == VK_F9) return false;
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    return !(ctrl && (key == 'S' || key == 'O' || key == 'Z' || key == 'Y'));
 }
 
 bool ImGuiWickedBackend::want_text_input() const {

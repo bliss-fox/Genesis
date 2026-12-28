@@ -170,6 +170,7 @@ public:
     std::array<DirectX::XMFLOAT2, 3> axis_points(const XYZ* proposed_mm = nullptr) const;
     std::array<DirectX::XMFLOAT2, 2> gravity_points() const;
     DirectX::XMFLOAT2 project_mm(const XYZ& point_mm) const;
+    std::optional<DirectX::XMFLOAT2> project_visible_mm(const XYZ& point_mm) const;
     std::optional<DirectX::XMFLOAT2> project_anchor(const std::string& pid, const XYZ& local_mm) const;
     std::optional<XYZ> plane_hit(float x, float y, const XYZ& point_mm, const XYZ& normal) const;
     FaceHit pick_part_face(float x, float y, float scale) const;

@@ -23,6 +23,7 @@ set(occt_extra_runtime_dlls
 add_library(world SHARED
     src/geometry.cpp src/cad_io.cpp src/connections.cpp src/dynamics.cpp src/dynamics_3d.cpp
     src/trajectory.cpp src/automation.cpp src/ai_advisor.cpp
+    src/handoff.cpp src/handoff_plan.cpp src/handoff_review.cpp src/handoff_beam.cpp
     src/strict_json.cpp src/design_parse.cpp src/bom.cpp src/drive_load.cpp src/view.cpp
     src/experiment.cpp src/history.cpp src/history_connections.cpp src/work_archive.cpp)
 target_compile_features(world PUBLIC cxx_std_20)
@@ -46,6 +47,7 @@ foreach(contract_target IN ITEMS
     world_m24_contract:tests/m24_contract.cpp
     world_m25_contract:tests/m25_contract.cpp
     world_m26_contract:tests/m26_contract.cpp
+    world_handoff_contract:tests/handoff_contract.cpp
     world_trial_contract:tests/trial_contract.cpp)
     string(REPLACE ":" ";" pair "${contract_target}")
     list(GET pair 0 tgt)

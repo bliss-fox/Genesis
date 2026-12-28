@@ -1,0 +1,91 @@
+{
+  "format": "genesis.handoff.plan",
+  "format_version": 1,
+  "name": "下游交接 · 越过出口后，工件是否仍向前？",
+  "questions_file": "handoff-release-questions.json",
+  "density_pct": [
+    100
+  ],
+  "static_friction": [
+    0.0025,
+    0.005,
+    0.02
+  ],
+  "sliding_ratio": 0.9,
+  "step_us": [
+    1000,
+    250,
+    50
+  ],
+  "models": [
+    {
+      "id": "P1",
+      "name": "推杆 P1 · 3.70 N",
+      "file": "handoff-pusher.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "推杆 P5 · 回位弹簧",
+      "file": "handoff-spring.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "P6 · 门形推架",
+      "file": "handoff-carriage.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ]
+    },
+    {
+      "id": "P7",
+      "name": "P7 · 3 N 侧开挡块",
+      "file": "handoff-gate.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-gate",
+        "part-payload"
+      ]
+    },
+    {
+      "id": "W",
+      "name": "W · 仅 1 N 侧开挡块",
+      "file": "handoff-gate.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-gate",
+        "part-payload"
+      ],
+      "drives": [
+        {
+          "connection_id": "conn-gate",
+          "force_n": 1
+        }
+      ]
+    },
+    {
+      "id": "P1b",
+      "name": "P1b · 单面推杆 3.64 N",
+      "file": "handoff-trim.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ]
+    }
+  ],
+  "observe_until_us": 1000000
+}

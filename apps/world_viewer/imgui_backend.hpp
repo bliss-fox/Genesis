@@ -30,7 +30,8 @@ public:
     void render(wi::graphics::CommandList cmd);
 
     bool want_capture_mouse() const;
-    bool want_capture_keyboard() const;
+    bool captures_pointer_at(POINT position) const;
+    bool want_capture_keyboard(WPARAM key, bool editing) const;
     bool want_text_input() const;
 
 private:

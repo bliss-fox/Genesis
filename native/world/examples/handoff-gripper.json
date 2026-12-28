@@ -1,0 +1,640 @@
+{
+  "design": {
+    "mode": "3d",
+    "parts": [
+      {
+        "id": "part-table",
+        "outline_mm": [
+          [
+            -130,
+            -10
+          ],
+          [
+            130,
+            -10
+          ],
+          [
+            130,
+            10
+          ],
+          [
+            -130,
+            10
+          ]
+        ],
+        "cuts_mm": [],
+        "thickness_mm": 120,
+        "density_kg_m3": 7850,
+        "density_source": "stage4_benchmark_material",
+        "pose": {
+          "position_mm": [
+            0,
+            0,
+            0
+          ],
+          "rotation_deg": 0
+        },
+        "collision_shape": "box",
+        "contact_material": {
+          "static_friction": 0.08,
+          "sliding_friction": 0.06,
+          "restitution": 0.02,
+          "source": "stainless_table"
+        },
+        "name": "承载台",
+        "bom_id": "sample-table",
+        "is_example": true
+      },
+      {
+        "id": "part-shuttle",
+        "outline_mm": [
+          [
+            -20,
+            -7
+          ],
+          [
+            20,
+            -7
+          ],
+          [
+            20,
+            7
+          ],
+          [
+            -20,
+            7
+          ]
+        ],
+        "cuts_mm": [],
+        "thickness_mm": 80,
+        "density_kg_m3": 2700,
+        "density_source": "stage4_benchmark_material",
+        "pose": {
+          "position_mm": [
+            -50,
+            52,
+            0
+          ],
+          "rotation_deg": 0
+        },
+        "collision_shape": "none",
+        "name": "搬运滑台",
+        "bom_id": "sample-shuttle",
+        "is_example": true
+      },
+      {
+        "id": "part-jaw-l",
+        "outline_mm": [
+          [
+            -13,
+            -9
+          ],
+          [
+            13,
+            -9
+          ],
+          [
+            13,
+            9
+          ],
+          [
+            -13,
+            9
+          ]
+        ],
+        "cuts_mm": [],
+        "thickness_mm": 10,
+        "density_kg_m3": 2700,
+        "density_source": "stage4_benchmark_material",
+        "pose": {
+          "position_mm": [
+            -50,
+            20.1,
+            -23
+          ],
+          "rotation_deg": 0
+        },
+        "collision_shape": "box",
+        "contact_material": {
+          "static_friction": 0.005,
+          "sliding_friction": 0.0045000000000000005,
+          "restitution": 0.02,
+          "source": "gripper_pad"
+        },
+        "name": "左夹爪",
+        "bom_id": "sample-jaw-l",
+        "is_example": true
+      },
+      {
+        "id": "part-jaw-r",
+        "outline_mm": [
+          [
+            -13,
+            -9
+          ],
+          [
+            13,
+            -9
+          ],
+          [
+            13,
+            9
+          ],
+          [
+            -13,
+            9
+          ]
+        ],
+        "cuts_mm": [],
+        "thickness_mm": 10,
+        "density_kg_m3": 2700,
+        "density_source": "stage4_benchmark_material",
+        "pose": {
+          "position_mm": [
+            -50,
+            20.1,
+            23
+          ],
+          "rotation_deg": 0
+        },
+        "collision_shape": "box",
+        "contact_material": {
+          "static_friction": 0.005,
+          "sliding_friction": 0.0045000000000000005,
+          "restitution": 0.02,
+          "source": "gripper_pad"
+        },
+        "name": "右夹爪",
+        "bom_id": "sample-jaw-r",
+        "is_example": true
+      },
+      {
+        "id": "part-wp",
+        "outline_mm": [
+          [
+            -15,
+            -10
+          ],
+          [
+            15,
+            -10
+          ],
+          [
+            15,
+            10
+          ],
+          [
+            -15,
+            10
+          ]
+        ],
+        "cuts_mm": [],
+        "thickness_mm": 30,
+        "density_kg_m3": 2700,
+        "density_source": "stage4_benchmark_material",
+        "pose": {
+          "position_mm": [
+            -50,
+            20.1,
+            0
+          ],
+          "rotation_deg": 0
+        },
+        "collision_shape": "box",
+        "contact_material": {
+          "static_friction": 0.005,
+          "sliding_friction": 0.0045000000000000005,
+          "restitution": 0.02,
+          "source": "workpiece_al"
+        },
+        "name": "试验工件",
+        "bom_id": "sample-wp",
+        "is_example": true
+      }
+    ],
+    "frame_part_id": "part-table",
+    "contacts": {
+      "enabled": true,
+      "margin_mm": 0.2,
+      "default_material": {
+        "static_friction": 0.08,
+        "sliding_friction": 0.06,
+        "restitution": 0.02,
+        "source": "stainless_table"
+      }
+    },
+    "connections": [
+      {
+        "axis": [
+          1,
+          0,
+          0
+        ],
+        "id": "conn-gantry",
+        "limits_mm": [
+          -2,
+          102
+        ],
+        "local_anchor_a_mm": [
+          -50,
+          52,
+          0
+        ],
+        "local_anchor_b_mm": [
+          0,
+          0,
+          0
+        ],
+        "part_a_id": "part-table",
+        "part_b_id": "part-shuttle",
+        "status": "valid",
+        "type": "prismatic"
+      },
+      {
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "id": "conn-jaw-l",
+        "limits_mm": [
+          -2,
+          10
+        ],
+        "local_anchor_a_mm": [
+          0,
+          -31.9,
+          -23
+        ],
+        "local_anchor_b_mm": [
+          0,
+          0,
+          0
+        ],
+        "part_a_id": "part-shuttle",
+        "part_b_id": "part-jaw-l",
+        "status": "valid",
+        "type": "prismatic"
+      },
+      {
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "id": "conn-jaw-r",
+        "limits_mm": [
+          -2,
+          10
+        ],
+        "local_anchor_a_mm": [
+          0,
+          -31.9,
+          23
+        ],
+        "local_anchor_b_mm": [
+          0,
+          0,
+          0
+        ],
+        "part_a_id": "part-shuttle",
+        "part_b_id": "part-jaw-r",
+        "status": "valid",
+        "type": "prismatic"
+      }
+    ],
+    "drive": {
+      "connection_id": "conn-gantry",
+      "cutoff_time_s": null,
+      "direction": 1,
+      "enabled": true,
+      "force_n": 15
+    },
+    "drives": [
+      {
+        "connection_id": "conn-jaw-l",
+        "force_n": 18,
+        "direction": 1,
+        "enabled": true,
+        "cutoff_time_s": null
+      },
+      {
+        "connection_id": "conn-jaw-r",
+        "force_n": 18,
+        "direction": 1,
+        "enabled": true,
+        "cutoff_time_s": null
+      }
+    ],
+    "load": {
+      "connection_id": "conn-gantry",
+      "damping_n_s_per_m": 24,
+      "enabled": true
+    },
+    "loads": [
+      {
+        "connection_id": "conn-jaw-l",
+        "damping_n_s_per_m": 15,
+        "enabled": true
+      },
+      {
+        "connection_id": "conn-jaw-r",
+        "damping_n_s_per_m": 15,
+        "enabled": true
+      }
+    ],
+    "sensors": [
+      {
+        "id": "prox-a",
+        "type": "proximity",
+        "part_id": "part-table",
+        "local_point_mm": [
+          -50,
+          20.1,
+          0
+        ],
+        "target_part_id": "part-wp",
+        "range_mm": 10
+      },
+      {
+        "id": "force-jaw",
+        "type": "force_torque",
+        "part_id": "part-jaw-l",
+        "other_part_id": "part-wp",
+        "threshold": 4,
+        "trigger": "gte"
+      },
+      {
+        "id": "lim-b",
+        "type": "limit_switch",
+        "connection_id": "conn-gantry",
+        "threshold": 95,
+        "trigger": "gte"
+      },
+      {
+        "id": "lim-open",
+        "type": "limit_switch",
+        "connection_id": "conn-jaw-l",
+        "threshold": 1,
+        "trigger": "lte"
+      }
+    ],
+    "controller": {
+      "scan_period_us": 2000,
+      "initial_state": "DETECT",
+      "states": [
+        {
+          "name": "DETECT",
+          "outputs": [
+            {
+              "connection_id": "conn-gantry",
+              "enabled": false
+            },
+            {
+              "connection_id": "conn-jaw-l",
+              "enabled": false
+            },
+            {
+              "connection_id": "conn-jaw-r",
+              "enabled": false
+            }
+          ],
+          "transitions": [
+            {
+              "to": "CLAMP",
+              "all": [
+                {
+                  "sensor_id": "prox-a",
+                  "op": "eq",
+                  "value": true
+                }
+              ],
+              "min_dwell_s": 0.01
+            }
+          ]
+        },
+        {
+          "name": "CLAMP",
+          "outputs": [
+            {
+              "connection_id": "conn-gantry",
+              "enabled": false
+            },
+            {
+              "connection_id": "conn-jaw-l",
+              "enabled": true,
+              "direction": 1,
+              "scale": 1
+            },
+            {
+              "connection_id": "conn-jaw-r",
+              "enabled": true,
+              "direction": 1,
+              "scale": 1
+            }
+          ],
+          "transitions": [
+            {
+              "to": "TRANSFER",
+              "all": [
+                {
+                  "sensor_id": "force-jaw",
+                  "op": "eq",
+                  "value": true
+                }
+              ],
+              "min_dwell_s": 0.04
+            }
+          ]
+        },
+        {
+          "name": "TRANSFER",
+          "outputs": [
+            {
+              "connection_id": "conn-gantry",
+              "enabled": true,
+              "direction": 1,
+              "scale": 1
+            },
+            {
+              "connection_id": "conn-jaw-l",
+              "enabled": true,
+              "direction": 1,
+              "scale": 1
+            },
+            {
+              "connection_id": "conn-jaw-r",
+              "enabled": true,
+              "direction": 1,
+              "scale": 1
+            }
+          ],
+          "transitions": [
+            {
+              "to": "BRAKE",
+              "all": [
+                {
+                  "sensor_id": "lim-b",
+                  "op": "eq",
+                  "value": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "BRAKE",
+          "outputs": [
+            {
+              "connection_id": "conn-gantry",
+              "enabled": false
+            },
+            {
+              "connection_id": "conn-jaw-l",
+              "enabled": true,
+              "direction": 1,
+              "scale": 1
+            },
+            {
+              "connection_id": "conn-jaw-r",
+              "enabled": true,
+              "direction": 1,
+              "scale": 1
+            }
+          ],
+          "transitions": [
+            {
+              "to": "RELEASE",
+              "min_dwell_s": 0.14
+            }
+          ]
+        },
+        {
+          "name": "RELEASE",
+          "outputs": [
+            {
+              "connection_id": "conn-gantry",
+              "enabled": false
+            },
+            {
+              "connection_id": "conn-jaw-l",
+              "enabled": true,
+              "direction": -1,
+              "scale": 0.6
+            },
+            {
+              "connection_id": "conn-jaw-r",
+              "enabled": true,
+              "direction": -1,
+              "scale": 0.6
+            }
+          ],
+          "transitions": [
+            {
+              "to": "DONE",
+              "all": [
+                {
+                  "sensor_id": "lim-open",
+                  "op": "eq",
+                  "value": true
+                }
+              ],
+              "min_dwell_s": 0.03
+            }
+          ]
+        },
+        {
+          "name": "DONE",
+          "outputs": [
+            {
+              "connection_id": "conn-gantry",
+              "enabled": false
+            },
+            {
+              "connection_id": "conn-jaw-l",
+              "enabled": false
+            },
+            {
+              "connection_id": "conn-jaw-r",
+              "enabled": false
+            }
+          ],
+          "transitions": []
+        }
+      ]
+    },
+    "bom": {
+      "version": "handoff-example-v1",
+      "items": [
+        {
+          "bom_id": "sample-table",
+          "name": "承载台",
+          "category": "加工件",
+          "part_number": "DEMO-01",
+          "planned_qty": 1,
+          "is_example": true
+        },
+        {
+          "bom_id": "sample-shuttle",
+          "name": "搬运滑台",
+          "category": "采购总成",
+          "part_number": "DEMO-02",
+          "planned_qty": 1,
+          "is_example": true
+        },
+        {
+          "bom_id": "sample-jaw-l",
+          "name": "左夹爪",
+          "category": "加工件",
+          "part_number": "DEMO-03",
+          "planned_qty": 1,
+          "is_example": true
+        },
+        {
+          "bom_id": "sample-jaw-r",
+          "name": "右夹爪",
+          "category": "加工件",
+          "part_number": "DEMO-04",
+          "planned_qty": 1,
+          "is_example": true
+        },
+        {
+          "bom_id": "sample-wp",
+          "name": "试验工件",
+          "category": "内部件",
+          "part_number": "DEMO-05",
+          "planned_qty": 1,
+          "is_example": true
+        }
+      ]
+    }
+  },
+  "simulation": {
+    "solver": "chrono_bb",
+    "gravity_m_s2": [
+      0,
+      -9.80665,
+      0
+    ],
+    "step_us": 1000,
+    "steps": 800
+  },
+  "target": {
+    "handoff": {
+      "part_id": "part-wp",
+      "rule": {
+        "x_mm": [
+          40,
+          65
+        ],
+        "y_mm": [
+          19,
+          21.5
+        ],
+        "start_us": 550000,
+        "duration_us": 150000,
+        "max_speed_mm_s": 5
+      }
+    }
+  }
+}

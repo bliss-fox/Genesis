@@ -1,4 +1,5 @@
 #include "ui_labels.hpp"
+#include "ui_input.hpp"
 
 #include <cstdio>
 #include <stdexcept>
@@ -65,6 +66,24 @@ void check_rows() {
     }
 }
 
+void check_pointer_routing() {
+    auto& io = ImGui::GetIO();
+    for (int frame = 0; frame < 5; ++frame) {
+        io.AddMousePosEvent(frame < 3 ? 700.0f : 144.0f, 444);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSize({210, 540});
+        ImGui::Begin("sidebar", nullptr, ImGuiWindowFlags_NoDecoration);
+        ImGui::End();
+        ImGui::Render();
+        if (frame == 2 || frame == 4) {
+            require(io.WantCaptureMouse == (frame == 4), "stale position fixture invalid");
+            require(captures_pointer_at({144, 444}), "fast click leaked through the sidebar");
+            require(!captures_pointer_at({700, 444}), "fast click did not reach the viewport");
+        }
+    }
+}
+
 void check_wide_bom() {
     auto& io = ImGui::GetIO();
     const std::string number = "零件编号12345678901234567890TRANSFERBASEEND";
@@ -106,6 +125,7 @@ int main() {
                 "failed to load bundled CJK font");
         check_rows();
         check_wide_bom();
+        check_pointer_routing();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
         ImGui::DestroyContext();

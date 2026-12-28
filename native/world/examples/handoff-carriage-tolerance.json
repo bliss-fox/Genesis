@@ -1,0 +1,96 @@
+{
+  "format": "genesis.handoff.plan",
+  "format_version": 1,
+  "name": "门形推架 P6 · 推力 F 4.30 N，阻尼 b 20 N·s/m，刚度 k 12 N/m，表中为相对偏差",
+  "questions_file": "handoff-questions.json",
+  "density_pct": [95, 105],
+  "static_friction": [0.0025, 0.02],
+  "sliding_ratio": 0.9,
+  "step_us": [
+    1000,
+    250,
+    50
+  ],
+  "models": [
+    {
+      "id": "U1",
+      "name": "U1   F-1%  b-1%  k-10%",
+      "file": "handoff-carriage.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.257}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 19.8}],
+      "springs": [{"id": "spring-return", "stiffness": 10.8}]
+    },
+    {
+      "id": "U2",
+      "name": "U2   F-1%  b-1%  k+10%",
+      "file": "handoff-carriage.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.257}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 19.8}],
+      "springs": [{"id": "spring-return", "stiffness": 13.2}]
+    },
+    {
+      "id": "U3",
+      "name": "U3   F-1%  b+1%  k-10%",
+      "file": "handoff-carriage.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.257}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 20.2}],
+      "springs": [{"id": "spring-return", "stiffness": 10.8}]
+    },
+    {
+      "id": "U4",
+      "name": "U4   F-1%  b+1%  k+10%",
+      "file": "handoff-carriage.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.257}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 20.2}],
+      "springs": [{"id": "spring-return", "stiffness": 13.2}]
+    },
+    {
+      "id": "U5",
+      "name": "U5   F+1%  b-1%  k-10%",
+      "file": "handoff-carriage.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.343}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 19.8}],
+      "springs": [{"id": "spring-return", "stiffness": 10.8}]
+    },
+    {
+      "id": "U6",
+      "name": "U6   F+1%  b-1%  k+10%",
+      "file": "handoff-carriage.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.343}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 19.8}],
+      "springs": [{"id": "spring-return", "stiffness": 13.2}]
+    },
+    {
+      "id": "U7",
+      "name": "U7   F+1%  b+1%  k-10%",
+      "file": "handoff-carriage.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.343}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 20.2}],
+      "springs": [{"id": "spring-return", "stiffness": 10.8}]
+    },
+    {
+      "id": "U8",
+      "name": "U8   F+1%  b+1%  k+10%",
+      "file": "handoff-carriage.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 4.343}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 20.2}],
+      "springs": [{"id": "spring-return", "stiffness": 13.2}]
+    }
+  ]
+}

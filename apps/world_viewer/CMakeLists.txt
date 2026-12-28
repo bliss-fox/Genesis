@@ -45,6 +45,14 @@ target_compile_options(viewer_labels_contract PRIVATE /utf-8 /W4 /permissive- /e
 target_include_directories(viewer_labels_contract PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(viewer_labels_contract PRIVATE genesis_imgui)
 
+# Exercise the same worker, immutable views, cached readings and replay cursor as DX12.
+add_executable(viewer_handoff_contract tests/handoff_panel_contract.cpp handoff_panel.cpp)
+target_compile_features(viewer_handoff_contract PRIVATE cxx_std_20)
+target_compile_options(viewer_handoff_contract PRIVATE /utf-8 /W4 /permissive- /external:anglebrackets /external:W0)
+target_include_directories(viewer_handoff_contract PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${repo}/native/world/include")
+target_include_directories(viewer_handoff_contract SYSTEM PRIVATE "${repo}/build/world-deps/Library/include")
+target_link_libraries(viewer_handoff_contract PRIVATE "${world}/world.lib")
+
 # Stage 4 headless contract verifying DPAPI/WinCred encrypted secret store, redaction,
 # canonical endpoint binding, and OpenAI Chat Completions / Responses payload parsing.
 add_executable(world_ai_security_contract
@@ -100,6 +108,12 @@ configure_file("${deps}/${cjk_font}" "${out}/fonts/${cjk_font}" COPYONLY)
 string(APPEND manifest "{\"fonts/${cjk_font}\", ${cjk_font_size}},\n")
 file(CONFIGURE OUTPUT runtime_files.inc CONTENT "${manifest}")
 configure_file(cases/start.json "${out}/start.json" COPYONLY)
+foreach(example IN ITEMS handoff-gripper handoff-pusher handoff-spring handoff-carriage handoff-gate handoff-trim
+        handoff-short handoff-short-tolerance handoff-catch handoff-catch-early handoff-catch-questions handoff-catch-plan
+        handoff-questions handoff-release-questions handoff-beams handoff-plan handoff-stress handoff-release
+        handoff-tolerance handoff-pusher-tolerance handoff-trim-tolerance handoff-carriage-tolerance handoff-gate-tolerance)
+    configure_file("${repo}/native/world/examples/${example}.json" "${out}/examples/${example}.json" COPYONLY)
+endforeach()
 configure_file("${wicked}/LICENSE.txt" "${out}/licenses/WickedEngine.txt" COPYONLY)
 configure_file("${wicked}/third_party_software.txt" "${out}/licenses/third_party_software.txt" COPYONLY)
 configure_file("${imgui_dir}/LICENSE.txt" "${out}/licenses/ImGui.txt" COPYONLY)

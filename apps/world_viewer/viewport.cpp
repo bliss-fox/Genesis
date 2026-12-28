@@ -1051,6 +1051,16 @@ XMFLOAT2 Viewport::project_mm(const XYZ& point_mm) const {
     return screen(local(point_mm));
 }
 
+std::optional<XMFLOAT2> Viewport::project_visible_mm(const XYZ& point_mm) const {
+    const auto point = local(point_mm);
+    const auto& camera = GetCamera();
+    const float depth = XMVectorGetX(XMVector3Dot(XMLoadFloat3(&point) - camera.GetEye(), XMLoadFloat3(&camera.At)));
+    if (!(depth > camera.zNearP)) return {};
+    const auto pixel = screen(point);
+    if (!std::isfinite(pixel.x) || !std::isfinite(pixel.y)) return {};
+    return pixel;
+}
+
 std::optional<XMFLOAT2> Viewport::project_anchor(const std::string& pid, const XYZ& local_mm) const {
     const auto* pv = find_visual(pid);
     if (!pv) return {};

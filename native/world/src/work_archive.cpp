@@ -1,4 +1,4 @@
-// work_archive.cpp - genesis.work archive save / load (v1-v4) and integrity checks.
+// work_archive.cpp - genesis.work archive save / load and integrity checks.
 // Split mechanically from experiment.cpp at aaad711 (ADR-022); bodies unchanged.
 #include "experiment_internal.hpp"
 
@@ -175,7 +175,8 @@ int work_archive_format_version(const View& view) {
         if (cp) parts.push_back(cp->part);
     }
     const Simulation sim = parse_simulation(view->input.at("simulation"));
-    if (view->state == DesignState::assembly && view->input.contains("target")) return 8;
+    if (view->state == DesignState::assembly && view->input.contains("target"))
+        return view->input.at("target").contains("handoff") ? 9 : 8;
     if (assembly_uses_stage4_automation(view->sensors, view->controller)) {
         return 7;
     }
@@ -196,6 +197,18 @@ int work_archive_format_version(const View& view) {
     return has_conn_ledger ? 3 : 1;
 }
 
+std::string view_work_origin(const View& view) {
+    if (!view) throw std::invalid_argument("missing prepared view");
+    if (!view->archive_origin.empty()) return view->archive_origin;
+    if (view->state == DesignState::assembly) {
+        const auto& bom = view->data.at("assembly_bom");
+        if (bom.at("project").at("total_kind_count") == 0 &&
+            bom.at("example").at("total_instance_count") == view->parts.size())
+            return "sample_derived";
+    }
+    return "user_created";
+}
+
 json serialize_work_archive(const View& view, const std::string& work_id,
                             const std::string& session_id, const json* provenance) {
     if (!view) throw std::invalid_argument("missing prepared view");
@@ -211,9 +224,7 @@ json serialize_work_archive(const View& view, const std::string& work_id,
     for (const auto& cp : view->parts) all_issued.insert(cp->part.id);
     std::set<std::string> all_issued_conns = view->issued_connection_ids;
     for (const auto& c : view->connections) all_issued_conns.insert(c.id);
-    const std::string default_origin = view->archive_origin.empty()
-        ? std::string("user_created")
-        : view->archive_origin;
+    const auto default_origin = view_work_origin(view);
 
     if (view->state == DesignState::assembly) {
         json parts_arr = json::array();
@@ -315,7 +326,7 @@ json serialize_work_archive(const View& view, const std::string& work_id,
             doc["issued_connection_ids"] = issued_conn_arr;
             doc["integrity"]["issued_connection_ids_fingerprint"] = fingerprint(issued_conn_arr);
         }
-        if (fmt_ver == 8) {
+        if (fmt_ver >= 8) {
             json criteria = json::object();
             for (const char* key : {"assembly_limits", "target"}) {
                 if (view->input.contains(key)) criteria[key] = view->input.at(key);
@@ -395,11 +406,8 @@ json serialize_work_archive(const View& view, const std::string& work_id,
     return doc;
 }
 
-void save_work_archive(const std::filesystem::path& path, const View& view,
-                       const std::string& work_id, const std::string& session_id,
-                       const json* provenance, bool fail_before_replace) {
+static void write_atomic(const std::filesystem::path& path, const json& doc, bool fail_before_replace) {
     if (path.empty()) throw std::invalid_argument("保存路径不能为空");
-    const json doc = serialize_work_archive(view, work_id, session_id, provenance);
     const std::string payload = doc.dump(2) + "\n";
     // Self-verify strict JSON roundtrip before writing to disk.
     (void)parse_strict_json(payload);
@@ -475,6 +483,16 @@ void save_work_archive(const std::filesystem::path& path, const View& view,
     }
 }
 
+void save_work_archive(const std::filesystem::path& path, const View& view,
+                       const std::string& work_id, const std::string& session_id,
+                       const json* provenance, bool fail_before_replace) {
+    write_atomic(path, serialize_work_archive(view, work_id, session_id, provenance), fail_before_replace);
+}
+
+void save_json_document_atomic(const std::filesystem::path& path, const json& doc) {
+    write_atomic(path, doc, false);
+}
+
 bool is_work_archive_json(const json& doc) {
     return doc.is_object() && doc.contains("format") && doc.at("format").is_string() &&
            doc.at("format").get<std::string>() == "genesis.work";
@@ -495,8 +513,11 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (!doc.contains("format_version"))
         throw std::invalid_argument("缺少或非法的存档格式版本 format_version");
     const auto fmt_ver = strict_int64(doc.at("format_version"), "format_version");
-    if (fmt_ver < 1 || fmt_ver > 8)
-        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（支持 v1–v8）", fmt_ver));
+    if (fmt_ver < 1 || fmt_ver > 9)
+        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（支持 v1–v9）", fmt_ver));
+    const bool has_handoff = doc.contains("target") && doc.at("target").contains("handoff");
+    if ((fmt_ver == 9) != has_handoff)
+        throw std::invalid_argument("仅 v9 存档允许且必须包含 target.handoff 工件交接目标");
 
     const std::string work_id = text(doc, "work_id");
     std::string saved_session;
@@ -560,19 +581,19 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
         throw std::invalid_argument("存档 simulation 指纹校验失败，文件可能已损坏或被篡改");
 
     json sim_wrapper{{"simulation", doc.at("simulation")}};
-    if (fmt_ver == 8) {
+    if (fmt_ver >= 8) {
         json criteria = json::object();
         for (const char* key : {"assembly_limits", "target"}) {
             if (doc.contains(key)) {
                 if (!doc.at(key).is_object())
-                    throw std::invalid_argument(std::format("v8 存档的 {} 必须为对象", key));
+                    throw std::invalid_argument(std::format("v{} 存档的 {} 必须为对象", fmt_ver, key));
                 criteria[key] = doc.at(key);
                 sim_wrapper[key] = doc.at(key);
             }
         }
         if (criteria.empty() || !integrity.contains("experiment_criteria_fingerprint") ||
             fingerprint(criteria) != text(integrity, "experiment_criteria_fingerprint"))
-            throw std::invalid_argument("v8 存档缺少有效的试算验收条件或指纹");
+            throw std::invalid_argument(std::format("v{} 存档缺少有效的试算验收条件或指纹", fmt_ver));
     } else if (doc.contains("target") || integrity.contains("experiment_criteria_fingerprint")) {
         throw std::invalid_argument("存档的试算目标及验收条件指纹需要 v8");
     }

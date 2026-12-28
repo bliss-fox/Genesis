@@ -1,0 +1,100 @@
+{
+  "format": "genesis.handoff.plan",
+  "format_version": 1,
+  "name": "推杆反例 · 扩大摩擦范围",
+  "questions_file": "handoff-questions.json",
+  "density_pct": [
+    100
+  ],
+  "static_friction": [
+    0.0025,
+    0.005,
+    0.02
+  ],
+  "sliding_ratio": 0.9,
+  "step_us": [
+    1000,
+    250,
+    50
+  ],
+  "models": [
+    {
+      "id": "P1",
+      "name": "推杆 P1 · 3.70 N",
+      "file": "handoff-pusher.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "推杆 P2 · 3.40 N",
+      "file": "handoff-pusher.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ],
+      "drives": [
+        {
+          "connection_id": "conn-push",
+          "force_n": 3.4
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "推杆 P3 · 300 ms 断能",
+      "file": "handoff-pusher.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ],
+      "drives": [
+        {
+          "connection_id": "conn-push",
+          "cutoff_time_s": 0.3
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "推杆 P4 · 3.55 N",
+      "file": "handoff-pusher.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ],
+      "drives": [
+        {
+          "connection_id": "conn-push",
+          "force_n": 3.55
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "推杆 P5 · 回位弹簧",
+      "file": "handoff-spring.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "P6 · 门形推架",
+      "file": "handoff-carriage.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ]
+    }
+  ]
+}

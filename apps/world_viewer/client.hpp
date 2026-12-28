@@ -10,8 +10,11 @@
 #include "ui_gizmo.hpp"
 #include "ui_plots.hpp"
 #include "ui_stage4.hpp"
+#include "ui_handoff.hpp"
 #include <map>
 #include <unordered_map>
+
+struct ImRect;
 
 namespace genesis {
 
@@ -49,6 +52,19 @@ class Client final : public wi::Application {
     ui::ImGuiWickedBackend ui_backend;
     ui::GizmoState gizmo;
     ui::TelemetrySeries telemetry;
+    ui::HandoffPanel handoff;
+    ui::ComparisonWindow handoff_comparison;
+    ui::HandoffCopy pending_copy;
+    void draw_handoff_comparison();
+    void draw_handoff_review(const AssemblyTrial& trial, std::optional<size_t>& seek);
+    void draw_handoff_beam(const AssemblyTrial& trial, std::optional<size_t>& seek);
+    void open_handoff_copy(ui::HandoffCopy choice);
+    void run_delivery_example(const char* model);
+    std::optional<fs::path> choose_handoff_file(bool save_file, const wchar_t* filename,
+                                                const wchar_t* title = nullptr);
+    void draw_handoff();
+    void draw_handoff_toolbar();
+    void draw_handoff_path(const ImRect& bounds, float dpi);
     ui::Stage4UiState stage4_ui;
     bool dock_layout_built = false;
     int inspector_tab = 0; // 0=Part, 1=Connections, 2=Physics
@@ -271,7 +287,7 @@ class Client final : public wi::Application {
     void request_guarded_action(HWND h, GuardAction action, const char* trigger);
     void request_open_work(HWND h);
     bool open_work_dialog(HWND h);
-    bool open_work_from_path(const fs::path& path, bool startup);
+    bool open_work_from_path(const fs::path& path, bool startup, bool isolated_copy = false);
     bool import_step_dialog(HWND h);
     bool export_cad_dialog(HWND h);
     void request_new_part(HWND h);

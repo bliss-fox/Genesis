@@ -1,0 +1,286 @@
+{
+  "format": "genesis.handoff.plan",
+  "format_version": 1,
+  "name": "示例 · P1c 与缓冲滑块。C1–C8 分别组合推力和阻尼偏差，挡面 131 mm。E 前移，L 低阻尼。",
+  "questions_file": "handoff-catch-questions.json",
+  "density_pct": [
+    95,
+    105
+  ],
+  "static_friction": [
+    0.0025,
+    0.02
+  ],
+  "sliding_ratio": 0.9,
+  "step_us": [
+    1000,
+    250,
+    50
+  ],
+  "models": [
+    {
+      "id": "C1",
+      "name": "C1   S1   缓冲 1.35",
+      "file": "handoff-catch.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ],
+      "drives": [
+        {
+          "connection_id": "conn-push",
+          "force_n": 3.5838
+        }
+      ],
+      "loads": [
+        {
+          "connection_id": "conn-push",
+          "damping_n_s_per_m": 19.8
+        },
+        {
+          "connection_id": "conn-catch",
+          "damping_n_s_per_m": 1.35
+        }
+      ]
+    },
+    {
+      "id": "C2",
+      "name": "C2   S1   缓冲 1.65",
+      "file": "handoff-catch.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ],
+      "drives": [
+        {
+          "connection_id": "conn-push",
+          "force_n": 3.5838
+        }
+      ],
+      "loads": [
+        {
+          "connection_id": "conn-push",
+          "damping_n_s_per_m": 19.8
+        },
+        {
+          "connection_id": "conn-catch",
+          "damping_n_s_per_m": 1.65
+        }
+      ]
+    },
+    {
+      "id": "C3",
+      "name": "C3   S2   缓冲 1.35",
+      "file": "handoff-catch.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ],
+      "drives": [
+        {
+          "connection_id": "conn-push",
+          "force_n": 3.5838
+        }
+      ],
+      "loads": [
+        {
+          "connection_id": "conn-push",
+          "damping_n_s_per_m": 20.2
+        },
+        {
+          "connection_id": "conn-catch",
+          "damping_n_s_per_m": 1.35
+        }
+      ]
+    },
+    {
+      "id": "C4",
+      "name": "C4   S2   缓冲 1.65",
+      "file": "handoff-catch.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ],
+      "drives": [
+        {
+          "connection_id": "conn-push",
+          "force_n": 3.5838
+        }
+      ],
+      "loads": [
+        {
+          "connection_id": "conn-push",
+          "damping_n_s_per_m": 20.2
+        },
+        {
+          "connection_id": "conn-catch",
+          "damping_n_s_per_m": 1.65
+        }
+      ]
+    },
+    {
+      "id": "C5",
+      "name": "C5   S3   缓冲 1.35",
+      "file": "handoff-catch.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ],
+      "drives": [
+        {
+          "connection_id": "conn-push",
+          "force_n": 3.6562
+        }
+      ],
+      "loads": [
+        {
+          "connection_id": "conn-push",
+          "damping_n_s_per_m": 19.8
+        },
+        {
+          "connection_id": "conn-catch",
+          "damping_n_s_per_m": 1.35
+        }
+      ]
+    },
+    {
+      "id": "C6",
+      "name": "C6   S3   缓冲 1.65",
+      "file": "handoff-catch.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ],
+      "drives": [
+        {
+          "connection_id": "conn-push",
+          "force_n": 3.6562
+        }
+      ],
+      "loads": [
+        {
+          "connection_id": "conn-push",
+          "damping_n_s_per_m": 19.8
+        },
+        {
+          "connection_id": "conn-catch",
+          "damping_n_s_per_m": 1.65
+        }
+      ]
+    },
+    {
+      "id": "C7",
+      "name": "C7   S4   缓冲 1.35",
+      "file": "handoff-catch.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ],
+      "drives": [
+        {
+          "connection_id": "conn-push",
+          "force_n": 3.6562
+        }
+      ],
+      "loads": [
+        {
+          "connection_id": "conn-push",
+          "damping_n_s_per_m": 20.2
+        },
+        {
+          "connection_id": "conn-catch",
+          "damping_n_s_per_m": 1.35
+        }
+      ]
+    },
+    {
+      "id": "C8",
+      "name": "C8   S4   缓冲 1.65",
+      "file": "handoff-catch.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ],
+      "drives": [
+        {
+          "connection_id": "conn-push",
+          "force_n": 3.6562
+        }
+      ],
+      "loads": [
+        {
+          "connection_id": "conn-push",
+          "damping_n_s_per_m": 20.2
+        },
+        {
+          "connection_id": "conn-catch",
+          "damping_n_s_per_m": 1.65
+        }
+      ]
+    },
+    {
+      "id": "E",
+      "name": "E   S3   挡面 126 mm",
+      "file": "handoff-catch-early.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ],
+      "drives": [
+        {
+          "connection_id": "conn-push",
+          "force_n": 3.6562
+        }
+      ],
+      "loads": [
+        {
+          "connection_id": "conn-push",
+          "damping_n_s_per_m": 19.8
+        },
+        {
+          "connection_id": "conn-catch",
+          "damping_n_s_per_m": 1.35
+        }
+      ]
+    },
+    {
+      "id": "L",
+      "name": "L   S3   缓冲 0.35",
+      "file": "handoff-catch.json",
+      "part_id": "part-payload",
+      "contact_parts": [
+        "part-push",
+        "part-payload"
+      ],
+      "drives": [
+        {
+          "connection_id": "conn-push",
+          "force_n": 3.6562
+        }
+      ],
+      "loads": [
+        {
+          "connection_id": "conn-push",
+          "damping_n_s_per_m": 19.8
+        },
+        {
+          "connection_id": "conn-catch",
+          "damping_n_s_per_m": 0.35
+        }
+      ]
+    }
+  ],
+  "require_all": [
+    "forward_37",
+    "settled"
+  ]
+}

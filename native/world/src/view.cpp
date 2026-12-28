@@ -734,6 +734,8 @@ void validate_view(const json& input, const json& data) {
         data.at("experiment_fingerprint") == fingerprint(input);
     if (!common_ok)
         throw std::invalid_argument("mesh, design or experiment identity mismatch");
+    if (state != "assembly" && input.contains("target") && input.at("target").contains("handoff"))
+        throw std::invalid_argument("target.handoff 仅支持装配试算");
     if (state == "empty") {
         if (!input.at("design").is_object() || !input.at("design").empty() ||
             data.contains("geometry") || data.contains("mesh") ||
@@ -793,6 +795,9 @@ void validate_view(const json& input, const json& data) {
         }
         if (data.at("assembly_geometry_key") != fingerprint(key_list))
             throw std::invalid_argument("assembly_geometry_key mismatch");
+        if (input.contains("target") && input.at("target").contains("handoff"))
+            validate_handoff_binding(input.at("target").at("handoff"), parsed_parts,
+                                     parse_simulation(input.at("simulation")));
         std::string frame_id;
         if (design.contains("frame_part_id") && !design.at("frame_part_id").is_null()) {
             frame_id = text(design, "frame_part_id");

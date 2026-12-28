@@ -449,7 +449,7 @@ def test_transfer_station_enforces_explicit_joint_tolerance() -> None:
     assert "energy_balance" in unchecked["evaluation"]["unchecked_required_checks"]
 
 
-def test_stage4_work_archive_v7_roundtrip_and_v9_reject(tmp_path: Path) -> None:
+def test_stage4_work_archive_v7_roundtrip_and_reject_relabel_as_v9(tmp_path: Path) -> None:
     req = build_pick_clamp_transfer_release_cell(jaw_mu=0.85, clamp_force_n=16.0)
     req["simulation"]["steps"] = 60
     in_json = tmp_path / "cell_in.json"
@@ -464,7 +464,7 @@ def test_stage4_work_archive_v7_roundtrip_and_v9_reject(tmp_path: Path) -> None:
     assert loaded["format_version"] == 7
     assert loaded["part_count"] == 5
 
-    # Tampered unknown format_version v9 MUST be rejected
+    # Version 9 requires an actual handoff target and criteria fingerprint.
     bad_doc = json.loads(work_path.read_text(encoding="utf-8"))
     bad_doc["format_version"] = 9
     bad_path = tmp_path / "cell_v9.genesis.json"

@@ -28,6 +28,7 @@ inline bool compute_has_unsaved_changes(
 enum class GuardAction {
     close_window,
     open_work,
+    open_handoff_copy,
     new_part
 };
 
@@ -35,6 +36,7 @@ inline constexpr const char* guard_action_name(GuardAction a) noexcept {
     switch (a) {
     case GuardAction::close_window: return "close_window";
     case GuardAction::open_work: return "open_work";
+    case GuardAction::open_handoff_copy: return "open_handoff_copy";
     case GuardAction::new_part: return "new_part";
     }
     return "unknown";

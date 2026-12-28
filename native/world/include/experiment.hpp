@@ -158,6 +158,7 @@ struct LoadedWorkArchive {
 };
 
 WORLD_API int work_archive_format_version(const View& view);
+WORLD_API std::string view_work_origin(const View& view);
 WORLD_API nlohmann::json serialize_work_archive(
     const View& view,
     const std::string& work_id,
@@ -183,6 +184,7 @@ WORLD_API LoadedWorkArchive load_work_archive(
 class History {
     struct State;
     std::shared_ptr<State> state;
+    PreparedPartCommit prepare_trial_edit(const View& base, nlohmann::json input) const;
     friend struct PreparedPartCommit;
 public:
     History() = default;
@@ -223,6 +225,12 @@ public:
         const View& base, const nlohmann::json& drive_doc, const nlohmann::json& load_doc) const;
     WORLD_API PreparedPartCommit prepare_set_assembly_physics(
         const View& base, const nlohmann::json& patch) const;
+    // Only an explicit requirements edit can replace or clear this check.
+    WORLD_API PreparedPartCommit prepare_set_handoff(
+        const View& base, const nlohmann::json& handoff_or_null) const;
+    // A separate, explicit edit. Keeps the step, requirements and mechanism.
+    WORLD_API PreparedPartCommit prepare_trial_extension(
+        const View& base, std::int64_t observe_until_us) const;
     WORLD_API PartEditResult prepare_part_edit(
         const View& base, const View& candidate,
         HingeEditPolicy hinge_policy = HingeEditPolicy::reject_if_invalid) const;
@@ -288,6 +296,7 @@ struct BodyFrame {
     std::string part_id;
     std::array<double, 3> com_m;
     std::array<double, 4> rotation_wxyz;
+    std::array<double, 3> velocity_m_s{};
 };
 struct JointTelemetry {
     std::string connection_id;
@@ -332,6 +341,65 @@ WORLD_API nlohmann::json run_assembly_experiment(
     const PublishAssembly& publish = {},
     std::stop_token stop = {});
 WORLD_API nlohmann::json run_assembly_experiment(const nlohmann::json& input);
+
+// A projection of committed samples. No power, solver, PLC or design controls.
+struct HandoffSample {
+    std::int64_t time_us;
+    std::array<double, 3> com_mm;
+    std::array<double, 3> velocity_mm_s;
+};
+struct HandoffTrace {
+    std::string part_id;
+    std::int64_t step_us{};
+    std::vector<HandoffSample> samples;
+};
+WORLD_API HandoffSample handoff_sample(const AssemblyFrame& frame, const std::string& part_id);
+WORLD_API void validate_handoff_rule(const nlohmann::json& rule, std::int64_t step_us);
+// Import only question definitions. Recompute all readings for the selected workpiece.
+WORLD_API nlohmann::json handoff_questions(const nlohmann::json& document, std::int64_t step_us);
+WORLD_API nlohmann::json evaluate_handoff(const HandoffTrace& trace, const nlohmann::json& rule,
+                                         std::stop_token stop = {});
+// Preview only. For a triggered question, also find all positions whose
+// first sampled crossing allows every requested delay and the other checks.
+WORLD_API nlohmann::json explore_handoff(const HandoffTrace& trace, const nlohmann::json& rule,
+                                        std::stop_token stop = {});
+WORLD_API nlohmann::json handoff_run_context(const nlohmann::json& report);
+WORLD_API nlohmann::json describe_handoff_study(const View& view, const nlohmann::json& context,
+                                                const HandoffTrace& trace, const nlohmann::json& questions,
+                                                std::stop_token stop = {});
+WORLD_API void save_json_document_atomic(const std::filesystem::path& path, const nlohmann::json& doc);
+WORLD_API nlohmann::json run_handoff_study(const View& view, const nlohmann::json& study,
+                                          std::stop_token stop = {});
+// Compare a current, verified run to externally supplied samples. Neither
+// source labels nor imported measurements qualify as physical verification.
+WORLD_API nlohmann::json describe_handoff_review(
+    const View& view, const nlohmann::json& context, const HandoffTrace& trace,
+    const nlohmann::json& questions, const nlohmann::json& observations, std::stop_token stop = {});
+WORLD_API nlohmann::json run_handoff_review(const View& view, const nlohmann::json& study,
+                                           const nlohmann::json& observations, std::stop_token stop = {});
+
+// Observe the first opaque solid along a world-Z line on the actual time grid.
+// A through-beam question has no authority to actuate a mechanism or change a work.
+WORLD_API nlohmann::json describe_handoff_beams(const View& view, const nlohmann::json& context,
+    const std::vector<AssemblyFrame>& frames, const nlohmann::json& request, std::stop_token stop = {});
+WORLD_API nlohmann::json run_handoff_beams(const View& view, const nlohmann::json& request,
+                                           std::stop_token stop = {});
+
+// A plan freezes its inputs once. Numerical refinements of one physical setup
+// are kept together, including any mixed or unchecked verdicts.
+struct HandoffPlan;
+using HandoffPlanPtr = std::shared_ptr<const HandoffPlan>;
+using HandoffProgress = std::function<void(std::size_t completed, std::size_t total)>;
+WORLD_API HandoffPlanPtr load_handoff_plan(const std::filesystem::path& file);
+WORLD_API nlohmann::json handoff_case_settings(const HandoffPlanPtr& plan, std::size_t index);
+WORLD_API const nlohmann::json& handoff_plan_info(const HandoffPlanPtr& plan);
+WORLD_API nlohmann::json evaluate_handoff_requirements(const HandoffPlanPtr& plan, const HandoffTrace& trace,
+                                                       std::stop_token stop = {});
+WORLD_API View handoff_plan_case(const HandoffPlanPtr& plan, std::size_t index);
+WORLD_API nlohmann::json study_handoff_case(const HandoffPlanPtr& plan, std::size_t index,
+                                            std::stop_token stop = {});
+WORLD_API nlohmann::json compare_handoffs(const HandoffPlanPtr& plan, const HandoffProgress& progress = {},
+                                          std::stop_token stop = {});
 #undef WORLD_API
 
 }  // namespace world

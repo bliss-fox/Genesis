@@ -153,7 +153,13 @@ LoadSpec parse_load_json(const json& doc,
                          bool require_valid_conn,
                          bool strict_archive = false);
 void validate_assembly_target_json(const json& target);
-json evaluate_assembly_target_readonly(const json& target, const json& traj);
+void validate_handoff_binding(const json& handoff, const std::vector<Part>& parts, const Simulation& sim);
+json check_handoff(const json& handoff, const Simulation& sim,
+                   const std::vector<AssemblySnapshot>& snapshots, std::stop_token stop);
+json evaluate_beam_trigger(const HandoffTrace& trace, const json& rule, std::int64_t time_us, std::stop_token stop);
+json evaluate_assembly_target_readonly(const json& target, const json& traj,
+                                       const Simulation& sim, const std::vector<AssemblySnapshot>& snapshots,
+                                       std::stop_token stop);
 ContactMaterial parse_contact_material(const json& doc);
 ContactsConfig parse_contacts_config(const json& doc);
 std::vector<SpringSpec> parse_springs_array(const json& arr, const std::vector<Part>& parts,

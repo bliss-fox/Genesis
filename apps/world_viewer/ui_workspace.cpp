@@ -15,6 +15,26 @@
 namespace genesis {
 namespace {
 
+constexpr std::pair<const char*, const char*> handoff_examples[]{
+    {"A   夹爪搬运", "handoff-gripper.json"},
+    {"P1b   3.64 N 推杆", "handoff-trim.json"},
+    {"P1c   3.62 N 提早断能", "handoff-short.json"},
+    {"P5   弹簧推杆", "handoff-spring.json"},
+    {"P6   门形推架", "handoff-carriage.json"},
+    {"P7   侧开推架", "handoff-gate.json"},
+    {"C   推杆与缓冲滑块", "handoff-catch.json"},
+};
+constexpr std::pair<const char*, const char*> delivery_examples[]{
+    {"P6   门形推架回程", "P6"},
+    {"P7   3 N 侧开挡块", "P7"},
+    {"W   1 N 侧开挡块", "W"},
+};
+constexpr std::pair<const char*, const char*> catch_examples[]{
+    {"C5   131 mm   阻尼 1.35", "C5"},
+    {"E   126 mm   阻尼 1.35", "E"},
+    {"L   131 mm   阻尼 0.35", "L"},
+};
+
 const json* find_part_json(const world::View& design, const std::string& pid) {
     if (!design || !world::view_has_part(design) || pid.empty()) return nullptr;
     const auto& d = world::view_data(design).at("design");
@@ -213,6 +233,8 @@ void Client::build_default_dock_layout(ImGuiID dockspace_id) {
     ImGui::DockBuilderDockWindow("装配大纲与 BOM", dock_left);
     ImGui::DockBuilderDockWindow("属性检视器", dock_right);
     ImGui::DockBuilderDockWindow("实时遥测与物理诊断", dock_bottom);
+    ImGui::DockBuilderDockWindow("工件交接", dock_right);
+    ImGui::DockBuilderDockWindow("工件轨迹", dock_bottom);
     ImGui::DockBuilderFinish(dockspace_id);
 }
 
@@ -266,6 +288,26 @@ void Client::draw_menu_and_toolbar() {
             if (ImGui::MenuItem("复位装配位姿", "F9", false, is_asm)) reset_assembly_trial();
             ImGui::EndMenu();
         }
+        if (ImGui::BeginMenu("试验")) {
+            if (ImGui::MenuItem("工件交接", nullptr, handoff.open, design && world::view_is_assembly(design)))
+                handoff.open = !handoff.open;
+            if (ImGui::MenuItem("交接方案对照...")) handoff_comparison.requested = true;
+            if (ImGui::BeginMenu("下游接收 · 同题复算")) {
+                for (const auto& [title, id] : delivery_examples)
+                    if (ImGui::MenuItem(title)) run_delivery_example(id);
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu("缓冲停放 · 快速来料")) {
+                for (const auto& [title, id] : catch_examples)
+                    if (ImGui::MenuItem(title)) run_delivery_example(id);
+                ImGui::EndMenu();
+            }
+            ImGui::Separator();
+            ImGui::TextDisabled("打开交接示例副本");
+            for (const auto& [title, file] : handoff_examples)
+                if (ImGui::MenuItem(title)) open_handoff_copy({.filename = file});
+            ImGui::EndMenu();
+        }
         if (ImGui::BeginMenu("视图")) {
             if (ImGui::MenuItem("正视图", "1")) viewport.reset(true);
             if (ImGui::MenuItem("等轴默认视角", "Home")) viewport.reset(false);
@@ -288,10 +330,10 @@ void Client::draw_menu_and_toolbar() {
         // Right-aligned live status pill in menu bar.
         const std::string status_tag = std::format(
             "{}  |  修订 r{}  |  {} 件{}",
-            sample_mode ? "示例模式" : "项目工作区",
+            sample_mode || work_origin == "sample_derived" ? "示例工作区" : "项目工作区",
             design ? world::view_data(design).value("revision", size_t{0}) : size_t{0},
             design && world::view_has_part(design) ? world::view_part_count(design) : size_t{0},
-            has_unsaved_changes() ? "  ● 未保存" : "");
+            has_unsaved_changes() ? "  * 未保存" : "");
         const float text_w = ImGui::CalcTextSize(status_tag.c_str()).x;
         const float avail = ImGui::GetContentRegionAvail().x;
         if (avail > text_w + 16.0f) {
@@ -313,6 +355,12 @@ void Client::draw_menu_and_toolbar() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 4.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     if (ImGui::Begin("##GenesisToolbar", nullptr, tb_flags)) {
+        if (handoff.open && design && world::view_is_assembly(design)) {
+            draw_handoff_toolbar();
+            ImGui::End();
+            ImGui::PopStyleVar(2);
+            return;
+        }
         if (ImGui::Button("导入 STEP")) import_step_dialog(main_hwnd);
         ImGui::SameLine();
         ImGui::BeginDisabled(!design || !world::view_has_part(design));
@@ -355,7 +403,7 @@ void Client::draw_menu_and_toolbar() {
         const bool is_hinged = design && world::view_state(design) == world::DesignState::hinged;
         ImGui::BeginDisabled(!is_asm && !is_hinged);
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.48f, 0.34f, 1.0f));
-        if (ImGui::Button("▶ 运行(F5)")) {
+        if (ImGui::Button("运行(F5)")) {
             if (is_asm) start_assembly_trial(false);
             else if (is_hinged) start();
         }
@@ -414,9 +462,17 @@ void Client::draw_left_outline_and_bom(const json& bom) {
     }
 
     if (!design || !world::view_has_part(design)) {
-        ImGui::TextWrapped("当前为空白试验台。");
+        ImGui::TextWrapped("从新建零件或导入 STEP 开始。");
         ImGui::Spacing();
-        ImGui::TextDisabled("点击上方「+方块 / +圆柱 / +腰槽 / +草图」或「导入 STEP」开始建模。");
+        ImGui::SeparatorText("示例 · 工件交接");
+        ImGui::TextWrapped("打开示例后按 F5 试算。先看工件能否停稳，再试着改变观察时机。");
+        const ImVec2 full{-1, 0};
+        for (const auto& [title, file] : handoff_examples)
+            if (ImGui::Button(title, full)) open_handoff_copy({.filename = file});
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13f, 0.43f, 0.47f, 1));
+        if (ImGui::Button("对照交接方案", full)) handoff_comparison.requested = true;
+        ImGui::PopStyleColor();
         ImGui::End();
         return;
     }
@@ -433,8 +489,8 @@ void Client::draw_left_outline_and_bom(const json& bom) {
                     const bool is_frame = (pid == frame_id);
                     const bool is_sel = (pid == sel_pid);
                     const std::string label = std::format(
-                        "{}{}  [{}]",
-                        is_frame ? "[机架] " : "",
+                        "{}{}{}  [{}]",
+                        meta.is_example ? "[示例] " : "", is_frame ? "[机架] " : "",
                         meta.name.empty() ? pid : meta.name,
                         meta.category);
                     if (ui::wrapped_row("##part", pid, label, is_sel)) {
@@ -577,12 +633,21 @@ void Client::draw_left_outline_and_bom(const json& bom) {
             };
 
             render_bom_section("project", "项目 BOM", false);
-            render_bom_section("example", "示例 BOM（不计入项目统计）", true);
+            render_bom_section("example", "BOM（不计入项目统计）", true);
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
     }
     ImGui::End();
+}
+
+void Client::run_delivery_example(const char* model) {
+    try {
+        open_handoff_copy(ui::HandoffCopy::delivery_example(exe_dir / "examples", model, &handoff_comparison));
+    } catch (const std::exception& e) {
+        edit_error = e.what();
+        show_notice(edit_error, 4000);
+    }
 }
 
 void Client::draw_right_inspector() {
@@ -592,7 +657,23 @@ void Client::draw_right_inspector() {
     }
 
     if (!design || !world::view_has_part(design)) {
-        ImGui::TextDisabled("请先创建或导入零件以检视几何与物理属性。");
+        ImGui::TextWrapped("选择零件后，在这里检查几何与物理属性。");
+        ImGui::Spacing();
+        ImGui::SeparatorText("示例 · 下游接收");
+        ImGui::TextWrapped("越过出口后，工件还在向前吗？");
+        ImGui::TextWrapped("选择一组标称工况直接试算，检查 800 至 900 ms 的工件速度。");
+        ImGui::Spacing();
+        for (const auto& [label, id] : delivery_examples)
+            if (ImGui::Button(label, {-1, 0})) run_delivery_example(id);
+        ImGui::Spacing();
+        ImGui::TextWrapped("比较 P7 与 W 的 PLC 终态和交接判定。");
+        ImGui::Spacing();
+        ImGui::SeparatorText("示例 · 缓冲停放");
+        ImGui::TextWrapped("同一组快速来料，比较挡面位置和阻尼 (N·s/m)。正式题看前送，试读看停稳。");
+        for (const auto& [label, id] : catch_examples)
+            if (ImGui::Button(label, {-1, 0})) run_delivery_example(id);
+        ImGui::TextWrapped("切换方案可用顶部「试验」菜单。");
+        if (!edit_error.empty()) ImGui::TextWrapped("%s", edit_error.c_str());
         ImGui::End();
         return;
     }
@@ -620,9 +701,9 @@ void Client::draw_right_inspector() {
                                    pid.c_str(), is_frame ? "[固定机架]" : "");
                 ImGui::PopTextWrapPos();
 
-                // Track buffered editor state keyed by (part_id, revision) so user can edit freely and click Commit.
+                // Revisions can repeat across work files. Never carry a buffered edit into a new view.
                 static std::string buf_pid;
-                static size_t buf_rev = 0;
+                static std::weak_ptr<const world::PreparedView> buf_source;
                 static std::string name_buf, pnum_buf;
                 static int cat_idx = 0;
                 static double pos_mm[3]{0, 0, 0};
@@ -635,13 +716,12 @@ void Client::draw_right_inspector() {
                 static double c_mu_s = 0.35, c_mu_k = 0.30, c_rest = 0.10;
                 static char c_src[128]{};
 
-                const size_t cur_rev = world::view_data(design).value("revision", size_t{0});
                 static constexpr const char* kCats[] = {"加工件", "标准件", "采购总成", "内部件", "待确认"};
                 static constexpr const char* kShapes[] = {"auto", "box", "cylinder", "convex_hull", "mesh", "none"};
 
-                if (buf_pid != pid || buf_rev != cur_rev) {
+                if (buf_pid != pid || buf_source.lock() != inspected) {
                     buf_pid = pid;
-                    buf_rev = cur_rev;
+                    buf_source = inspected;
                     name_buf = pjson->value("name", pid);
                     pnum_buf = pjson->value("part_number", std::string{});
                     const std::string cur_cat = pjson->value("category", std::string("待确认"));
@@ -699,9 +779,17 @@ void Client::draw_right_inspector() {
 
                 // 2. Identity & BOM Metadata
                 if (ImGui::CollapsingHeader("名称、编号与 BOM 分类", ImGuiTreeNodeFlags_DefaultOpen)) {
-                    ImGui::InputText("名称", &name_buf);
-                    ImGui::InputText("编号", &pnum_buf);
-                    ImGui::Combo("BOM 类别", &cat_idx, kCats, 5);
+                    if (pjson->contains("bom_id")) {
+                        const auto meta = hud::resolve_part_bom_meta(world::view_assembly_bom(inspected, sample_mode), pid);
+                        ImGui::TextWrapped("%s%s  [%s]", meta.is_example ? "[示例] " : "",
+                                           meta.name.c_str(), meta.category.c_str());
+                        ImGui::TextWrapped("同版 BOM 编号  %s", meta.part_number.c_str());
+                        ImGui::InputText("实例名", &name_buf);
+                    } else {
+                        ImGui::InputText("名称", &name_buf);
+                        ImGui::InputText("编号", &pnum_buf);
+                        ImGui::Combo("BOM 类别", &cat_idx, kCats, 5);
+                    }
                 }
 
                 // 3. 6-DOF Pose & Thickness/Material
@@ -736,10 +824,12 @@ void Client::draw_right_inspector() {
                 if (ImGui::Button("应用零件属性修改", ImVec2(-1.0f, 0.0f))) {
                     json next_p = *pjson;
                     if (!name_buf.empty()) next_p["name"] = name_buf;
-                    if (!pnum_buf.empty()) next_p["part_number"] = pnum_buf;
-                    else next_p.erase("part_number");
-                    if (cat_idx < 4) next_p["category"] = std::string(kCats[cat_idx]);
-                    else next_p.erase("category");
+                    if (!pjson->contains("bom_id")) {
+                        if (!pnum_buf.empty()) next_p["part_number"] = pnum_buf;
+                        else next_p.erase("part_number");
+                        if (cat_idx < 4) next_p["category"] = std::string(kCats[cat_idx]);
+                        else next_p.erase("category");
+                    }
                     json pose_doc{
                         {"position_mm", {pos_mm[0], pos_mm[1], pos_mm[2]}},
                         {"rotation_deg", rot_deg[2]}
@@ -765,9 +855,7 @@ void Client::draw_right_inspector() {
                     } else {
                         next_p.erase("contact_material");
                     }
-                    if (apply_part_json_edit(next_p, "inspector_part_edit")) {
-                        buf_rev = 0; // reload from committed truth
-                    }
+                    apply_part_json_edit(next_p, "inspector_part_edit");
                 }
 
                 // 5. Stage 1 3D Parametric Feature Tree (Hole / SlotCut / Fillet / Chamfer)
@@ -1241,14 +1329,13 @@ void Client::draw_right_inspector() {
 
                 // --- D. Simulation & Solver Settings ---
                 if (ImGui::CollapsingHeader("求解器、重力与步长")) {
-                    static size_t sim_buf_rev = 0;
+                    static std::weak_ptr<const world::PreparedView> sim_source;
                     static int solver_idx = 0;
                     static double grav[3]{0.0, -9.80665, 0.0};
                     static int step_us_val = 1000, steps_val = 2000;
                     static constexpr const char* kSolvers[] = {"chrono_sparse_qr", "chrono_bb", "chrono_psor", "chrono_smc"};
-                    const size_t cur_rev = vdata.value("revision", size_t{0});
-                    if (sim_buf_rev != cur_rev) {
-                        sim_buf_rev = cur_rev;
+                    if (sim_source.lock() != inspected) {
+                        sim_source = inspected;
                         const std::string sv = sim_obj.value("solver", std::string("chrono_sparse_qr"));
                         solver_idx = 0;
                         for (int i = 0; i < IM_ARRAYSIZE(kSolvers); ++i) if (sv == kSolvers[i]) { solver_idx = i; break; }
@@ -1268,9 +1355,7 @@ void Client::draw_right_inspector() {
                         next_sim["gravity_m_s2"] = {grav[0], grav[1], grav[2]};
                         next_sim["step_us"] = step_us_val;
                         next_sim["steps"] = steps_val;
-                        if (apply_assembly_physics_patch(json{{"simulation", next_sim}}, "set_simulation")) {
-                            sim_buf_rev = 0;
-                        }
+                        apply_assembly_physics_patch(json{{"simulation", next_sim}}, "set_simulation");
                     }
                 }
 
@@ -1429,32 +1514,37 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     const auto outlined = design;
     const auto bom = design && world::view_has_part(design) ? world::view_assembly_bom(design, sample_mode) : json{};
     draw_left_outline_and_bom(bom);
-    draw_right_inspector();
+    if (!design || !world::view_is_assembly(design)) handoff = {};
+    if (handoff.open && design && world::view_is_assembly(design)) {
+        draw_handoff();
+    } else {
+        draw_right_inspector();
 
-    // Bottom Dock: ImPlot Live Telemetry + Honest Diagnostics Banner
-    ui::DiagnosticsBanner diag{};
-    diag.state = state;
-    diag.outcome = outcome;
-    diag.physics_status = physics_status;
-    diag.drive_status = drive_status;
-    diag.target_status = target_status;
-    diag.diagnostic = diagnostic;
-    diag.error = edit_error;
-    diag.notice = notice_active() ? status_notice : std::string{};
-    if (design && world::view_is_assembly(design)) {
-        const auto topo = world::view_assembly_topology(design);
-        diag.dof = topo.value("instantaneous_dof", 0);
-        diag.has_closed_loop = topo.value("has_closed_loop", false);
-        diag.target_configured = world::view_input(design).contains("target");
-        diag.plc_state = assembly_frame.plc_state;
-        diag.plc_state_elapsed_s = assembly_frame.plc_state_elapsed_s;
-        diag.sensors = assembly_frame.sensors;
+        // Bottom Dock: ImPlot Live Telemetry + Honest Diagnostics Banner
+        ui::DiagnosticsBanner diag{};
+        diag.state = state;
+        diag.outcome = outcome;
+        diag.physics_status = physics_status;
+        diag.drive_status = drive_status;
+        diag.target_status = target_status;
+        diag.diagnostic = diagnostic;
+        diag.error = edit_error;
+        diag.notice = notice_active() ? status_notice : std::string{};
+        if (design && world::view_is_assembly(design)) {
+            const auto topo = world::view_assembly_topology(design);
+            diag.dof = topo.value("instantaneous_dof", 0);
+            diag.has_closed_loop = topo.value("has_closed_loop", false);
+            diag.target_configured = world::view_input(design).contains("target");
+            diag.plc_state = assembly_frame.plc_state;
+            diag.plc_state_elapsed_s = assembly_frame.plc_state_elapsed_s;
+            diag.sensors = assembly_frame.sensors;
+        }
+        ui::draw_telemetry_and_diagnostics_panel(telemetry, diag);
     }
-    ui::draw_telemetry_and_diagnostics_panel(telemetry, diag);
 
     // 4. Interactive 3D Viewport Gizmo (Translate / Rotate) over the live 3D scene
     ImRect gizmo_bounds;
-    if (design && world::view_has_part(design) && !sample_mode) {
+    if (design && world::view_has_part(design) && !sample_mode && !handoff.open) {
         const std::string sel_pid = resolved_active_part_id();
         const bool is_frame = (!sel_pid.empty() && sel_pid == world::view_frame_part_id(design));
         const bool blocked = any_trial_active() || draft.has_value() || creation.has_value() ||
@@ -1500,12 +1590,14 @@ void Client::Compose(wi::graphics::CommandList cmd) {
                 const ImVec2 pin(sc->x, sc->y);
                 if (!ImRect(0, 0, phys_w, phys_h).Contains(pin)) continue;
                 const bool is_inv = std::ranges::find(inv_ids, cid) != inv_ids.end();
+                if (handoff.open && !is_inv) continue;
                 labels.push_back({cid, pin, cid == ui_selected_conn_id, is_inv});
             }
         }
         const auto* center = ImGui::DockBuilderGetCentralNode(dockspace_id);
         if (center && center->IsEmpty() && !creation && !part_edit && !draft) {
             const ImRect area = center->Rect();
+            if (handoff.open) draw_handoff_path(area, dpi_scale);
             if (outlined == design && ui_selected_conn_id.empty() && world::view_has_part_id(design, viewport.selected)) {
                 const auto meta = hud::resolve_part_bom_meta(bom, viewport.selected);
                 labels.push_back({meta.name.empty() ? viewport.selected : meta.name, area.Min, true, false, true});
@@ -1536,6 +1628,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
 
     // 6. Modal / Contextual Overlays
     draw_sketch_overlay();
+    draw_handoff_comparison();
     draw_unsaved_modal();
 
     ui_backend.render(cmd);

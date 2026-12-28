@@ -109,7 +109,11 @@ int wmain(int argc, wchar_t** argv) {
                 "--import-step <file.step> [--density <kg/m3>] [--density-source <str>] [--out-design <out.json>] | "
                 "--export-step <in.json> <out.step> | --export-gltf <in.json> <out.glb|out.gltf> | "
                 "--export-stl <in.json> <out.stl> [--ascii] | --compile-part <part.json> | "
-                "--save-work <in.json> <out.json> | --load-work <work.json>");
+                "--save-work <in.json> <out.json> [--work-id <id>] | --load-work <work.json> | "
+                "--study-handoff <assembly.json> <questions-or-study.json> [part-id] | "
+                "--review-handoff <assembly.json> <questions-or-study.json> <observations.json> | "
+                "--probe-handoff <assembly.json> <probes.json> | "
+                "--compare-handoffs <plan.json> [--row <index>]");
         }
         ensure_runtime_loaded();
 
@@ -206,11 +210,15 @@ int wmain(int argc, wchar_t** argv) {
                     : vd.at("parts_mesh").at(0).at("indices").size()) / 3}
             };
         } else if (cmd == L"--save-work") {
-            if (argc != 4) throw std::invalid_argument("--save-work requires <in.json> <out.json>");
+            if (argc != 4 && !(argc == 6 && std::wstring_view(argv[4]) == L"--work-id"))
+                throw std::invalid_argument("--save-work requires <in.json> <out.json> [--work-id <id>]");
+            const std::string work_id = argc == 6 ? wide_to_utf8(argv[5]) : "work-cli";
+            if (work_id.empty() || work_id.find_first_of("<>:\"/\\|?*") != std::string::npos)
+                throw std::invalid_argument("--work-id expects a name, not a file path");
             const auto view = load_view_from_json_arg(argv[2]);
             const std::filesystem::path out_path(argv[3]);
             const int fmt_ver = world::work_archive_format_version(view);
-            world::save_work_archive(out_path, view, "work-cli", "session-cli");
+            world::save_work_archive(out_path, view, work_id, "session-cli");
             result = {
                 {"ok", true},
                 {"format_version", fmt_ver},
@@ -252,6 +260,35 @@ int wmain(int argc, wchar_t** argv) {
                 proposals = world::analyze_assembly_diagnostics(v, last_rep).at("proposals");
             }
             result = world::evaluate_assembly_candidates_isolated(v, proposals);
+        } else if (cmd == L"--compare-handoffs") {
+            if (argc != 3 && !(argc == 5 && std::wstring_view(argv[3]) == L"--row"))
+                throw std::invalid_argument("--compare-handoffs <plan.json> [--row <index>]");
+            const auto plan = world::load_handoff_plan(argv[2]);
+            if (argc == 5) {
+                const auto index = world::parse_strict_json(wide_to_utf8(argv[4]));
+                if (!index.is_number_unsigned()) throw std::invalid_argument("--row requires a zero-based index");
+                result = world::study_handoff_case(plan, index.get<std::size_t>());
+            } else {
+                result = world::compare_handoffs(plan);
+            }
+        } else if (cmd == L"--probe-handoff") {
+            if (argc != 4) throw std::invalid_argument("--probe-handoff <assembly.json> <probes.json>");
+            const auto view = load_view_from_json_arg(argv[2]);
+            result = world::run_handoff_beams(view, world::parse_strict_json(read_input_arg(argv[3])));
+        } else if (cmd == L"--review-handoff") {
+            if (argc != 5)
+                throw std::invalid_argument("--review-handoff <assembly.json> <questions-or-study.json> <observations.json>");
+            const auto view = load_view_from_json_arg(argv[2]);
+            const auto study = world::parse_strict_json(read_input_arg(argv[3]));
+            const auto observations = world::parse_strict_json(read_input_arg(argv[4]));
+            result = world::run_handoff_review(view, study, observations);
+        } else if (cmd == L"--study-handoff") {
+            if (argc != 4 && argc != 5)
+                throw std::invalid_argument("--study-handoff <assembly.json> <questions-or-study.json> [part-id]");
+            const auto view = load_view_from_json_arg(argv[2]);
+            auto study = world::parse_strict_json(read_input_arg(argv[3]));
+            if (argc == 5) study["part_id"] = wide_to_utf8(argv[4]);
+            result = world::run_handoff_study(view, study);
         } else if (cmd == L"--load-work") {
             if (argc != 3) throw std::invalid_argument("--load-work requires <work.json>");
             const auto loaded = world::load_work_archive(std::filesystem::path(argv[2]));
@@ -276,12 +313,24 @@ int wmain(int argc, wchar_t** argv) {
             }
             const std::string raw = read_input_arg(input_arg);
             const auto parsed = world::parse_strict_json(raw);
-            result = assembly_mode ? world::run_assembly_experiment(parsed) : world::run_experiment(parsed);
+            if (assembly_mode && world::is_work_archive_json(parsed))
+                result = world::run_assembly_experiment(world::load_work_archive_json(parsed).view);
+            else
+                result = assembly_mode ? world::run_assembly_experiment(parsed) : world::run_experiment(parsed);
         }
     } catch (const std::exception& error) {
         result = {{"records", json::array()}, {"evaluation", {{"status", "incomplete"}}},
                   {"trajectory", {{"status", "incomplete"}}},
                   {"diagnostic", error.what()}};
+        if (argc > 1 && (std::wstring_view(argv[1]) == L"--study-handoff" ||
+                         std::wstring_view(argv[1]) == L"--probe-handoff" ||
+                         std::wstring_view(argv[1]) == L"--review-handoff" ||
+                         std::wstring_view(argv[1]) == L"--compare-handoffs")) {
+            result["status"] = "not_checked";
+            result["evaluation"]["target_status"] = "not_checked";
+            result["explorations"] = json::object();
+            result["samples"] = json::array();
+        }
     }
     std::cout << result.dump(-1, ' ', true, json::error_handler_t::replace) << '\n';
     return result.contains("diagnostic") ? 1 : 0;

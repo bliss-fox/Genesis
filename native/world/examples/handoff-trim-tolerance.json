@@ -1,0 +1,52 @@
+{
+  "format": "genesis.handoff.plan",
+  "format_version": 1,
+  "name": "推杆 P1b · 主推力 F 3.64 N，阻尼 b 20 N·s/m，表中为相对偏差",
+  "questions_file": "handoff-release-questions.json",
+  "density_pct": [95, 105],
+  "static_friction": [0.0025, 0.02],
+  "sliding_ratio": 0.9,
+  "step_us": [
+    1000,
+    250,
+    50
+  ],
+  "models": [
+    {
+      "id": "R1",
+      "name": "R1   F-1%  b-1%",
+      "file": "handoff-trim.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 3.6036}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 19.8}]
+    },
+    {
+      "id": "R2",
+      "name": "R2   F-1%  b+1%",
+      "file": "handoff-trim.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 3.6036}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 20.2}]
+    },
+    {
+      "id": "R3",
+      "name": "R3   F+1%  b-1%",
+      "file": "handoff-trim.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 3.6764}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 19.8}]
+    },
+    {
+      "id": "R4",
+      "name": "R4   F+1%  b+1%",
+      "file": "handoff-trim.json",
+      "part_id": "part-payload",
+      "contact_parts": ["part-push", "part-payload"],
+      "drives": [{"connection_id": "conn-push", "force_n": 3.6764}],
+      "loads": [{"connection_id": "conn-push", "damping_n_s_per_m": 20.2}]
+    }
+  ]
+}

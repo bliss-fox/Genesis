@@ -1,0 +1,8 @@
+{
+  "probes": {
+    "same_x": {"x_mm": 37, "y_mm": 20, "scan_us": 2000},
+    "pusher": {"x_mm": 52, "y_mm": 20, "scan_us": 2000},
+    "gate_mid": {"x_mm": 55, "y_mm": 20, "scan_us": 2000},
+    "gate_high": {"x_mm": 55, "y_mm": 29.5, "scan_us": 2000}
+  }
+}

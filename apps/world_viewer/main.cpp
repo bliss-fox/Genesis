@@ -81,6 +81,9 @@ void Client::save_design_artifact(size_t revision, const world::View& view, cons
         {"experiment_fingerprint", data.at("experiment_fingerprint")}
     };
     if (world::view_is_assembly(view)) {
+        const auto& input = world::view_input(view);
+        for (const char* key : {"target", "assembly_limits"})
+            if (input.contains(key)) doc[key] = input.at(key);
         doc["part_ids"] = world::view_part_ids(view);
         doc["part_count"] = world::view_part_count(view);
         doc["frame_part_id"] = world::view_frame_part_id(view);
@@ -103,6 +106,7 @@ void Client::save_design_artifact(size_t revision, const world::View& view, cons
 }
 
 void Client::load_empty() {
+    handoff = {};
     sample_mode = false;
     work_origin = "user_created";
     current_work_path.clear();
@@ -344,6 +348,11 @@ void Client::begin_close(const char* reason) {
 
 void Client::release(const char* reason) {
     const std::string_view rsv(reason);
+    // A modal file picker posts WM_CANCELMODE and WM_KILLFOCUS to its owner.
+    // Only a fully delivered, latched replay may survive our own handoff dialog.
+    if (handoff.choosing_file && (rsv == "focus" || rsv == "cancelmode") && active_assembly &&
+        !active_assembly->hold_space_mode && active_assembly->source == design &&
+        active_assembly->generation == generation && active_assembly->has_complete_measurements()) return;
     const bool is_space = (rsv == "space");
     const bool is_normal_release = is_space || (rsv == "reset") || (rsv == "restart");
     const bool abnormal = !is_normal_release;
@@ -468,6 +477,8 @@ void Client::harvest(bool closing) {
         if (!run.energy_budget.empty()) ev["energy_budget"] = run.energy_budget;
         if (!run.drive_summary.empty()) ev["drive_summary"] = run.drive_summary;
         if (!run.load_summary.empty()) ev["load_summary"] = run.load_summary;
+        if (run.context.contains("evaluation") && run.context.at("evaluation").contains("target_evaluation"))
+            ev["target_evaluation"] = run.context.at("evaluation").at("target_evaluation");
         if (!applicable) {
             ev["reason"] = (closing || closing_state) ? "close" : run.revoked.empty() ? "stale" : run.revoked;
         }
@@ -827,7 +838,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         mouse = pos;
         break;
     case WM_RBUTTONDOWN:
-        if (ui_backend.want_capture_mouse() || gizmo.dragging) break;
+        if (ui_backend.captures_pointer_at(pos) || gizmo.dragging) break;
         if ((draft && draft->numeric) || creation_numeric_active() ||
             part_edit_numeric_active() || connection_numeric_active() || power_load_numeric_active() ||
             unsaved_prompt_active()) break;
@@ -841,7 +852,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         if (orbiting && creation && creation->thickness_dragging) creation->drag_last_y = pos.y;
         orbiting = false; release_unused_capture(h); break;
     case WM_MBUTTONDOWN:
-        if (ui_backend.want_capture_mouse() || gizmo.dragging) break;
+        if (ui_backend.captures_pointer_at(pos) || gizmo.dragging) break;
         if ((draft && draft->numeric) || creation_numeric_active() ||
             part_edit_numeric_active() || connection_numeric_active() || power_load_numeric_active() ||
             unsaved_prompt_active()) break;
@@ -852,16 +863,18 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     case WM_MBUTTONUP:
         if (panning && creation && creation->thickness_dragging) creation->drag_last_y = pos.y;
         panning = false; release_unused_capture(h); break;
-    case WM_MOUSEWHEEL:
-        if (ui_backend.want_capture_mouse()) break;
+    case WM_MOUSEWHEEL: {
+        auto client_pos = pos;
+        if (!ScreenToClient(h, &client_pos) || ui_backend.captures_pointer_at(client_pos)) break;
         if (ready && (!draft || !draft->numeric) && !creation_numeric_active() &&
             !part_edit_numeric_active() &&
             !connection_numeric_active() && !power_load_numeric_active() && !unsaved_prompt_active()) {
             viewport.dolly(float(GET_WHEEL_DELTA_WPARAM(w)));
         }
         break;
+    }
     case WM_LBUTTONDOWN:
-        if (ui_backend.want_capture_mouse() || gizmo.hovered_axis >= 0 || gizmo.dragging) break;
+        if (ui_backend.captures_pointer_at(pos) || gizmo.hovered_axis >= 0 || gizmo.dragging) break;
         if (ready) pointer_down(h, pos);
         break;
     case WM_LBUTTONUP:
@@ -914,7 +927,9 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         else if (power_load_numeric_active()) { power_load_edit_char(wchar_t(w), LOWORD(p)); return 0; }
         break;
     case WM_KEYDOWN:
-        if (ui_backend.want_text_input() || ui_backend.want_capture_keyboard()) break;
+        if (ui_backend.want_text_input() ||
+            ui_backend.want_capture_keyboard(w, draft || creation || part_edit_active() ||
+                                                connection_ui_active() || power_load_ui_active())) break;
         if (ready) input_key(h, w, p);
         return 0;
     case WM_KEYUP:
@@ -1100,6 +1115,7 @@ int Client::run(HINSTANCE instance) {
     log.close();
     ready = false;
     timeEndPeriod(1);
+    for (auto& sheet : handoff_comparison.sheets) sheet.comparison.reset();
     stage4_ui.shutdown();
     graphicsDevice->WaitForGPU();
     ui_backend.shutdown();

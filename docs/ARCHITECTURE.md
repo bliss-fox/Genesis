@@ -15,6 +15,14 @@ flowchart LR
     P --> S["不可变快照与遥测<br/>Committed Snapshots"]
     S --> V["只读 3D 视口与交互<br/>Wicked Engine DX12"]
     S --> E["独立物理与能量评价<br/>Trajectory & Energy Audit"]
+    E -->|物理校核通过| H["工件质心轨迹"]
+    H --> T1["正式交接目标"]
+    H --> T2["同轨迹探索与读数导出"]
+    Q["可迁移问题"] --> T2
+    Q --> C["冻结的多机构对照计划"]
+    C -->|逐行独立求解| D
+    T2 --> R["只读复核与反例定位"]
+    X["外部质心与速度读数"] --> R
 ```
 
 **核心数据流原则**：
@@ -35,7 +43,7 @@ flowchart LR
 | `docs/` | 3 份活文档：`ARCHITECTURE.md`、`ROADMAP.md`、`DECISIONS.md` |
 
 本地构建与依赖缓存（均不入 Git）：
-- `build/world/`：`world.dll`、`world_release.exe` 及 8 个 C++ 契约可执行文件
+- `build/world/`：`world.dll`、`world_release.exe` 及 9 个 C++ 契约可执行文件
 - `build/world_viewer/`：`Genesis.exe`、随包 DLL、400 个 Wicked HLSL6 着色器 + 2 个 ImGui HLSL6 着色器（`imgui_{vs,ps}.cso`）、MIT/LGPL/BSD 许可文件、用户作品（`works/`）与会话记录（`sessions/`）
 - `build/world-deps/`：本地 OCCT 7.9.3 SDK（含已接线的 `TKDESTEP`/`TKXCAF`/`TKDEGLTF`/`TKDESTL`/`TKRWMesh`/`TKFillet` 及零 GPLv3 传递运行时 DLL）、Chrono 10.0.0（`CH_USE_BULLET_DOUBLE=ON`）、Eigen 3.4.0、nlohmann/json 3.12.0
 - `build/viewer-deps/`：Wicked Engine 0.72.156、Dear ImGui v1.91.9-docking（MIT）与 ImPlot v0.16（MIT）源码/静态库与许可文件
@@ -51,7 +59,12 @@ flowchart LR
 | **多零件与 BOM** | 统一多零件 `DesignState::assembly`、永久单调 `part.id` / `conn.id` 发号防复用、批量原子导入（`History::add_parts`）、机架指定、左侧装配大纲树与同版 BOM 表格（严格按加工件/标准件分组、分列种数/件数、缺项“待确认”、示例单列单计） | 当前为扁平装配，STEP 导出使用统一根节点。材料待确认的 STEP 导入件用标记清楚的临时钢密度估算质量与惯量 |
 | **自由连接与拓扑** | 五类运动副：平面与 3D `fixed`、`revolute`、`prismatic`、`cylindrical`、`spherical`（含任意 3D 轴向与 `limits_mm`/`limits_deg` 行程硬限位）；2D 平面与 3D 6-DOF 空间无量纲雅可比 Eigen `JacobiSVD`/`ColPivHouseholderQR` 秩与冲突定位、迭代 Tarjan 环路检测；改形破坏约束时显式标 `invalid` 并阻断试算；客户端右侧检视器支持全部五类连接与限位可视化创建及 `History` 原子提交 | — |
 | **多体正向动力学（Chrono）** | 双轨求解器：纯平面装配沿用 `SparseQR + HHT` + 精确 `t=0` 初始化；Stage 2 三维引擎（`dynamics_3d.cpp`）解除平面锁，支持双精度 Bullet（`CH_USE_BULLET_DOUBLE=ON`）碰撞与库仑静/动干摩擦、NSC（`chrono_sparse_qr`/`chrono_bb`/`chrono_psor`）与 SMC（`chrono_smc`）双接触模型、OCCT 派生碰撞体（精确 Box/Cylinder/ConvexHull/TriangleMesh）及共副窄相过滤、线性（`ChLinkTSDA`）与无跳变扭转弹簧阻尼、齿轮/同步带/丝杠传动耦合（`ChShaft` + `ChShaftsGear`）、线性推力/阻尼、直流与分段速度-转矩包络电机曲线；支持通过 `History::set_assembly_physics` 原子配置全部物理参数并在无连接开启碰撞时直接试算；光滑 3D 执行半步收敛和能量审计。接触/限位路径检查穿透、限位和约束残差，使用显式公差。SMC 使用内部子步并检查无法解释的能量增长；显式 `mode="planar"` 仍严格拦截 3D 倾角与 Z 向重力 | 双系数摩擦使用相对切向速度区分低速静摩擦区与滑动区。SMC 低速保持可能有微量蠕动。当前为刚体模型 |
-| **可编辑作品存档** | `genesis.work` v1（单件）至 v8（v5 支持无损导入 B-Rep/3D 轮廓特征/工作平面/6-DOF 位姿；v6 承载 Stage 2 接触材质/碰撞体/新运动副/限位/弹簧/耦合/多路驱动与求解器；v7 承载传感器与软 PLC，v8 保存已有试算目标和验收条件）原子写盘，对设计、仿真参数、发号表和 v8 验收条件使用独立 SHA-256 指纹与严格版本/篡改拦截；离线重开从零 OCCT 重建并刷新会话 ID | 跨进程不恢复旧撤销栈（重开后新编辑可正常撤销重做） |
+| **工件交接** | [ADR-031](DECISIONS.md#adr-031) · [ADR-033](DECISIONS.md#adr-033) · 按固定时刻或首次达到 X 阈值，检查世界质心 XY、可选 Z、持续时间、速度、到达期限、出口与后续接收窗口。支持逐档延迟、首个异常、同轨迹试读、逐帧导出、独立修改目标与延长试算 | 只对离散样本负责。交接规则不检查姿态、前缘、实体包络或实际传感器响应。窗口本身不施力 |
+| **两站同算与联合判定** | [ADR-035](DECISIONS.md#adr-035) · 同一装配中工件与被动接收滑块双向作用。对照计划按 `require_all` 检查同一行的不同时间段，分别保留失败项和未检项 | 仅示例验证单件单周期。无自动复位、连续来料或整线排队结论。联合判定只在对照报告中成立 |
+| **被动光束试读** | [ADR-036](DECISIONS.md#adr-036) · OCCT 对已提交位姿逐帧求交，按世界 Z 方向对射，记录各离散扫描相位第一次遮挡的零件及其时刻，再核对交接要求 | 仅限不透明实体、无限细直线、固定 XY。支持最多 32 个安装点和总共 1024 个离散相位。无传感器标定和控制反馈 |
+| **多方案对照** | [ADR-032](DECISIONS.md#adr-032) · 冻结输入，逐行求解，按物理工况与数值步长分组。求离散采样条件下的共同触发区间，定位最小余量与分歧行。桌面支持暂停回看、点击曲线、单行复算、取消整组与导出 | 单计划至多 32 个方案、4096 次试算、16384 项读数。参数变化限于已有直线驱动、阻尼、弹簧、工件密度和指定接触材料。不能推断现场成功率 |
+| **外部复核** | [ADR-034](DECISIONS.md#adr-034) · 对齐试验身份，独立核对外部质心与速度，区分原采样判定和重合时刻判定。桌面端叠加两条读数并定位峰值偏差 | 只支持同起止、等间隔且步长互为整倍数的读数。来源未经认证，无自动标定、插值或实体测量。外部结论不进入物理验收 |
+| **可编辑作品存档** | `genesis.work` v1–v9。v5 支持无损 B-Rep 和三维特征，v6 支持接触、关节和传动，v7 支持传感器与软 PLC，v8 保存既有目标，v9 增加工件交接要求。原子写盘，校验设计、仿真参数、发号表和 v8/v9 验收条件的 SHA-256 指纹。离线重开从零 OCCT 重建并刷新会话 ID | 跨进程不恢复旧撤销栈或旧试算结论 |
 | **桌面客户端（Wicked DX12 + Dear ImGui + ImPlot）** | 现代 CAD/CAE 停靠工作区（`ImGuiWickedBackend` 原生基于 Wicked `GraphicsDevice` DX12 + HLSL6 渲染，零魔改 Wicked）；完整原生 Win32 中文 IME 与高 DPI 中文字体，优先使用系统候选，回退到随包的 Noto Sans CJK SC（[ADR-029](DECISIONS.md#adr-029)）；顶部菜单与工具栏（STEP/glTF/STL 互通、一键方块/圆柱/腰槽/+草图、Gizmo 切换、运行/暂停/停止/复位、3D/平面与碰撞一键切换）；左侧装配大纲树与同版 BOM 表格；右侧五合一属性检视器（零件属性与 OCCT 只读物性/特征树/碰撞材料、五类连接与限位、驱动/负载/弹簧/传动/求解器、自动化·PLC 传感器与状态机、AI 辅助与隔离对照）；3D 视口交互式平移/旋转 Gizmo（Shift 吸附）；底部 `ImPlot` 实时曲线、实时 PLC 状态/传感器 LED 与诚实诊断栏；旧手写 HUD 与旧单件 `comparison`/`assist` 代码已 100% 清除 | 尚无多视口/剖切视图与 3D 约束可视化拾取向导 |
 | **传感、确定性软 PLC 与多零件 AI 辅助** | 四类物理快照传感器（`joint_position`、`limit_switch` 含滞回、`proximity`、`force_torque` 含 Bullet 实测接触法向力）；固定扫描周期 ZOH 确定性软 PLC（严禁强制位置/速度输出，实测跑通 3D 摩擦“检测→夹持→移栽→制动→释放→完成”工位及低摩擦阴性对照）；多零件工程诊断与隔离 `History` 沙盒 Chrono 对照，复用基线目标、公差、时长和重力，按照目标或已验证的物理指标推荐；原生 WinHTTP TLS + Windows Credential Manager / DPAPI 加密外部 LLM 接入（零明文密钥落盘、人工确认后经 `History` 原子提交） | 当前软 PLC 为顺序状态机/SFC 模型（尚无梯形图图形编辑器与 IEC 61131-3 ST 编译器）；外部 LLM 语义建议依赖用户自行配置端点与网络连通 |
 

@@ -354,6 +354,8 @@ json run_assembly_impl(
                 controller = parse_controller_config(design.at("controller"), conns, drive_spec, extra_drives, sensors);
             }
         }
+        if (target_spec && target_spec->contains("handoff"))
+            validate_handoff_binding(target_spec->at("handoff"), parsed_parts, simulation);
         if (controller.has_value()) {
             validate_controller_scan_clock(*controller, simulation);
         }
@@ -449,7 +451,7 @@ json run_assembly_impl(
                 frame.time_ns = s.time_ns;
                 frame.bodies.reserve(s.bodies.size());
                 for (const auto& b : s.bodies) {
-                    frame.bodies.push_back({b.part_id, b.com_m, b.rotation_wxyz});
+                    frame.bodies.push_back({b.part_id, b.com_m, b.rotation_wxyz, b.velocity_m_s});
                 }
                 if (s.drive.has_value()) {
                     frame.has_drive = true;
@@ -487,6 +489,7 @@ json run_assembly_impl(
             if (use_stage2) {
                 release_assembly_3d(body_inputs, conns, drive_spec, load_spec, simulation, s2_opts, snapshots, stop, publish_cb);
                 record["backend"]["solver"] = s2_opts.solver_used;
+                if (s2_opts.solver_used != "chrono_sparse_qr") record["backend"].erase("alpha");
                 if (s2_opts.solver_used == "chrono_smc") {
                     record["backend"]["substeps"] = s2_opts.contact_substeps;
                     record["backend"]["internal_step_us"] = simulation.step_ns / (1000.0 * s2_opts.contact_substeps);
@@ -546,21 +549,23 @@ json run_assembly_impl(
             insufficient_power = ds.value("insufficient_power", false);
         }
 
-        // Pure read-only target evaluation AFTER physics & trajectory audit are frozen (P3).
+        const bool traj_comp_failed = traj.value("computation_failed", false);
+        const bool traj_has_unchecked = traj.contains("unchecked_required_checks") &&
+                                        traj.at("unchecked_required_checks").is_array() &&
+                                        !traj.at("unchecked_required_checks").empty();
+        // Only audited snapshots may establish that a design met its requirements.
         std::string target_status = "not_checked";
         json target_eval{{"status", "not_checked"}};
-        if (target_spec.has_value()) {
-            target_eval = evaluate_assembly_target_readonly(*target_spec, traj);
+        if (target_spec && traj_status == "passed" && !traj_comp_failed && !traj_has_unchecked &&
+            !(insufficient_power && target_spec->contains("handoff"))) {
+            target_eval = evaluate_assembly_target_readonly(*target_spec, traj, simulation, snapshots, stop);
+            if (stop.stop_requested()) throw Cancelled{};
             target_status = target_eval.at("status").get<std::string>();
         }
 
         // Strict P5 mutually-exclusive outcome classification.
         // Priority: computation_failed > not_checked (unchecked required checks) >
         //           tolerance_exceeded > insufficient_power > target_not_met > passed.
-        const bool traj_comp_failed = traj.value("computation_failed", false);
-        const bool traj_has_unchecked = traj.contains("unchecked_required_checks") &&
-                                        traj.at("unchecked_required_checks").is_array() &&
-                                        !traj.at("unchecked_required_checks").empty();
         std::string physics_status = "passed";
         std::string outcome = "passed";
         std::string eval_status = "passed";
@@ -576,10 +581,16 @@ json run_assembly_impl(
             physics_status = "tolerance_exceeded";
             outcome = "tolerance_exceeded";
             eval_status = "failed";
+        } else if (target_spec && target_status == "not_checked" && !insufficient_power) {
+            outcome = "not_checked";
+            eval_status = "incomplete";
+            report["diagnostic"] = target_eval.value("diagnostic", "目标检查缺少足够的试算读数");
         } else if (insufficient_power) {
             physics_status = "passed";
             outcome = "insufficient_power";
             eval_status = "failed";
+            if (target_spec && target_spec->contains("handoff"))
+                target_eval["diagnostic"] = "驱动能力不足，交接未检";
         } else if (target_status == "failed") {
             physics_status = "passed";
             outcome = "target_not_met";
@@ -604,6 +615,8 @@ json run_assembly_impl(
         if (traj.contains("unchecked_required_checks")) {
             eval_obj["unchecked_required_checks"] = traj.at("unchecked_required_checks");
         }
+        if (target_spec && target_status == "not_checked")
+            eval_obj["unchecked_required_checks"].push_back("target");
         if (traj_status != "passed" && traj.contains("diagnostic")) {
             report["diagnostic"] = traj.at("diagnostic");
         }
