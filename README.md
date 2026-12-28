@@ -17,7 +17,9 @@ C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0
 
 **只做一台，先试哪张图？** [六张图、同一道题](docs/LINKAGE_AGENT.md#choice)。先写下判断，揭开各位置和步长的读数。再把每次至少 45 ms 调到 55 ms，看看自己会不会改主意。
 
-**给智能体一个可复查的问题。** 不接模型也可以直接运行[问题文件](docs/LINKAGE_AGENT.md)，保留原图、摘要和完整试验。可选的本机 MCP 接口只开放观察和对照。 还可以[生成离线实验手记](docs/LINKAGE_AGENT.md#notebook)，让另一位创作者拖动笔尖，带走新的问题。
+**六张都不合适，能不能再改两个点？** [摊开 360 张尝试](docs/LINKAGE_AGENT.md#layouts)，看哪些要复查，保留没算完整的和两档步长不同意的，再换回原笔试一次。
+
+**给智能体一个可复查的问题。** 不接模型也可以直接运行[问题文件](docs/LINKAGE_AGENT.md)，保留原图、摘要和完整试验。可选的本机 MCP 接口能在副本中试一张改图，不能写入作品。还可以[生成离线实验手记](docs/LINKAGE_AGENT.md#notebook)，让另一位创作者拖动笔尖，带走新的问题。
 
 **如果一台机器没能完成你给它的任务，你愿意再看它运行一次吗？**<br>
 *If a machine failed the task you set it, would you watch it run one more time?*

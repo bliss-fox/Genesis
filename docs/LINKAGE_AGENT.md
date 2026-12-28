@@ -39,7 +39,7 @@
 
 > 先用 genesis_inspect 读 ink 的原始输入。别提前告诉我运行结果，让我猜挪动支点会怎样。再用 genesis_compare 比较移动 D 和不动 D 两种情况，向左、向上各移 20 mm，把阻尼换成 0.075 再各做一次。把时长翻倍后，原先的观察还成立吗？保留原目标、失败条件和所有未检项。最后请提出一个能推翻自己看法的新试验。
 
-每次提供一种输入。用 `source` 指定 `ink`、`start`、`branch`、`relay`、`echo`、`quick` 或人工载入的 `selected`，也可用 `sketch` 传入 [v1 草图](LINKAGE.md)。点和杆均从 0 编号，时间为整数微秒，坐标和位移为毫米，角度为度，阻尼单位 N·m·s/rad。四个命令均不接受文件路径。
+每次提供一种输入。用 `source` 指定 `ink`、`start`、`branch`、`relay`、`echo`、`quick` 或人工载入的 `selected`，也可用 `sketch` 传入 [v1 草图](LINKAGE.md)。点和杆均从 0 编号，时间为整数微秒，坐标和位移为毫米，角度为度，阻尼单位 N·m·s/rad。工具参数均不接受文件路径。前四项默认可见，第五项需在启动时显式选择一份完整记录。
 
 | 工具 | 额外参数与证据 |
 |---|---|
@@ -47,6 +47,7 @@
 | `genesis_observe` | 可选 `measurement` 和最多 8 个 `times_us`。角区、起始帧、虚拟笔、直线搜索见 [观测格式](LINKAGE.md)。只接受实际帧，不内插。 |
 | `genesis_compare` | 位置编号 `pin`、1 至 8 个不重复非零 `offsets_mm`、另一档 `test_damping_nm_s_per_rad`。可选 `minimum_change_deg` 和 `double_duration`。未分辨的小变化保留为 `unresolved`。 |
 | `genesis_probe_pen` | `stroke`、`pin`、`offsets_mm`。可选沿杆的比例间隔 `fraction_step` 和每侧个数 `each_side`。通道宽 `band_mm` 是总宽。后段报告带内、越界、反向、分歧、未检和无法逐次配对的位置。 |
+| `genesis_try_layout` | 仅 `source: selected`。给出 `edits`、`pen` 和 `window`，在已有双步长试笔记录的副本上复算一次新提议。分别读 `baseline.window.status`、`window.status` 与 `original_evaluation`。[改图步骤](#layouts) |
 
 ### 读摘要时
 
@@ -112,3 +113,45 @@ $e = ".\build\pen-notebook\Evidence"
 ```
 
 选择 2–6 份记录。通道、时长、工况、采样步长、项目或示例类别必须相同，点号和位移含义请自行核实。页面包含所有选中的原始文件，分享即交出这些数据。附带的六图验证程序用于特定水平通道、装配分支与积分条件，不能用于任意自选记录。它分开统计每档步长的分类一致和包围帧完全一致，不能由前者推断后者。
+
+<a id="layouts"></a>
+## 把筛选范围交给人，把一张改图交给观察者
+
+把截止提前到 1100 ms，每次至少观察 55 ms。六张示例图中没有一张能确认满足。保持接力稿的 A、D、材料、截面、输入和负载不变，在 [选定范围](../native/world/examples/linkage-layouts.json) 里移动 B 和 C。位置用绝对坐标（mm），和试移支座用的相对位移分开。
+
+```powershell
+.\.venv\Scripts\python.exe scripts\linkage_lab.py native\world\examples\ask-relay.json --out build\relay-start
+.\.venv\Scripts\python.exe scripts\linkage_explore.py --input build\relay-start\study.json --plan native\world\examples\linkage-layouts.json --out build\layouts
+.\.venv\Scripts\python.exe tests\verify_linkage_explore.py build\layouts
+```
+
+- 第一条取得含双步长试笔的完整记录。第二条会实际执行 30 × 12 张原位初筛以及入选图的全量复查，需数分钟。最后一条只适用于这批示例，用独立的单自由度积分器核对入选图的逐次观测。另存目录须不存在。想缩短运行时间，可在计划副本中减少 `positions_mm` 的数量。
+- 在 `build/layouts/index.html` 点格子查看未检原因、入口和出口区间、改动坐标和原始摆幅目标。还可查看前几张入选图的运动对照。保留 `screen.jsonl` 中每张原位初筛，`report.json` 另附复查摘要。每次选点组合都重新建模，不能因原位看起来合适而跳过双步长试验。
+- 试读当前候选时下载「起点记录」和「复算问题」。例如取第 125 张，改用原笔时只把 `pen` 换成 `keep`，其余保持不变。原笔指同一杆上的比例和法向坐标。重选笔 `refit` 只看前段，换支座时不能再挑。相同布局下这两道题的答案可能不同。
+
+```powershell
+.\.venv\Scripts\python.exe scripts\linkage_lab.py build\layouts\Trials\125\request.json --input build\layouts\source.json --out build\try-125
+```
+
+原位未入选的图也可以单独问。下例在第 125 张的完整记录上保留笔位，改问四个斜向位置。先按上面的命令复算，另将下文保存为 `ask-corners.json`。
+
+```json
+{
+  "name": "genesis_try_layout",
+  "arguments": {
+    "source": "selected", "edits": [], "pen": "keep",
+    "window": {
+      "pin": 3, "offsets_mm": [[0.2,0.2],[0.2,-0.2],[-0.2,0.2],[-0.2,-0.2]],
+      "encounters": 2, "finish_by_us": 1100000, "min_duration_us": 55000
+    }
+  }
+}
+```
+
+```powershell
+.\.venv\Scripts\python.exe scripts\linkage_lab.py ask-corners.json --input build\try-125\study.json --out build\corners-125
+```
+
+`edits` 的每个元素形如 `{"pin": 1, "xy_mm": [24, 20]}`。不可指定不存在、重复或重合的点。空列表保留几何。新题先复验来源，`baseline.window` 中缺少的位置依旧未检。新求解在 `window` 中单独给出。只有完整覆盖所有指定位置、次数和两种步长时，才可用 `limits` 查看全组极值。子项已越界而某次进入缺失时，不能把总体未检解读为没有反例。
+
+工具一次只做一张。有限组的筛选、排名与文件生成只在本地命令中进行。选择前先写出最看重的条件，也留一组没有参与选择的位置。若遇反例，连同问题一起保存。选出以后补问的新条件不能倒算成原先就有的证据。

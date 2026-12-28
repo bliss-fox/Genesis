@@ -11,6 +11,8 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic
 
+from linkage_layout import limits, proposed_trial
+
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "native/world/examples"
 ENGINE = ROOT / "build/world/world_release.exe"
@@ -234,6 +236,10 @@ TOOLS = {
                         ("pin", "offsets_mm", "test_damping_nm_s_per_rad", "double_duration", "minimum_change_deg")),
     "genesis_probe_pen": ("Search an early segment, freeze a world corridor, and independently test later pen strokes.",
                           ("pin", "offsets_mm", "stroke", "fraction_step", "each_side")),
+    "genesis_try_layout": ("Test one copy of the selected recording. Set absolute pin positions in mm. "
+                           "Keep the pen's local coordinates or refit it on the same bar before testing. "
+                           "Check window.status separately from the original target and reproducibility.",
+                           ("window", "edits", "pen")),
 }
 
 
@@ -295,7 +301,12 @@ class Lab:
         extra = set(args)-{"source", "sketch", *TOOLS[name][1]}
         if extra:
             raise ValueError(f"Unexpected parameters: {sorted(extra)}")
+        if name == "genesis_try_layout" and (args.get("source") != "selected" or
+                 set(args) != {"source", "edits", "pen", "window"} or args["pen"] not in ("keep", "refit")):
+            raise ValueError("Provide source=selected, edits, pen (keep or refit), and window")
         sketch, verified = self.source(args, stop)
+        if name == "genesis_try_layout":
+            return self.try_layout(args["edits"], args["pen"], verified["window"], stop)
         if name == "genesis_inspect":
             info = {"status": "input_only", "sketch": sketch, "verified_source": verified}
             if verified:
@@ -345,6 +356,36 @@ class Lab:
                         answer.update(select(phase, "status", "diagnostic"))
                         break
         return Experiment(answer, study=study)
+
+    def try_layout(self, edits, pen, baseline, stop=None):
+        source = self.selected
+        if not baseline.get("positions") or "frozen" not in baseline:
+            raise ValueError("Choose a study with an existing two-step pen test")
+        proposal = proposed_trial(source["sketch"], edits, pen, baseline,
+                                  source.get("stroke_test", {}).get("probe", {}))
+        trial = self.run("genesis_probe_pen", proposal, stop)
+        candidate = trial.study
+        answer = {
+            "status": "not_checked", "pen": pen, "edits": edits,
+            "baseline": {"experiment_fingerprint": source["experiment_fingerprint"],
+                         "original_evaluation": target(source), "window": baseline, "limits": limits(baseline)},
+            "sketch": proposal["sketch"], "route": baseline["route"],
+            "original_evaluation": target(candidate),
+            **select(candidate, "experiment_fingerprint", "sketch_fingerprint"),
+        }
+        if "stroke_test" not in candidate:
+            answer["diagnostic"] = trial.answer.get("diagnostic", "The alternative has no paired readings")
+            answer["window"] = {"status": "not_checked", "diagnostic": answer["diagnostic"]}
+            return Experiment(answer, study=candidate)
+        review = engine_call("--revisit-linkage", candidate, window=baseline["question"], stop=stop)
+        reading = review["window"]
+        if (review["status"] != "reproduced" or reading["route"] != baseline["route"]
+                or reading["question"] != baseline["question"]
+                or (pen == "keep" and reading["frozen"] != baseline["frozen"])):
+            raise ValueError("The alternative did not reproduce the requested experiment")
+        answer.update(status="reproduced", window=reading, limits=limits(reading),
+                      from_start=select(candidate["stroke_test"], "status", "diagnostic"))
+        return Experiment(answer, study=candidate)
 
 
 def main():

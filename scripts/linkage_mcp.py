@@ -37,6 +37,10 @@ STROKE = {"type": "object", "description": "Search a corridor, or try an existin
           "oneOf": [SEARCH, obj({"route": ROUTE, "bar": INDEX}, ("route", "bar")),
                     obj({"route": ROUTE, "marker": MARKER}, ("route", "marker"))]}
 PARAMS = {
+    "edits": {"type": "array", "maxItems": 26,
+              "description": "Distinct existing pins. Absolute coordinates in mm. An empty list keeps the drawing.",
+              "items": obj({"pin": INDEX, "xy_mm": PAIR}, ("pin", "xy_mm"))},
+    "pen": {"type": "string", "enum": ["keep", "refit"]},
     "window": obj({"encounters": {"type": "integer", "minimum": 1, "maximum": 16},
                    "finish_by_us": INDEX, "min_duration_us": INDEX, "pin": INDEX,
                    "offsets_mm": {"type": "array", "items": PAIR, "maxItems": 8,
@@ -57,16 +61,22 @@ REQUIRED = {"genesis_compare": ("pin", "offsets_mm", "test_damping_nm_s_per_rad"
             "genesis_probe_pen": ("pin", "offsets_mm", "stroke")}
 
 
-def catalog(selected):
+def catalog(selected, recorded=False):
     sources = list(EXAMPLE_NAMES)+(["selected"] if selected else [])
     items = []
     for name, (description, keys) in TOOLS.items():
-        schema = obj({
-            "source": {"type": "string", "enum": sources},
-            "sketch": {"type": "object", "description": "Inline genesis.linkage v1 input. Inspect ink for an example."},
-            **{key: PARAMS[key] for key in keys if key != "window" or selected},
-        }, REQUIRED.get(name, ()))
-        schema["oneOf"] = [{"required": ["source"]}, {"required": ["sketch"]}]
+        if name == "genesis_try_layout":
+            if not recorded:
+                continue
+            schema = obj({"source": {"type": "string", "enum": ["selected"]},
+                          **{key: PARAMS[key] for key in keys}}, ("source", *keys))
+        else:
+            schema = obj({
+                "source": {"type": "string", "enum": sources},
+                "sketch": {"type": "object", "description": "Inline genesis.linkage v1 input. Inspect ink for an example."},
+                **{key: PARAMS[key] for key in keys if key != "window" or recorded},
+            }, REQUIRED.get(name, ()))
+            schema["oneOf"] = [{"required": ["source"]}, {"required": ["sketch"]}]
         items.append({"name": name, "description": description, "inputSchema": schema,
                       "annotations": {"readOnlyHint": True, "destructiveHint": False,
                                       "openWorldHint": False, "idempotentHint": True}})
@@ -155,7 +165,9 @@ class Session:
         elif self.state != "ready":
             self.error(rid, -32600, "Complete the initialize handshake first")
         elif method == "tools/list":
-            self.reply(rid, result={"tools": catalog(self.lab.selected is not None)})
+            source = self.lab.selected
+            self.reply(rid, result={"tools": catalog(source is not None,
+                       bool(source and source["format"] == "genesis.linkage.study"))})
         elif method == "tools/call":
             name = params.get("name")
             if not isinstance(name, str) or name not in TOOLS:

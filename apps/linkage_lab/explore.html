@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Genesis · 再画一张</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header><div class="wrap bar">
+<a class="brand" href="#top" aria-label="Genesis 首页"><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><path d="M6 23 15 6 28 17 18 27Z" stroke="currentColor" stroke-width="3" fill="none"/><g stroke="currentColor" stroke-width="2.5" fill="var(--paper)"><circle cx="6" cy="23" r="4"/><circle cx="15" cy="6" r="4"/><circle cx="28" cy="17" r="4"/><circle cx="18" cy="27" r="4"/></g><circle cx="15" cy="6" r="2.7" fill="var(--ember)"/></svg>GENESIS</a>
+<span class="edition">实验手记 <b>04</b></span>
+<nav><a href="#reviews">对照记录</a><a href="#save">继续改图</a><!--BRIEF--></nav>
+<span id="origin" class="badge"></span>
+</div></header>
+<main id="top" class="wrap">
+<div class="intro">
+<div><div class="slug">从上一张图再走一步　/　离线试验</div>
+<h1 id="heading">哪些位置值得再试一次？</h1>
+<p id="problem"></p></div>
+<a class="primary" href="Compare/index.html" id="compare" hidden>选几张图看运动　→</a>
+</div>
+<noscript>请在浏览器中启用本地 JavaScript 查看记录。</noscript>
+<div class="summary" id="counts"></div>
+<div class="panes">
+<section class="map">
+<div class="between"><h2>把每一次尝试摊开看</h2><span class="caption">点一格看原始读数</span></div>
+<p class="caption" id="axes"></p>
+<div class="pan"><div id="matrix" aria-label="可选择的布局"></div></div>
+<div class="legend" id="legend" aria-label="突出一种结果"></div>
+<p id="help" class="caption">每个格子都是一张草图。点击图例突出同类结果，再点一次取消。方向键可换到相邻格子。</p>
+</section>
+<section class="current" id="selected">
+<div class="between"><b id="number"></b><span id="tag"></span></div>
+<h2 id="edits"></h2>
+<p id="from"></p>
+<div id="stats"></div>
+<p id="why" aria-live="polite"></p>
+<p id="old"></p>
+<div class="actions"><button id="prev" class="line">上一张</button><button id="next" class="line">下一张</button>
+<button id="ask" class="primary">导出复算问题</button></div>
+<div class="between"><a class="to" id="inspect" href="#sample">逐次看区间 ↓</a><a class="to" id="step" href="#save">带去本机试一试 ↓</a></div>
+</section>
+</div>
+<p class="caption" id="route"></p>
+<details id="sample"><summary id="viewTitle"></summary>
+<p id="scopeNote"></p><div id="actual"></div>
+<p class="caption">表中时间单位为毫秒。每个区间用相邻采样帧限定，未插值。初筛中的入口、出口及用时按原步长和首尾帧换算。未完成的穿越不外推。</p>
+</details>
+<section class="section" id="reviews">
+<div class="sec-head"><span class="serial">01</span><div>
+<h2>把原位看起来有希望的再算一遍</h2>
+<p id="proof"></p></div></div>
+<div id="breaks" class="callout"></div>
+<div class="filters"><button class="line" id="verified">双步长复查</button><button class="line" id="passed">只看样本内满足</button><button class="line" id="all">全部布局</button></div>
+<div id="rows"></div>
+<p id="linkage" class="caption"></p>
+<details><summary>原位初筛、复查和顺序怎么算？</summary>
+<p>原位只看原始步长，在分界之后按顺序读前几次进入，连同出入口的包围帧一起核对。记录中断、采样不足、反向或无法求解时留出缺口。横偏越界和时间条件不足分别记录。先出现的完整失败不会被后一次行程替换。</p>
+<p>只有每一次都在带内、出口区间的上限不晚于截止、用时区间的下限不小于要求的图，才会再做原位及所选附加位移的两档试验。每张图的候选笔在试移前确定。原位初筛未进下一轮，只代表该次筛选的观测。不能推断其他位置的结果。</p>
+<p>对满足全部采样要求的方案，优先比较最短用时的下限，再看最晚出口和最大横偏，最后按尝试序号。这个顺序为优先多看一会儿的使用者设计，未考虑成本、寿命或现场可靠性。这里没有求连续最优解。</p>
+<p>每张图的原目标独立保留。一次双步长复查包含多次求解，不能把仿真次数当成实物试验数。两种步长一致也不能证明帧间、制造或装配符合要求。</p></details>
+</section>
+<section class="section" id="save">
+<div class="sec-head"><span class="serial">02</span><div><h2>轮到你再提一个方案</h2>
+<p>拿起原图记录与复算问题，到本地改一对坐标，或者把虚拟笔换回原稿的相对位置。原件不会被写入。</p></div></div>
+<div class="files">
+<div><h3 id="actionTitle"></h3><p id="penRule"></p><div class="actions">
+<button class="primary" id="request">导出复算问题</button>
+<button class="line" id="flip"></button></div>
+<p class="caption" id="where"></p></div>
+<div><h3>原始文件</h3><div class="filegrid">
+<a href="source.json" download>起点记录</a>
+<a href="plan.json" download>试验范围</a>
+<a href="report.json" download>完整结果</a>
+<button id="csv" class="text">读数 CSV</button></div>
+<p class="caption">页面和目录包含选中的工程数据，分享前请核对。在此页面查看和下载不会向网络发送内容。</p></div>
+</div>
+<details open><summary>从命令行运行一张图</summary>
+<p>将「起点记录」和当前「复算问题」放在已构建 Genesis 的仓库根目录。每次使用新的输出目录。</p>
+<pre id="command"></pre>
+<p>打开结果时分别读原目标与节拍判定。工具会复算来源文件、检查候选的实际运动，并在具备完整记录时重验。如原文件里没有新指定的位置，来源对照会保留未检。</p></details>
+</section>
+<footer><strong>GENESIS</strong><span>有限组坐标　/　同一条世界通道</span><a href="#top">回到顶部 ↑</a></footer>
+</main>
+<script id="data" type="application/json">/*MOTION*/</script>
+<script>/*SCRIPT*/</script>
+</body>
+</html>

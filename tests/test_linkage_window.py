@@ -67,6 +67,36 @@ def test_mcp_only_answers_timing_from_an_explicit_verified_study(paired, tmp_pat
     assert json.loads(path.read_bytes()) == paired
 
 
+def test_agent_can_try_coordinates_without_editing_the_source(paired, tmp_path):
+    plan = example("layouts")
+    edits = [{"pin": 1, "xy_mm": [26, 18]}, {"pin": 2, "xy_mm": [236, 13]}]
+    path = question(tmp_path, paired)
+    before = path.read_bytes()
+    name = "genesis_try_layout"
+    args = dict(source="selected", pen="refit", edits=edits, window=plan["window"])
+    with server("--input", path) as rpc:
+        rpc.initialize()
+        tools = rpc.request("tools/list")["result"]["tools"]
+        tool = next(t for t in tools if t["name"] == name)
+        assert tool["annotations"]["readOnlyHint"]
+        assert set(tool["inputSchema"]["required"]) == args.keys()
+        assert tool["inputSchema"]["properties"]["source"]["enum"] == ["selected"]
+        for extra in (dict(source="quick"), dict(sketch=example()), dict(pen="automatic"), dict(status="passed")):
+            rpc.tool(name, fail=True, **(args | extra))
+        result = rpc.tool(name, **args)
+    assert path.read_bytes() == before
+    assert result["status"] == "reproduced" and result["window"]["status"] == "within_samples"
+    assert result["window"]["route"] == result["baseline"]["window"]["route"] == example("route")
+    assert result["baseline"]["window"]["status"] == "missed"
+    assert result["baseline"]["experiment_fingerprint"] == paired["experiment_fingerprint"]
+    assert result["original_evaluation"]["target_status"] == "failed"
+    assert result["limits"]["latest_exit_us"] == 1088400
+    assert result["limits"]["shortest_duration_us"] == 56800
+    candidate = deepcopy(paired["sketch"])
+    candidate["pins_mm"][1:3] = [e["xy_mm"] for e in edits]
+    assert result["sketch"] == candidate
+
+
 def test_timing_cannot_validate_a_forged_pass(paired, tmp_path):
     bad = deepcopy(paired)
     option = bad["stroke_test"]["slide"]["options"][0]

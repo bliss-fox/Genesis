@@ -37,7 +37,7 @@ function installDownloads() {
       const data=lab.files?.[path];
       if(!data || typeof DecompressionStream==="undefined") return;
       e.preventDefault();
-      const file=path.slice("Evidence/".length).replaceAll("/","-");
+      const file=path.replace(/^Evidence\//,"").replaceAll("/","-");
       message.textContent="正在准备 "+file+"…";
       try {
         const raw=atob(data), packed=new Uint8Array(raw.length);
