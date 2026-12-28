@@ -73,7 +73,7 @@ bool Client::draw_first_sheet() {
     ImGui::SameLine();
     if (ImGui::Button("草图 / 试验记录",{half,0})) {
         try {
-            if (auto file = choose_handoff_file(false,L"",L"打开连杆草图或复查试验记录")) {
+            if (auto file = choose_handoff_file(false,L"",L"打开连杆草图、观察问题或试验记录")) {
                 if (load_linkage_file(*file)) open_linkage();
             }
         } catch (const std::exception& e) { show_notice(e.what(),6000); }
@@ -90,6 +90,8 @@ bool Client::draw_first_sheet() {
     };
     if (invitation("它能画出 30 mm 直线吗？","给笔尖留出 0.5 mm 的通道",IM_COL32(97,220,197,255)))
         example("linkage-ink.json",Page::stroke);
+    if (invitation("换个起点，还摆得到 90° 吗？","接手一个问题，拖动计时起点",IM_COL32(237,162,131,255)))
+        example("ask-swing-picked.json",Page::trace);
     if (invitation("去时慢，回来就快吗？","换一段角度，给它重新计时",IM_COL32(255,181,96,255)))
         example("linkage-start.json",Page::trace);
     if (invitation("关掉电机，谁先落下？","三根杆共用一点，让重力接手",IM_COL32(124,179,255,255)))

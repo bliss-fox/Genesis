@@ -41,8 +41,10 @@ struct LinkageSketch {
     void choose_axes();
 };
 
+std::vector<int> observation_frames(const nlohmann::json& request);
+
 struct LinkageJob {
-    enum class Purpose { solve, compare, sensitivity, recheck, revisit, route, supplement, interference };
+    enum class Purpose { solve, compare, sensitivity, recheck, revisit, observe, route, supplement, interference };
     std::atomic_size_t progress{}, total{};
     std::atomic_bool done{};
     Purpose purpose = Purpose::solve;
@@ -51,6 +53,7 @@ struct LinkageJob {
     nlohmann::json comparisons;
     std::optional<nlohmann::json> window;
     bool verify_only{};
+    std::vector<int> requested_frames;
     std::jthread worker; // destroyed first, cancels and joins before result storage
 };
 
@@ -102,6 +105,8 @@ struct LinkagePanel {
     std::unique_ptr<LinkageJob> job;
     world::LinkageRun run;
     int cursor{};
+    std::vector<int> requested_frames; // local bookmarks for an observation request
+    bool reveal_readings{}; // one frame after a successful import
     double playhead{}, rate = .5;
     bool playing{}, loop = true;
     int bar = 0;
@@ -168,6 +173,7 @@ struct LinkagePanel {
     void suggest_band();
     void clear_comparison();
     nlohmann::json study() const;
+    nlohmann::json swing_request() const;
 };
 
 void draw_linkage_canvas(LinkagePanel& panel, float height);

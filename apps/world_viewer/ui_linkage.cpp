@@ -269,7 +269,8 @@ bool Client::load_linkage_file(const fs::path& source) {
     const bool study = doc.is_object() && doc.value("format","")=="genesis.linkage.study";
     // Validate the input before offering to replace anything. Study claims
     // are then verified on a background worker before replacing the panel.
-    (void)LinkageSketch::read(study ? doc.at("sketch") : doc);
+    if (doc.is_object() && doc.contains("name")) (void)ui::observation_frames(doc);
+    else (void)LinkageSketch::read(study ? doc.at("sketch") : doc);
     if (!confirm_linkage_replace()) return false;
     linkage.load(std::move(doc));
     return true;
@@ -332,7 +333,7 @@ void Client::draw_linkage() {
     ImGui::SameLine();
     try {
         if (ImGui::Button("打开") || (!p.job && ctrl && ImGui::IsKeyPressed(ImGuiKey_O,false))) {
-            if (auto file = choose_handoff_file(false,L"",L"打开草图、试验记录、独立通道或节拍问题")) load_linkage_file(*file);
+            if (auto file = choose_handoff_file(false,L"",L"打开草图、试验记录、观察问题、独立通道或节拍问题")) load_linkage_file(*file);
         }
     } catch (const std::exception& e) { p.notice = e.what(); }
     ImGui::SameLine();
@@ -355,6 +356,8 @@ void Client::draw_linkage() {
                 p.notice="按 F5 连续运行 3.9 秒。分三段查看，再试试逐帧换起点。";
             };
             swing("摆幅   /   第二段还能摆到吗？","linkage-swing.json");
+            if (ImGui::MenuItem("接题   /   从 1722.8 ms 开始看"))
+                load_linkage_file(exe_dir/"examples"/"ask-swing-picked.json");
             swing("改稿   /   增加力矩，C 下降 1 mm","linkage-swing-revised.json");
             ImGui::Separator();
             const auto relay=[&](const char* name, const char* file, const char* note) {
@@ -442,6 +445,7 @@ void Client::draw_linkage() {
         ImGui::TextColored(mint,"%s",interference ? "OCCT 正在逐对检查初始实体…" :
             p.job->purpose == LinkagePanel::Task::solve ? "求解运动并复核半步误差…" :
             p.job->purpose == LinkagePanel::Task::revisit ? "正在复算记录并逐帧核对…" :
+            p.job->purpose == LinkagePanel::Task::observe ? "按收到的问题独立试算…" :
             p.job->purpose == LinkagePanel::Task::route ? "核对工况，复查同一条通道…" : "按同一工况逐项复算…");
         ImGui::ProgressBar(total ? float(done)/float(total) : -float(ImGui::GetTime()),{-1,0},
             total ? std::format("{} / {}",done,total).c_str() : (interference ? "OCCT" : "Chrono"));
@@ -456,10 +460,22 @@ void Client::draw_linkage() {
             section.at("groups").at(0).at("instance_count").get<int>(),
             section.at("groups").at(1).at("instance_count").get<int>());
     }
+    if (p.page==Page::trace && p.reveal_readings) ImGui::SetNextWindowScroll({0,0});
     ImGui::BeginChild(titles[static_cast<int>(p.page)],{0,0});
     ImGui::BeginDisabled(bool(p.job));
     if (p.page == Page::draw) fields(p);
-    else if (p.page == Page::trace) draw_linkage_readings(p);
+    else if (p.page == Page::trace) {
+        draw_linkage_readings(p);
+        p.reveal_readings=false;
+        if (p.swing.contains("selected") && ImGui::Button("另存所选摆幅问题",{-1,0})) {
+            try {
+                if (auto file=choose_handoff_file(true,L"ask-swing.json",L"保存观察问题，含原图与计时起点")) {
+                    world::save_json_document_atomic(*file,p.swing_request());
+                    p.notice="已保存摆幅问题。可在另一台 Genesis 上打开并重新求解。";
+                }
+            } catch (const std::exception& e) { p.notice=e.what(); }
+        }
+    }
     else if (p.page == Page::stroke) {
         draw_stroke_study(p);
         const auto& r=p.stroke.result;

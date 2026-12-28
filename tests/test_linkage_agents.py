@@ -155,6 +155,18 @@ def test_observe_actual_frames_or_diagnose():
         assert data["pen_test"]["status"] == "not_checked"
 
 
+def test_desktop_question_also_runs_over_stdio():
+    request = json.loads((EXAMPLES/"ask-swing-picked.json").read_bytes())
+    assert request["arguments"]["sketch"] == dict(example("swing"), torque_nm=.036)
+    with server() as rpc:
+        rpc.initialize()
+        report = rpc.tool(request["name"], **request["arguments"])
+    assert [r["time_us"] for r in report["readings"]] == request["arguments"]["times_us"]
+    assert report["swing"]["finding"] == "within_samples"
+    assert report["swing"]["selected"]["finding"] == "missed"
+    assert report["swing"]["selected"]["span_deg"] == pytest.approx(64.6740765)
+
+
 def test_shift_report_keeps_the_load_confound():
     with server() as rpc:
         rpc.initialize()

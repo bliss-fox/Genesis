@@ -1,22 +1,87 @@
 #include "ui_linkage.hpp"
+#include <algorithm>
 #include <format>
 
 namespace genesis::ui {
 using nlohmann::json;
 
+// Only the embedded drawing and observation parameters cross this boundary.
+// No dispatcher, source path or previous answers are accepted.
+std::vector<int> observation_frames(const json& request) {
+    if (!request.is_object() || request.size()!=2 || request.at("name")!="genesis_observe")
+        throw std::invalid_argument("请打开带草图的 genesis_observe 问题");
+    const auto& args=request.at("arguments");
+    if (!args.is_object() || !args.contains("sketch"))
+        throw std::invalid_argument("桌面观察问题须内含草图，不接受外部来源");
+    for (const auto& [key,value] : args.items()) {
+        if (key!="sketch" && key!="measurement" && key!="times_us")
+            throw std::invalid_argument("不支持的观察参数："+key);
+        if (key=="measurement" && (!value.is_object() || value.empty()))
+            throw std::invalid_argument("请选择要测的量，或省略 measurement");
+    }
+    const auto sketch=LinkageSketch::read(args.at("sketch"));
+    std::vector<int> frames;
+    if (!args.contains("times_us")) return frames;
+    const auto& times=args.at("times_us");
+    if (!times.is_array() || times.size()>8 || sketch.step_us<=0 || sketch.steps<1)
+        throw std::invalid_argument("请检查试验时长，最多指定 8 个采样时刻");
+    const auto last=static_cast<std::int64_t>(sketch.step_us)*sketch.steps;
+    for (const auto& t : times) {
+        if (!t.is_number_integer() || t<0 || t.get<std::uint64_t>()>static_cast<std::uint64_t>(last) ||
+            t.get<std::int64_t>()%sketch.step_us)
+            throw std::invalid_argument("观察时刻须为实际采样帧的整数微秒数");
+        frames.push_back(static_cast<int>(t.get<std::int64_t>()/sketch.step_us));
+    }
+    return frames;
+}
+
+json LinkagePanel::swing_request() const {
+    if (run.frames.empty() || !swing.contains("selected"))
+        throw std::invalid_argument("请先选取一个完整的摆幅时段");
+    const auto& row=swing.at("selected");
+    std::vector<int> times;
+    for (const auto* key : {"from_us","min_us","max_us","through_us"})
+        times.push_back(row.at(key).get<int>());
+    std::ranges::sort(times);
+    times.erase(std::unique(times.begin(),times.end()),times.end());
+    json question{{"swing_window_us",swing_window_us},{"swing_from_us",row.at("from_us")}};
+    return {{"name","genesis_observe"},{"arguments",{{"sketch",run.report.at("sketch")},
+        {"measurement",std::move(question)},{"times_us",std::move(times)}}}};
+}
+
+namespace {
+world::LinkageReview observe(const json& args, std::stop_token stop) {
+    world::LinkageReview result;
+    result.run=world::run_linkage(args.at("sketch"),stop);
+    if (result.run.report.at("status")!="completed" || result.run.frames.empty())
+        throw std::invalid_argument(result.run.report.value("diagnostic","未得到完整运动，未替换当前试验"));
+    if (args.contains("measurement"))
+        result.measurement=world::measure_linkage(result.run,args.at("measurement"),stop);
+    return result;
+}
+} // namespace
+
 void LinkagePanel::revisit(json study, std::optional<json> window, bool verify_only) {
     if (job) return;
     auto pending = std::make_unique<LinkageJob>();
     auto* task = pending.get();
-    task->purpose = Task::revisit;
+    const bool request=study.is_object() && study.contains("name");
+    if (request) {
+        if (window || verify_only) throw std::invalid_argument("观察问题不能作为完整试验记录复核");
+        task->requested_frames=observation_frames(study);
+    }
+    task->purpose = request ? Task::observe : Task::revisit;
     task->window = std::move(window);
     task->verify_only = verify_only;
     task->worker = std::jthread([task,doc=std::move(study)](std::stop_token stop) {
         try {
-            task->result = world::reproduce_linkage(doc,[task](size_t count,size_t total) {
-                task->total = total;
-                task->progress = count;
-            },stop);
+            if (task->purpose==Task::observe)
+                task->result=observe(doc.at("arguments"),stop);
+            else
+                task->result = world::reproduce_linkage(doc,[task](size_t count,size_t total) {
+                    task->total = total;
+                    task->progress = count;
+                },stop);
         } catch (const std::exception& e) {
             task->error = e.what();
         }

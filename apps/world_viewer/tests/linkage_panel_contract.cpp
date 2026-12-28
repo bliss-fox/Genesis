@@ -469,6 +469,78 @@ void check_drilled_view(LinkagePanel& p) {
     require(v.source==p.prepared && !v.motion_fit && p.cursor==3250,"inspection followed replay time");
 }
 
+void check_observation(const LinkagePanel& source, const json& expected) {
+    const auto request=source.swing_request();
+    const auto& args=request.at("arguments");
+    require(request.at("name")=="genesis_observe" && args.size()==3 &&
+            args.at("sketch").dump()==expected.at("sketch").dump() &&
+            args.at("measurement").at("swing_from_us")==257*400, "question changed its drawing or clock");
+    const auto frames=observation_frames(request);
+    require(frames.size()>=2 && frames.size()<=4 && frames.front()==257 && frames.back()==1882 &&
+            std::ranges::is_sorted(frames),"missing or reversed observation times");
+
+    LinkagePanel p;
+    p.connect({0,0},-1);
+    p.connect({42,9},-1);
+    const auto before=p.sketch.document();
+    const auto history=p.undo;
+    const auto untouched=[&] {
+        require(!p.job && p.dirty() && p.sketch.document()==before && p.undo==history &&
+                p.run.frames.empty() && p.requested_frames.empty(),"bad question replaced current drawing");
+    };
+    for (auto key : {"source","output","result"}) {
+        auto wrong=request;
+        wrong["arguments"][key]="selected";
+        rejects([&]{ p.load(wrong); });
+        untouched();
+    }
+    for (auto list : {json::array({-400}),json::array({1}),json::array({1300400}),
+                      json::array({true}),json::array({0.}),json::array({0,0,0,0,0,0,0,0,0}),
+                      json::array({18446744073709551615ULL})}) {
+        auto wrong=request;
+        wrong["arguments"]["times_us"]=list;
+        rejects([&]{ p.load(wrong); });
+        untouched();
+    }
+    auto wrong=request;
+    wrong["name"]="genesis_try_layout";
+    rejects([&]{ p.load(wrong); });
+    rejects([&]{ p.revisit(request,json::object()); });
+    untouched();
+    p.load(request);
+    p.cancel();
+    wait_for(p);
+    untouched();
+    wrong=request;
+    wrong["arguments"]["measurement"]["swing_from_us"]=257*400+1;
+    p.load(wrong);
+    wait_for(p);
+    require(!p.notice.empty(),"invalid question has no diagnostic");
+    untouched();
+    p.load(request);
+    wait_for(p);
+    require(!p.dirty() && p.cursor==257 && p.reveal_readings && !p.playing && p.requested_frames==frames &&
+            p.run.report.at("experiment_fingerprint")==expected.at("experiment_fingerprint") &&
+            p.swing==source.swing && p.swing_request()==request,"fresh question did not reproduce the selected reading");
+    const auto kept=p.study();
+    p.load(wrong);
+    wait_for(p);
+    require(p.study()==kept && p.requested_frames==frames,"rejected question replaced verified samples");
+    auto edited=p.sketch;
+    edited.torque+=.001;
+    p.change(std::move(edited));
+    require(p.requested_frames.empty() && p.swing.empty(),"old bookmarks survived a drawing change");
+    rejects([&]{ (void)p.swing_request(); });
+
+    auto marker=request;
+    marker["arguments"]["times_us"]={8800,16000};
+    marker["arguments"]["measurement"]={{"tracer",{{"bar",1},{"fraction",.625},{"normal_mm",2}}}};
+    p.load(marker);
+    wait_for(p);
+    require(p.requested_frames==std::vector<int>{22,40} && p.cursor==22 && p.fraction==.625 &&
+            p.normal==2 && p.swing_window_us==0,"imported a different pen question");
+}
+
 void check_same_route(LinkagePanel& p, const fs::path& folder) {
     const auto read=[&](const char* file){return world::parse_strict_json(world::read_document(folder/file));};
     const auto route=read("linkage-route.json");
@@ -583,6 +655,7 @@ void check_same_route(LinkagePanel& p, const fs::path& folder) {
     p.load(chosen);
     wait_for(p);
     require(p.study()==chosen && p.cursor==257 && p.from==old_from,"revisit lost the independent window");
+    check_observation(p,chosen);
     p.split_swing(650000);
     require(p.study()==segmented,"clearing a pinned interval changed the fixed ones");
     p.split_swing(0);

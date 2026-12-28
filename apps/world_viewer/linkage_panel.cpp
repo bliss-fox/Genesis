@@ -168,7 +168,7 @@ void LinkagePanel::select_page(Page next) {
 
 void LinkagePanel::load(json doc) {
     if (job) return;
-    if (doc.is_object() && doc.value("format","")=="genesis.linkage.study") {
+    if (doc.is_object() && (doc.contains("name") || doc.value("format","")=="genesis.linkage.study")) {
         revisit(std::move(doc));
         return;
     }
@@ -269,6 +269,8 @@ void LinkagePanel::clear_comparison() {
 void LinkagePanel::refresh() {
     preview.reset();
     first_click.reset();
+    requested_frames.clear();
+    reveal_readings=false;
     run = {};
     prepared = {};
     solid.source.reset();
@@ -413,6 +415,7 @@ void LinkagePanel::start(Task purpose) {
         select_page(Page::compare);
     } else {
         run = {};
+        requested_frames.clear();
         ink.clear();
         stroke.clear();
         timing = {};
@@ -442,7 +445,7 @@ void LinkagePanel::collect() {
             notice = "装配已变动，未采用这次干涉检查";
         else
             interference = std::move(task->comparisons);
-    } else if (task->purpose == Task::revisit) {
+    } else if (task->purpose == Task::revisit || task->purpose == Task::observe) {
         try {
             if (task->verify_only) {
                 const auto& v=task->result;
@@ -456,6 +459,13 @@ void LinkagePanel::collect() {
             checked.open = open;
             checked.restore(std::move(task->result));
             if (task->window) checked.accept_window(*task->window);
+            if (task->purpose==Task::observe) {
+                checked.requested_frames=std::move(task->requested_frames);
+                if (!checked.requested_frames.empty() && !checked.swing.contains("selected"))
+                    checked.seek(checked.requested_frames.front());
+                checked.notice=std::format("按问题新算 {} 帧。试读页可查看指定时刻。",checked.run.frames.size());
+            }
+            checked.reveal_readings=checked.page==Page::trace;
             *this = std::move(checked);
         } catch (const std::exception& e) {
             notice = e.what();

@@ -128,11 +128,15 @@ void swing_row(LinkagePanel& p, const json& row, const std::string& name) {
 
 void swing_controls(LinkagePanel& p) {
     const bool active=p.swing_window_us>0;
+    if (active && p.reveal_readings) ImGui::SetNextItemOpen(true);
     if (!ImGui::CollapsingHeader(active?"逐段摆幅  ·  已分段":"逐段摆幅  ·  能维持多久？",
         active?ImGuiTreeNodeFlags_DefaultOpen:ImGuiTreeNodeFlags_None)) return;
     const int steps=static_cast<int>(p.run.frames.size())-1;
     const auto apply=[&](int width,std::optional<int> selected={}) {
-        try { p.split_swing(width,selected); p.notice.clear(); }
+        try {
+            p.split_swing(width,selected);
+            if (p.notice.starts_with("未更改分段。")) p.notice.clear();
+        }
         catch (const std::exception& e) { p.notice=std::string("未更改分段。")+e.what(); }
     };
     if (ImGui::SmallButton("看整段")) apply(0);
@@ -304,6 +308,18 @@ void draw_linkage_readings(LinkagePanel& p) {
     if (p.sketch.min_rotation > 0) ImGui::Text("要求单向输入至少 %.2f°",p.sketch.min_rotation);
     const auto& now = p.run.frames[p.cursor];
     ImGui::Text("当前输入 %+.2f°    输出 %+.2f°",now.input_deg,now.output_deg);
+    if (!p.requested_frames.empty() && p.reveal_readings) ImGui::SetNextItemOpen(true);
+    if (!p.requested_frames.empty() && ImGui::CollapsingHeader("问题指定的采样时刻",ImGuiTreeNodeFlags_DefaultOpen)) {
+        for (size_t i=0; i<p.requested_frames.size(); ++i) {
+            const int k=p.requested_frames[i];
+            ImGui::PushID(static_cast<int>(i));
+            const auto label=std::format("{:g} ms",p.run.frames.at(k).time_us*.001);
+            if (i && remaining_on_line()>ImGui::CalcTextSize(label.c_str()).x+2*ImGui::GetStyle().FramePadding.x)
+                ImGui::SameLine();
+            if (ImGui::SmallButton(label.c_str())) p.seek(k);
+            ImGui::PopID();
+        }
+    }
     if (ImGui::CollapsingHeader("这一帧的功与速度")) {
         ImGui::Text("输入功 %.5g J    吸收功 %.5g J",now.input_j,now.absorbed_j);
         ImGui::Text("输出角速度 %+.5g rad/s",now.output_rad_s);

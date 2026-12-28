@@ -1,0 +1,27 @@
+{
+  "name": "genesis_observe",
+  "arguments": {
+    "sketch": {
+      "bars": [[0,1],[1,2],[2,3]],
+      "damping_nm_s_per_rad": 0.026,
+      "density_kg_m3": 2700,
+      "example": true,
+      "fixed": [0,3],
+      "format": "genesis.linkage",
+      "format_version": 2,
+      "gravity_y_m_s2": -9.81,
+      "input": 0,
+      "min_swing_deg": 90,
+      "output": 3,
+      "pins_mm": [[0,0],[-20,40],[180,-25],[200,-85]],
+      "stack": {"bore_diameter_mm":8,"gap_mm":1,"layers":[0,1,2,1]},
+      "step_us": 400,
+      "steps": 9750,
+      "thickness_mm": 6,
+      "torque_nm": 0.036,
+      "width_mm": 16
+    },
+    "measurement": {"swing_window_us": 1300000, "swing_from_us": 1722800},
+    "times_us": [1722800, 2261200, 3022800]
+  }
+}
