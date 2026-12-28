@@ -152,8 +152,8 @@ void pen_controls(LinkagePanel& p) {
     if (ImGui::Button("杆端")) { p.fraction = 1; p.normal = 0; changed = true; }
     ImGui::SameLine();
     if (ImGui::Button("杆中点")) { p.fraction = .5; p.normal = 0; changed = true; }
-    changed |= scalar("沿杆比例",p.fraction,"%.4g");
-    changed |= scalar("法向偏距  mm",p.normal,"%.5g");
+    changed |= scalar("沿杆比例",p.fraction,"%.9g");
+    changed |= scalar("法向偏距  mm",p.normal,"%.9g");
     if (changed) {
         p.fraction = std::clamp(p.fraction,-10.,10.);
         p.normal = std::clamp(p.normal,-10000.,10000.);

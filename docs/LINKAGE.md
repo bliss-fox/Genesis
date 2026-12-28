@@ -127,3 +127,7 @@ $r.slide.options[2].positions | Select-Object offset_mm,inside_count,outside_cou
 ```
 
 使用自己的机构时，从当前记录复制完整的 `measurement.stroke.frozen`，不要套用示例的世界坐标。参考[试移问题](../native/world/examples/linkage-slide.json)。`slide.through_us` 取原分界帧，默认取总步数的一半向下取整。`fraction_step` 是杆长比例，取 0.00000001 至 0.5，`each_side` 取 1 到 100 的整数。原笔位比例须为 0 到 1，试移超出此范围的点跳过。先检查 `slide.status` 和诊断，再逐个看 `options[].positions[]`，核对每个步长的 `passes`。有未检或分歧时，不能报告全部留在带内。
+
+在「只换笔位」选一行，指定回放步长后点「看这一段」。若同一次进入可以配对，回放里会列出另一种步长的峰值。点「重算同一段」会在独立副本中复算并核对，分歧保留。未走完的行程不能这样配对。选择「在原稿上用这支笔」只改变虚拟笔的观测位置。外部文件可能还有额外位移，「新对照」只用当前正向、反向和原稿，不更改原文件。
+
+如果想把同一组问题交给本地程序、另一位创作者或智能体，可直接运行[问题文件](LINKAGE_AGENT.md)。

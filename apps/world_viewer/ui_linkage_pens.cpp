@@ -38,7 +38,7 @@ void draw_pen_positions(LinkagePanel& p) {
     const auto& options=plan.at("options");
     if (options.empty()) return;
     const double cut=plan.at("through_us").get<double>()*.001;
-    explain(std::format("只用原稿前 {:g} ms 选笔。沿同一根杆试移，通道、法向偏距和动力保持原样。",cut));
+    explain(std::format("只用前 {:g} ms 选笔。沿杆试移，通道、偏距和动力不变。",cut));
     ImGui::SeparatorText("后段结果  /  点一行看各位置");
     for (int i=0; i<static_cast<int>(options.size()); ++i) {
         const auto& o=options.at(i);
@@ -49,7 +49,7 @@ void draw_pen_positions(LinkagePanel& p) {
             if (!row.contains("pairs")) ++no_pair;
         }
         const auto f=o.at("frozen").at("marker").at("fraction").get<double>();
-        const auto label=std::format("{}   比例 {:.8g}",title(o),f);
+        const auto label=std::format("{}   比例 {:.9g}",title(o),f);
         if (ImGui::Selectable(label.c_str(),data.option==i)) data.option=i;
         const auto color=totals.outside ? red : (no_pair || totals.different || totals.reversed) ? warm : muted;
         explain(totals.text()+(no_pair ? std::format("   {} 组未配对",no_pair) : ""),color);
@@ -59,8 +59,11 @@ void draw_pen_positions(LinkagePanel& p) {
     ImGui::SeparatorText(title(option));
     ImGui::Text("前段比较 %d 个笔位   峰值 %.6g mm",option.at("locations").get<int>(),
         option.at("prefix_peak_mm").get<double>());
-    const auto mode=std::format("改看较小步长    {} / {} 微秒",p.sketch.step_us,p.sketch.step_us/2);
-    ImGui::Checkbox(mode.c_str(),&data.finer);
+    ImGui::TextUnformatted("回放步长");
+    ImGui::SameLine();
+    if (ImGui::RadioButton(std::format("{} 微秒",p.sketch.step_us).c_str(),!data.finer)) data.finer=false;
+    ImGui::SameLine();
+    if (ImGui::RadioButton(std::format("{} 微秒",p.sketch.step_us/2).c_str(),data.finer)) data.finer=true;
     const char* resolution=data.finer ? "smaller_step" : "original_step";
     for (int i=0; i<static_cast<int>(rows.size()); ++i) {
         const auto& row=rows.at(i);

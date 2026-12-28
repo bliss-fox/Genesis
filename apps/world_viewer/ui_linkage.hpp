@@ -96,6 +96,7 @@ struct LinkagePanel {
     std::unique_ptr<LinkagePanel> preview;
     int inspected{};
     int inspect_after_us = -1;
+    int inspect_pass{};
 
     bool dirty() const { return sketch != saved; }
     bool replay() const { return (page == Page::trace || page == Page::stroke) && !run.frames.empty(); }
@@ -104,7 +105,7 @@ struct LinkagePanel {
     void display_stroke(nlohmann::json verified);
     void focus_stroke(int pass);
     void inspect_move(int index);
-    void inspect_pen(int position);
+    void inspect_pen(int position, bool switch_step = false);
     bool reproduced() const;
     void adopt_preview();
     void select_page(Page next);

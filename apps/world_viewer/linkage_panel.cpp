@@ -443,7 +443,8 @@ void LinkagePanel::display_stroke(json verified) {
     const auto f = marker.at("fraction").get<double>(), h = marker.at("normal_mm").get<double>();
     for (const auto& t : run.frames) stroke.ink.push_back(world::linkage_tracer(t,i,f,h));
     fit = true;
-    if (!stroke.result.at("check").at("passes").empty()) focus_stroke(0);
+    const auto& passes = stroke.result.at("check").at("passes");
+    if (!passes.empty()) focus_stroke(inspect_after_us>=0 && inspect_pass < int(passes.size()) ? inspect_pass : 0);
     else if (stroke.result.contains("search")) focus_stroke(-1);
     else seek(0);
 }
@@ -472,15 +473,20 @@ void LinkagePanel::inspect_move(int index) {
     preview = std::move(other);
 }
 
-void LinkagePanel::inspect_pen(int position) {
-    if (job || preview) return;
+void LinkagePanel::inspect_pen(int position, bool switch_step) {
+    if (job || (!switch_step && preview)) return;
+    if (switch_step && (!preview || preview->inspect_after_us<0 || position!=inspected || !reproduced())) return;
     const auto& plan = stroke.tested.at("slide");
     const auto& option = plan.at("options").at(stroke.option);
     const auto& row = option.at("positions").at(position);
-    if (!row.contains(stroke.finer ? "smaller_step" : "original_step")) return;
+    const bool finer = switch_step ? !stroke.finer : stroke.finer;
+    if (!row.contains(finer ? "smaller_step" : "original_step")) return;
+    const int pass = switch_step ? preview->stroke.selected_pass : 0;
+    if (switch_step && (!row.contains("pairs") || pass<0 || pass>=int(row.at("pairs").size()) ||
+                        row.at("pairs").at(pass)=="not_checked")) return;
     auto copy = sketch;
     copy.points.at(stroke.pin) = row.at("position_mm").get<Point>();
-    if (stroke.finer) {
+    if (finer) {
         copy.step_us/=2;
         copy.steps*=2;
     }
@@ -488,10 +494,12 @@ void LinkagePanel::inspect_pen(int position) {
     other->load(copy.document());
     other->stroke.retained = option.at("frozen");
     other->inspect_after_us = plan.at("through_us").get<int>();
+    other->inspect_pass = pass;
     other->select_page(Page::stroke);
     other->start(Task::recheck);
     playing = false;
     inspected = position;
+    stroke.finer = finer;
     preview = std::move(other);
 }
 

@@ -250,11 +250,17 @@ void check_jobs(LinkagePanel& p, const fs::path& folder, const fs::path& output)
     require(p.reproduced() && p.preview->stroke.result.at("check").at("outside_count")==1 &&
             p.preview->stroke.result.at("check").at("passes").at(0).at("peak_in_travel")==false,
             "failed to reproduce the bracket-only excursion");
-    p.preview.reset();
-    p.stroke.finer=true;
-    p.inspect_pen(2);
+    p.preview->focus_stroke(1);
+    p.inspect_pen(2,true);
+    require(p.reproduced() && !p.stroke.finer && p.preview->stroke.selected_pass==1,
+            "a truncated passage must not be offered as a match");
+    p.preview->focus_stroke(0);
+    p.inspect_pen(2,true);
+    require(!p.reproduced() && p.preview->job && p.stroke.finer && p.preview->sketch.step_us==200,
+            "switching time step did not start an independent trial");
     wait_for(*p.preview);
-    require(p.reproduced() && p.preview->stroke.result.at("check").at("inside_count")==1,
+    require(p.reproduced() && p.preview->stroke.selected_pass==0 &&
+            p.preview->stroke.result.at("check").at("inside_count")==1,
             "finer playback did not expose the disagreement");
     p.preview.reset();
     p.stroke.option=2;

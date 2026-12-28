@@ -72,7 +72,8 @@ void sensitivity(LinkagePanel& p) {
     const bool valid = (x || y) && std::abs(x)<=20000 && std::abs(y)<=20000;
     if (!valid) explain("给出非零位移，分量不能超出 ±20000 mm。",warm);
     ImGui::BeginDisabled(!valid);
-    if (action("复核三种位置  ·  各算两种步长",true,-1)) {
+    const bool recorded = !d.tested.empty();
+    if (action(recorded ? "新对照  ·  只算原稿和正反两向" : "复核三种位置  ·  各算两种步长",true,-1)) {
         try { p.start(LinkagePanel::Task::sensitivity); }
         catch (const std::exception& e) { p.notice=e.what(); }
     }
@@ -101,7 +102,7 @@ void sensitivity(LinkagePanel& p) {
         if (index<0) ImGui::Unindent(em()*2.8f);
         ImGui::PopID();
     };
-    ImGui::SeparatorText("从头复算  /  首次进入");
+    ImGui::SeparatorText("本次记录  /  从头首次进入");
     ImGui::TextDisabled("最大偏差 mm   %d / %d 微秒    允许 %.5g",p.sketch.step_us,p.sketch.step_us/2,d.width*.5);
     row("原稿",d.tested.at("reference"),-1);
     const auto& moves = d.tested.at("moves");
@@ -128,7 +129,7 @@ void observations(LinkagePanel& p) {
     const auto& pen = f.at("marker");
     const auto [a,b] = f.at("edge").get<LinkageSketch::Edge>();
     const auto& c = r.at("check");
-    ImGui::TextColored(mint,"杆 %c%c   比例 %.3f   偏距 %.3f mm",'A'+a,'A'+b,
+    ImGui::TextColored(mint,"杆 %c%c   比例 %.9g   偏距 %.9g mm",'A'+a,'A'+b,
         pen.at("fraction").get<double>(),pen.at("normal_mm").get<double>());
     ImGui::Text("带内 %d   越界 %d   反向 %d   未检 %d",c.at("inside_count").get<int>(),c.at("outside_count").get<int>(),
         c.at("reversed_count").get<int>(),c.at("not_checked_count").get<int>());
@@ -162,6 +163,24 @@ void observations(LinkagePanel& p) {
     }
     profile(p,sel);
 }
+bool paired_step(const LinkagePanel& source) {
+    const auto& s = source.stroke;
+    const auto& row = s.tested.at("slide").at("options").at(s.option).at("positions").at(source.inspected);
+    const auto i = source.preview->stroke.selected_pass;
+    if (!row.contains("pairs") || i<0 || i>=int(row.at("pairs").size()) || row.at("pairs").at(i)=="not_checked") {
+        explain("这段尚未配对，不能比较两个步长。",warm);
+        return false;
+    }
+    const auto& other = row.at(s.finer ? "original_step" : "smaller_step").at("passes").at(i);
+    const auto& status = other.at("status");
+    const int step = s.finer ? source.sketch.step_us : source.sketch.step_us/2;
+    const bool different = row.at("pairs").at(i)=="disagreement";
+    const char* label = status=="inside" ? "带内" : status=="outside" ? "越界" : "反向";
+    ImGui::TextColored(different ? warm : mint,"%s   %d 微秒  %s   峰值 %.6g mm",
+        different ? "有分歧" : "同判断",step,label,other.at("max_offset_mm").get<double>());
+    return action(std::format("用 {} 微秒重算同一段",step).c_str(),false,-1);
+}
+
 void question(LinkagePanel& p) {
     auto& d = p.stroke;
     ImGui::SeparatorText("能不能沿直线送一段？");
@@ -295,7 +314,7 @@ void draw_stroke_preview(LinkagePanel& source) {
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::BeginChild("##read-only",{0,space.y},ImGuiChildFlags_Borders);
-    bool adopt = false;
+    bool adopt = false, switch_step = false;
     if (p.job) {
         ImGui::Text("独立重算中   ·   按 Esc 取消");
         ImGui::ProgressBar(-float(ImGui::GetTime()),{-1,0},"Chrono");
@@ -310,6 +329,7 @@ void draw_stroke_preview(LinkagePanel& source) {
         const auto& check=p.stroke.result.at("check");
         if (check.contains("diagnostic")) explain(check.at("diagnostic").get<std::string>(),warm);
         observations(p);
+        switch_step = paired_step(source);
         explain("可将本次笔位带回原稿。只改观察点，原支点位置和试算不变。");
         adopt=action("在原稿上用这支笔",true,-1);
         if (ImGui::CollapsingHeader("同版 BOM")) draw_linkage_bom(p);
@@ -333,6 +353,10 @@ void draw_stroke_preview(LinkagePanel& source) {
     }
     ImGui::EndChild();
     if (adopt) source.adopt_preview();
+    else if (switch_step) {
+        try { source.inspect_pen(source.inspected,true); }
+        catch (const std::exception& e) { source.notice=e.what(); }
+    }
 }
 
 } // namespace genesis::ui
