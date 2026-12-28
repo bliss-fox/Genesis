@@ -45,7 +45,7 @@ struct LinkageJob {
 struct StrokeStudy {
     double direction{}, travel = 30, width = .5;
     int split = -1, selected_pass = 0, pin{};
-    enum class Tab { observations, offsets, pens };
+    enum class Tab { observations, offsets, pens, window };
     Tab tab = Tab::observations;
     int option{};
     bool finer{};
@@ -54,6 +54,10 @@ struct StrokeStudy {
     nlohmann::json route;
     int route_bar{};
     bool manual_pen{};
+    int encounters=2;
+    double finish_ms=-1, minimum_ms{};
+    unsigned skipped{};
+    nlohmann::json window_question() const;
     std::vector<world::PinXY> ink;
     std::string error;
     void clear();
@@ -140,6 +144,7 @@ void draw_linkage_transport(LinkagePanel& panel);
 void draw_linkage_readings(LinkagePanel& panel);
 void draw_stroke_study(LinkagePanel& panel);
 void draw_pen_positions(LinkagePanel& panel);
+void draw_linkage_window(LinkagePanel& panel);
 void draw_stroke_preview(LinkagePanel& source);
 void draw_linkage_experiment(LinkagePanel& panel);
 void draw_linkage_bom(const LinkagePanel& panel);

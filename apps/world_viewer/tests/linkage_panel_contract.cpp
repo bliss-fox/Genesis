@@ -244,6 +244,27 @@ void check_jobs(LinkagePanel& p, const fs::path& folder, const fs::path& output)
     const auto& options=tested.at("slide").at("options");
     require(options.size()==3 && options.at(1).at("positions").at(2).at("disagreement_count")==1,
             "a step-size disagreement disappeared");
+    const auto timing=[&] {
+        return world::linkage_window(p.run,p.stroke.result,p.stroke.tested,p.stroke.window_question());
+    };
+    require(timing().at("status")=="not_checked","unfinished passage met the timing request");
+    p.stroke.encounters=1;
+    require(timing().at("status")=="missed","outside sample was overlooked");
+    p.stroke.skipped=1;
+    require(timing().at("positions").size()==2 && timing().at("status")=="within_samples",
+            "explicit offsets were not respected");
+    p.stroke.skipped=3;
+    p.stroke.finish_ms=880.7;
+    const auto uncertain=timing();
+    require(uncertain.at("status")=="unresolved" || uncertain.at("status")=="disagreement",
+            "a sub-frame deadline was treated as conclusive");
+    p.stroke.minimum_ms=-.1;
+    rejects([&]{ (void)timing(); });
+    p.stroke.minimum_ms=0;
+    p.stroke.finish_ms=1300;
+    p.stroke.skipped=0;
+    p.stroke.encounters=2;
+    require(p.study()==readings,"asking a timing question changed the recorded trial");
     p.stroke.option=1;
     p.inspect_pen(2);
     wait_for(*p.preview);

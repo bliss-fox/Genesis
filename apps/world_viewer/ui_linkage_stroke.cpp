@@ -301,14 +301,23 @@ void draw_stroke_study(LinkagePanel& p) {
     summary(p);
     using Tab = StrokeStudy::Tab;
     const bool alternatives=d.tested.contains("slide");
-    const int count=alternatives ? 3 : 2;
+    const bool window=alternatives && (r.contains("search") || r.at("question").contains("route"));
+    const int count=window ? 4 : alternatives ? 3 : 2;
     const float w=(ImGui::GetContentRegionAvail().x-(count-1)*ImGui::GetStyle().ItemSpacing.x)/count;
-    if (action("原稿读数",d.tab==Tab::observations,w)) d.tab=Tab::observations;
+    if (action(window ? "原稿" : "原稿读数",d.tab==Tab::observations,w)) d.tab=Tab::observations;
     ImGui::SameLine();
-    if (action("挪一点试试",d.tab==Tab::offsets,w)) d.tab=Tab::offsets;
+    if (action(window ? "移点" : "挪一点试试",d.tab==Tab::offsets,w)) d.tab=Tab::offsets;
     if (alternatives) {
         ImGui::SameLine();
-        if (action("只换笔位",d.tab==Tab::pens,w)) d.tab=Tab::pens;
+        if (action(window ? "换笔位" : "只换笔位",d.tab==Tab::pens,w)) d.tab=Tab::pens;
+        if (window) {
+            ImGui::SameLine();
+            if (action("节拍",d.tab==Tab::window,w)) d.tab=Tab::window;
+            if (d.tab==Tab::window) {
+                draw_linkage_window(p);
+                return;
+            }
+        }
         if (d.tab==Tab::pens) {
             draw_pen_positions(p);
             return;

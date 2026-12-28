@@ -274,12 +274,19 @@ void Client::draw_linkage() {
                 {"分叉   /   关掉电机，让它落下","linkage-branch.json"}}}) {
                 if (ImGui::MenuItem(name)) load_linkage_file(exe_dir/"examples"/filename);
             }
-            if (ImGui::MenuItem("接力   /   同一通道，换台机器") &&
-                load_linkage_file(exe_dir/"examples"/"linkage-relay.json")) {
-                load_linkage_file(exe_dir/"examples"/"linkage-route.json");
+            ImGui::Separator();
+            const auto relay=[&](const char* name, const char* file, const char* note) {
+                if (!ImGui::MenuItem(name) || !load_linkage_file(exe_dir/"examples"/file)) return;
+                if (!load_linkage_file(exe_dir/"examples"/"linkage-route.json")) return;
                 p.stroke.delta={.2,0};
-                p.notice="与画笔示例相比，只将 C 向左移了 10 mm。";
-            }
+                p.stroke.pin=3;
+                p.stroke.finish_ms=1200;
+                p.stroke.minimum_ms=45;
+                p.notice=note;
+            };
+            relay("接力   /   同一通道，换台机器","linkage-relay.json","与画笔示例相比，只将 C 向左移了 10 mm。");
+            relay("加一圈   /   输出改在 F","linkage-echo.json","从 C 再接两根杆到 F，改由 F 接阻尼。仍在 D 处试移。");
+            relay("赶得上吗   /   只把 B 放低","linkage-quick.json","从接力图出发，把 B 下移 5 mm。找笔、试移 D，再看节拍。");
         } catch (const std::exception& e) { p.notice = e.what(); }
         ImGui::EndPopup();
     }
@@ -366,6 +373,17 @@ void Client::draw_linkage() {
     else if (p.page == Page::stroke) {
         draw_stroke_study(p);
         const auto& r=p.stroke.result;
+        if (!p.job && p.stroke.tab==ui::StrokeStudy::Tab::window &&
+            ImGui::Button("另存节拍问题",{-1,0})) {
+            try {
+                const auto q=p.stroke.window_question();
+                world::linkage_window(p.run,r,p.stroke.tested,q);
+                if (auto file=choose_handoff_file(true,L"window.json",L"另存节拍问题")) {
+                    world::save_json_document_atomic(*file,q);
+                    p.notice="已保存节拍问题。另存完整记录可在本机重新核对。";
+                }
+            } catch (const std::exception& e) { p.notice=e.what(); }
+        }
         if (!p.job && !r.contains("frozen") && p.stroke.route.empty() && ImGui::Button("从文件接手一条通道",{-1,0})) {
             try {
                 if (auto file=choose_handoff_file(false,L"",L"接手独立通道"))

@@ -37,6 +37,11 @@ STROKE = {"type": "object", "description": "Search a corridor, or try an existin
           "oneOf": [SEARCH, obj({"route": ROUTE, "bar": INDEX}, ("route", "bar")),
                     obj({"route": ROUTE, "marker": MARKER}, ("route", "marker"))]}
 PARAMS = {
+    "window": obj({"encounters": {"type": "integer", "minimum": 1, "maximum": 16},
+                   "finish_by_us": INDEX, "min_duration_us": INDEX, "pin": INDEX,
+                   "offsets_mm": {"type": "array", "items": PAIR, "maxItems": 8,
+                                  "description": "Additional displacements. Zero is always included."}},
+                  ("encounters", "finish_by_us", "min_duration_us", "pin", "offsets_mm")),
     "measurement": obj({"band_deg": PAIR, "from_us": INDEX, "tracer": MARKER, "stroke": STROKE}),
     "times_us": {"type": "array", "items": INDEX, "maxItems": 8,
                  "description": "Return these exact samples only. No interpolation."},
@@ -59,7 +64,7 @@ def catalog(selected):
         schema = obj({
             "source": {"type": "string", "enum": sources},
             "sketch": {"type": "object", "description": "Inline genesis.linkage v1 input. Inspect ink for an example."},
-            **{key: PARAMS[key] for key in keys},
+            **{key: PARAMS[key] for key in keys if key != "window" or selected},
         }, REQUIRED.get(name, ()))
         schema["oneOf"] = [{"required": ["source"]}, {"required": ["sketch"]}]
         items.append({"name": name, "description": description, "inputSchema": schema,

@@ -1,0 +1,22 @@
+{
+  "name": "genesis_inspect",
+  "arguments": {
+    "source": "selected",
+    "window": {
+      "encounters": 2,
+      "finish_by_us": 1200000,
+      "min_duration_us": 45000,
+      "pin": 3,
+      "offsets_mm": [
+        [
+          0.2,
+          0
+        ],
+        [
+          -0.2,
+          0
+        ]
+      ]
+    }
+  }
+}

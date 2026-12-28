@@ -14,7 +14,7 @@ from time import monotonic
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "native/world/examples"
 ENGINE = ROOT / "build/world/world_release.exe"
-EXAMPLE_NAMES = ("ink", "start", "branch", "relay")
+EXAMPLE_NAMES = ("ink", "start", "branch", "relay", "quick", "echo")
 MAX_BYTES = 64 * 1024 * 1024
 
 
@@ -56,10 +56,12 @@ def select(obj, *keys):
     return {key: obj[key] for key in keys if key in obj}
 
 
-def engine_call(mode, source, *, question=None, samples=False, stop=None):
+def engine_call(mode, source, *, question=None, window=None, samples=False, stop=None):
     """Use only the fixed native CLI. No process arguments come from the model."""
     if mode not in ("--linkage", "--challenge-linkage", "--revisit-linkage"):
         raise ValueError("Unsupported experiment")
+    if window is not None and (mode != "--revisit-linkage" or question is not None):
+        raise ValueError("Timing requires a separate question on a recorded experiment")
     if not ENGINE.is_file():
         raise ValueError("Build the local physics engine with scripts/build_world.ps1")
     if stop is None:
@@ -73,11 +75,11 @@ def engine_call(mode, source, *, question=None, samples=False, stop=None):
         args = [ENGINE, mode, input_file]
         if samples:
             args.append("--samples")
-        if question is not None:
+        if question is not None or window is not None:
             if mode != "--challenge-linkage":
-                args.append("--measure")
+                args.append("--window" if window is not None else "--measure")
             query = folder / "question.json"
-            query.write_bytes(encode(question))
+            query.write_bytes(encode(window if window is not None else question))
             args.append(query)
         output = folder / "response.json"
         deadline = monotonic()+180
@@ -224,7 +226,8 @@ def pen_report(comparison):
 
 # Each action has a single bounded declarative input. Never accept a path from a tool.
 TOOLS = {
-    "genesis_inspect": ("Read input before predicting motion. A selected full recording is reverified first.", ()),
+    "genesis_inspect": ("Read input before predicting motion. Reproduce a selected study first. "
+                        "Optional window checks the first N later strokes on that study only.", ("window",)),
     "genesis_observe": ("Run the sketch. Optionally measure an angle band or a virtual pen at exact samples.",
                         ("measurement", "times_us")),
     "genesis_compare": ("Compare pin offsets at two matched damping values, optionally with twice the duration.",
@@ -264,6 +267,10 @@ class Lab:
             raise ValueError("Choose a linkage sketch or a full linkage study")
 
     def source(self, args, stop):
+        if "window" in args and (args.get("source") != "selected" or not self.selected or
+                                 self.selected.get("format") != "genesis.linkage.study" or
+                                 not isinstance(args["window"], dict) or not args["window"]):
+            raise ValueError("Provide a timing window on a selected full study")
         if ("source" in args) == ("sketch" in args):
             raise ValueError("Provide one source name or one inline sketch")
         if "sketch" in args:
@@ -274,13 +281,13 @@ class Lab:
         if name in EXAMPLE_NAMES:
             return document(EXAMPLES / f"linkage-{name}.json"), None
         if name != "selected" or self.selected is None:
-            raise ValueError("Use ink, start, branch, relay or a selected document supplied at startup")
+            raise ValueError("Use a built-in drawing or a selected document supplied at startup")
         if self.selected["format"] == "genesis.linkage":
             return self.selected, None
-        review = engine_call("--revisit-linkage", self.selected, stop=stop)
+        review = engine_call("--revisit-linkage", self.selected, window=args.get("window"), stop=stop)
         if review["status"] != "reproduced":
             raise ValueError("The selected study could not be reproduced")
-        return self.selected["sketch"], select(review, "status", "sample_count", "experiment_fingerprint")
+        return self.selected["sketch"], select(review, "status", "sample_count", "experiment_fingerprint", "window")
 
     def run(self, name, args, stop=None):
         if not isinstance(name, str) or name not in TOOLS or not isinstance(args, dict):
@@ -293,6 +300,8 @@ class Lab:
             info = {"status": "input_only", "sketch": sketch, "verified_source": verified}
             if verified:
                 info["status"] = "reproduced"
+                if "window" in verified:
+                    info["window"] = verified.pop("window")
                 info["previous"] = observation(self.selected, [])
                 if "stroke_test" in self.selected:
                     info["previous"]["pen_test"] = pen_report(self.selected["stroke_test"])

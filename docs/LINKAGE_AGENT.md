@@ -39,11 +39,11 @@
 
 > 先用 genesis_inspect 读 ink 的原始输入。别提前告诉我运行结果，让我猜挪动支点会怎样。再用 genesis_compare 比较移动 D 和不动 D 两种情况，向左、向上各移 20 mm，把阻尼换成 0.075 再各做一次。把时长翻倍后，原先的观察还成立吗？保留原目标、失败条件和所有未检项。最后请提出一个能推翻自己看法的新试验。
 
-每次提供一种输入。用 `source` 指定 `ink`、`start`、`branch`、`relay` 或人工载入的 `selected`，也可用 `sketch` 传入 [v1 草图](LINKAGE.md)。点和杆均从 0 编号，时间为整数微秒，坐标和位移为毫米，角度为度，阻尼单位 N·m·s/rad。四个命令均不接受文件路径。
+每次提供一种输入。用 `source` 指定 `ink`、`start`、`branch`、`relay`、`echo`、`quick` 或人工载入的 `selected`，也可用 `sketch` 传入 [v1 草图](LINKAGE.md)。点和杆均从 0 编号，时间为整数微秒，坐标和位移为毫米，角度为度，阻尼单位 N·m·s/rad。四个命令均不接受文件路径。
 
 | 工具 | 额外参数与证据 |
 |---|---|
-| `genesis_inspect` | 只读输入。草图返回 `input_only`，未证明可运行。选择完整记录时先逐帧复算，`previous` 保留旧问题摘要。 |
+| `genesis_inspect` | 只读输入。草图返回 `input_only`，未证明可运行。选择完整记录时先逐帧复算，`previous` 保留旧问题摘要。可传 [window 问题](../native/world/examples/ask-window.json) 复查[节拍](LINKAGE.md#window)，只适用于已选择的完整记录。 |
 | `genesis_observe` | 可选 `measurement` 和最多 8 个 `times_us`。角区、起始帧、虚拟笔、直线搜索见 [观测格式](LINKAGE.md)。只接受实际帧，不内插。 |
 | `genesis_compare` | 位置编号 `pin`、1 至 8 个不重复非零 `offsets_mm`、另一档 `test_damping_nm_s_per_rad`。可选 `minimum_change_deg` 和 `double_duration`。未分辨的小变化保留为 `unresolved`。 |
 | `genesis_probe_pen` | `stroke`、`pin`、`offsets_mm`。可选沿杆的比例间隔 `fraction_step` 和每侧个数 `each_side`。通道宽 `band_mm` 是总宽。后段报告带内、越界、反向、分歧、未检和无法逐次配对的位置。 |

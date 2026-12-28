@@ -252,6 +252,9 @@ void LinkagePanel::accept_route(json route) {
     stroke.route = std::move(route);
     stroke.route_bar = bar;
     stroke.manual_pen = false;
+    stroke.finish_ms = -1;
+    stroke.minimum_ms = 0;
+    stroke.encounters = 2;
     stroke.pin = sketch.output;
     stroke.travel = stroke.route.at("travel_mm").get<double>();
     stroke.direction = stroke.route.at("direction_deg").get<double>();
@@ -317,6 +320,7 @@ void LinkagePanel::start(Task purpose) {
         select_page(Page::stroke);
     } else if (purpose == Task::sensitivity) {
         stroke.tested = {};
+        stroke.skipped = 0;
         stroke.tab = StrokeStudy::Tab::offsets;
         stroke.option = 0;
     } else if (purpose == Task::compare) {
@@ -455,11 +459,26 @@ void LinkagePanel::measure() {
     }
 }
 
+json StrokeStudy::window_question() const {
+    const auto micros=[](double ms) {
+        if (!std::isfinite(ms) || ms<0 || ms>200'000)
+            throw std::invalid_argument("时间必须在 0 至 200000 ms 之间");
+        return std::llround(ms*1000.);
+    };
+    json offsets=json::array();
+    const auto& moves=tested.at("moves");
+    for (size_t i=0; i<moves.size(); ++i)
+        if (!(skipped & (1u<<i))) offsets.push_back(moves.at(i).at("offset_mm"));
+    return {{"encounters",encounters},{"finish_by_us",micros(finish_ms)},
+        {"min_duration_us",micros(minimum_ms)},{"pin",pin},{"offsets_mm",std::move(offsets)}};
+}
+
 void StrokeStudy::clear() {
     tab = Tab::observations;
     option = 0;
     finer = false;
     selected_pass = 0;
+    skipped = 0;
     ink.clear();
     error.clear();
     result = tested = {};
@@ -505,6 +524,7 @@ void LinkagePanel::use_stroke_pen() {
 void LinkagePanel::display_stroke(json verified) {
     stroke.result = std::move(verified);
     if (!stroke.result.contains("frozen")) return;
+    if (stroke.finish_ms==-1) stroke.finish_ms=run.frames.back().time_us*.001;
     const auto& marker = stroke.result.at("frozen").at("marker");
     const auto i = marker.at("bar").get<size_t>();
     const auto f = marker.at("fraction").get<double>(), h = marker.at("normal_mm").get<double>();

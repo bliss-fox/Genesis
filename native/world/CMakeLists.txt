@@ -23,7 +23,7 @@ set(occt_extra_runtime_dlls
 add_library(world SHARED
     src/geometry.cpp src/cad_io.cpp src/connections.cpp src/dynamics.cpp src/dynamics_3d.cpp
     src/trajectory.cpp src/automation.cpp src/ai_advisor.cpp src/linkage.cpp src/linkage_probe.cpp
-    src/linkage_stroke.cpp src/linkage_pen.cpp src/linkage_review.cpp src/linkage_route.cpp
+    src/linkage_stroke.cpp src/linkage_pen.cpp src/linkage_review.cpp src/linkage_route.cpp src/linkage_window.cpp
     src/handoff.cpp src/handoff_plan.cpp src/handoff_review.cpp src/handoff_beam.cpp
     src/strict_json.cpp src/design_parse.cpp src/bom.cpp src/drive_load.cpp src/view.cpp
     src/experiment.cpp src/history.cpp src/history_connections.cpp src/work_archive.cpp)

@@ -236,8 +236,9 @@ int wmain(int argc, wchar_t** argv) {
             const auto sketch = world::parse_strict_json(read_input_arg(argv[2]));
             result = world::challenge_linkage(sketch, world::parse_strict_json(read_input_arg(argv[3])));
         } else if (cmd == L"--revisit-linkage") {
-            if ((argc != 3 && argc != 5) || (argc == 5 && std::wstring_view(argv[3])!=L"--measure"))
-                throw std::invalid_argument("--revisit-linkage <study.json | -> [--measure <new-question.json>]");
+            const bool window=argc==5 && std::wstring_view(argv[3])==L"--window";
+            if (argc != 3 && !(argc==5 && (window || std::wstring_view(argv[3])==L"--measure")))
+                throw std::invalid_argument("--revisit-linkage <study.json | -> [--measure <new-question.json> | --window <window.json>]");
             json question;
             if (argc==5) {
                 question=world::parse_strict_json(read_input_arg(argv[4]));
@@ -251,7 +252,11 @@ int wmain(int argc, wchar_t** argv) {
                 {"original_evaluation",report.at("original_evaluation")}};
             if (!review.measurement.empty()) result["previous_measurement"]=review.measurement;
             if (!review.stroke_test.empty()) result["previous_stroke_test"]=review.stroke_test;
-            if (argc==5) result["measurement"]=world::measure_linkage(review.run,question);
+            if (window) {
+                if (!review.measurement.contains("stroke")) throw std::invalid_argument("需要直线试验记录");
+                result["window"]=world::linkage_window(review.run,review.measurement.at("stroke"),
+                    review.stroke_test,question);
+            } else if (argc==5) result["measurement"]=world::measure_linkage(review.run,question);
         } else if (cmd == L"--linkage") {
             if (argc < 3) throw std::invalid_argument("--linkage <sketch.json | -> [--samples] [--measure <question.json>]");
             bool samples = false;
