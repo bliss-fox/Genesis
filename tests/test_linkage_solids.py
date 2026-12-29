@@ -27,11 +27,14 @@ def generate(output, *sketches, ok=True):
     if not ok:
         assert b"not_checked" in proc.stderr
         return
+    assert proc.stdout.decode("utf-8").splitlines() == [str(output/"index.html")]
     body = (output/"index.html").read_text(encoding="utf8")
     return json.loads(body.split('<script id="data" type="application/json">')[1].split("</script>")[0])
 
 
-def test_rebuild_and_tampered_solid_attachment(tmp_path):
+def test_rebuild_and_tampered_solid_attachment(tmp_path, monkeypatch):
+    # Reproduce redirected output on a Western Windows installation.
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252:strict")
     output = tmp_path/"孔板"
     drilled = dict(example("bored"), steps=96)
     flat = dict(drilled, format_version=1)

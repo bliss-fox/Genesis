@@ -4,7 +4,7 @@ from pathlib import Path
 
 from linkage_lab import EXAMPLES, Lab, document, encode, engine_call
 from linkage_layout import changed_sketch
-from linkage_tour import attachments, pack_motion, render, require
+from linkage_tour import attachments, pack_motion, print_index, render, require
 
 
 def example_studies():
@@ -139,7 +139,7 @@ def main():
     save_group(folder, group, question)
     html = render(comparison(group, question, folder / "Evidence"), "choice")
     (folder / "index.html").write_text(html, encoding="utf-8")
-    print(folder / "index.html")
+    print_index(folder)
 
 
 if __name__ == "__main__":

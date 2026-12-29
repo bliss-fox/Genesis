@@ -11,7 +11,7 @@ import sys
 
 from linkage_lab import EXAMPLES, Lab, document, encode, engine_call, select
 from linkage_layout import changed_sketch
-from linkage_tour import RESOLUTIONS, attachments, pack_motion, render, require, variants, verify_variant
+from linkage_tour import RESOLUTIONS, attachments, pack_motion, print_index, render, require, variants, verify_variant
 
 
 def shared_conditions(study, reading):
@@ -145,7 +145,7 @@ def circle_pairs(source, question, offsets):
     lab = Lab()
     for i in range(0, len(offsets), 8):
         moves = offsets[i:i+8]
-        print(f"Measuring {i+1}–{i+len(moves)} of {len(offsets)}", flush=True)
+        print(f"Measuring {i+1}-{i+len(moves)} of {len(offsets)}", flush=True)
         trial = lab.run("genesis_probe_pen", {
             "sketch": study["sketch"], "pin": base["pin"], "offsets_mm": moves,
             "stroke": {"route": reading["route"], "marker": reading["frozen"]["marker"]},
@@ -226,7 +226,7 @@ def main():
         circle = None
     data = generate(args.pair, output, example=args.example, circle=circle)
     print(len(data["records"]), "verified traces")
-    print(output / "index.html")
+    print_index(output)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ import sys
 from linkage_choice import comparison, save_group
 from linkage_lab import Lab, document, encode, engine_call, select, target
 from linkage_layout import coordinate, proposed_trial
-from linkage_tour import render, require
+from linkage_tour import print_index, render, require
 
 
 def grid(sketch, plan):
@@ -194,7 +194,7 @@ def main():
     options = parser.parse_args()
     report = run(options.input, document(options.plan), options.out.resolve())
     print(f"Reviewed {report['rechecked']}, within samples {report['measured']}")
-    print(options.out / "index.html")
+    print_index(options.out)
 
 
 if __name__ == "__main__":

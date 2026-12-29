@@ -5,11 +5,18 @@ from copy import deepcopy
 import gzip
 from pathlib import Path
 import subprocess
+import sys
 
 from linkage_lab import ENGINE, EXAMPLES, ROOT, Lab, document, encode, engine_call, portable_route, select
 
 ASSETS = ROOT / "apps/linkage_lab"
 RESOLUTIONS = ("original_step", "smaller_step")
+
+
+def print_index(folder):
+    """Report the notebook path in UTF-8 even when a Windows pipe uses a legacy code page."""
+    sys.stdout.flush()  # Keep any text progress before the final path.
+    sys.stdout.buffer.write(f"{folder / 'index.html'}\n".encode("utf-8"))
 
 
 def require(condition, message):
@@ -280,7 +287,7 @@ def main():
     run_exports(folder / "Evidence", "route-relay", "relay")
     (folder / "index.html").write_text(render(payload(folder / "Evidence")), encoding="utf-8")
     (folder / "relay.html").write_text(render(relay_payload(folder / "Evidence"), "relay"), encoding="utf-8")
-    print(folder / "index.html")
+    print_index(folder)
 
 
 if __name__ == "__main__":

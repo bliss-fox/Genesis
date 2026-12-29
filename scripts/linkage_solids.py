@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 
 from linkage_choice import bore_drawings
 from linkage_lab import ENGINE, document, encode, engine_call, select
-from linkage_tour import attachments, render, require
+from linkage_tour import attachments, print_index, render, require
 
 
 def native(*args):
@@ -151,7 +151,7 @@ def main():
         parser.error("Supply sketch files or --examples")
     drawings = list(bore_drawings()) if args.examples else [document(p) for p in args.sketches]
     generate(drawings, args.out.resolve())
-    print(args.out/"index.html")
+    print_index(args.out)
 
 
 if __name__ == "__main__":

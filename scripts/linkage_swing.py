@@ -5,7 +5,7 @@ import shutil
 from tempfile import TemporaryDirectory
 
 from linkage_lab import EXAMPLES, document, encode, engine_call, select, target
-from linkage_tour import attachments, render, require
+from linkage_tour import attachments, print_index, render, require
 
 
 def examples():
@@ -89,7 +89,7 @@ def main():
         sketches = [document(p) for p in args.sketches]
         width = args.window_us
     generate(sketches, width, args.examples or args.half_step, args.out.resolve())
-    print(args.out/"index.html")
+    print_index(args.out)
 
 
 if __name__ == "__main__":
