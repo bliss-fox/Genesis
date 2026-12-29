@@ -1,0 +1,61 @@
+{
+  "format": "genesis.device",
+  "format_version": 1,
+  "id": "clock-Lake",
+  "title": "固定周期复核（示例）",
+  "questions": [
+    {
+      "id": "Lake-clear",
+      "kind": "clock",
+      "signals": [{"device": "Lake", "question": "LakePhase", "channel": "clear"}],
+      "mode": "consecutive",
+      "period_us": 20000,
+      "exposure_us": 20000,
+      "padding_us": 400,
+      "phase_us": "any",
+      "repeats": 5,
+      "until_us": 3900000,
+      "max_step_us": 400
+    },
+    {
+      "id": "Lake-1",
+      "kind": "clock",
+      "signals": [{"device": "Lake", "question": "LakePhase", "channel": "1"}],
+      "mode": "consecutive",
+      "period_us": 20000,
+      "exposure_us": 20000,
+      "padding_us": 400,
+      "phase_us": "any",
+      "repeats": 5,
+      "until_us": 3900000,
+      "max_step_us": 400
+    },
+    {
+      "id": "Lake-2",
+      "kind": "clock",
+      "signals": [{"device": "Lake", "question": "LakePhase", "channel": "2"}],
+      "mode": "consecutive",
+      "period_us": 20000,
+      "exposure_us": 20000,
+      "padding_us": 400,
+      "phase_us": "any",
+      "repeats": 5,
+      "until_us": 3900000,
+      "max_step_us": 400
+    },
+    {
+      "id": "Lake-3",
+      "kind": "clock",
+      "signals": [{"device": "Lake", "question": "LakePhase", "channel": "3"}],
+      "mode": "consecutive",
+      "period_us": 20000,
+      "exposure_us": 20000,
+      "padding_us": 400,
+      "phase_us": "any",
+      "repeats": 5,
+      "until_us": 3900000,
+      "max_step_us": 400
+    }
+  ],
+  "needs_measurement": ["相机起相、读出死时、运动模糊和记录时刻之间的遮挡仍待实测"]
+}

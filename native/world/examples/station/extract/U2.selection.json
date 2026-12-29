@@ -1,0 +1,35 @@
+{
+  "id": "receiver",
+  "title": "示例 U2",
+  "parts": ["u2-stator", "part-stage", "u2-spindle"],
+  "shared_parts": ["part-bench"],
+  "take_bom": [],
+  "leave_bom": [],
+  "questions": [
+    {
+      "kind": "window",
+      "id": "at800",
+      "part": "part-stage",
+      "time_us": [800000, 800000],
+      "reference": "initial",
+      "x_mm": [14, 18]
+    },
+    {
+      "kind": "window",
+      "id": "at1000",
+      "part": "part-stage",
+      "time_us": [1000000, 1000000],
+      "reference": "initial",
+      "x_mm": [19, 21]
+    },
+    {
+      "kind": "window",
+      "id": "direction",
+      "part": "part-stage",
+      "time_us": [0, 1000000],
+      "reference": "initial",
+      "min_vx_mm_s": -0.01
+    }
+  ],
+  "shared_connections": ["conn-port"]
+}

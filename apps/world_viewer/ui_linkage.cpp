@@ -385,6 +385,9 @@ void Client::draw_linkage() {
     }
     help("在工作台打开独立的装配作品。转轴为理想约束，不含实体销轴。");
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("工位")) open_station();
+    help("保留当前草图，带着另一件装置试装。也可以直接打开工位示例。");
     ImGui::EndDisabled();
     ImGui::SameLine();
     const float run_w = unit*(wide ? 9.f : 6.f);

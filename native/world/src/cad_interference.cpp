@@ -202,6 +202,18 @@ json inspect(const Body& a, const Body& b) {
 }
 } // namespace
 
+// Also used for a single, explicitly identified pose of a hypothetical
+// mounting pin. No joint or collision shape is added to the running model.
+json detail::inspect_placed_pair(const Part& a, const Part& b) {
+    try {
+        return inspect(placed(a), placed(b));
+    } catch (const Standard_Failure& error) {
+        return {{"status","not_checked"},{"diagnostic",occt_message(error)}};
+    } catch (const std::runtime_error& error) {
+        return {{"status","not_checked"},{"diagnostic",error.what()}};
+    }
+}
+
 json check_static_interference(const View& view, const CadPairProgress& progress, std::stop_token stop) {
     if (!view || view->parts.size() < 2)
         throw std::invalid_argument("初始干涉检查需要至少两个零件");

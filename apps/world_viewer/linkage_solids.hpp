@@ -42,7 +42,9 @@ struct PlateView {
     bool visible(int i) const { return first<0 || first==i || second==i; }
     void orient(double yaw_rad=.25, double tilt_rad=.72);
     void isolate(int a=-1, int b=-1);
-    void prepare(const world::View& view, const std::vector<world::LinkageFrame>* motion);
+    void prepare(const world::View& view, const std::vector<world::LinkageFrame>* motion,
+                 const std::vector<world::AssemblyFrame>* assembly = nullptr);
+    Point project(const Point& world) const;
     void rasterize(int w, int h, const world::LinkageFrame* sample);
     static Point transform(const Point& p, const world::LinkagePose& pose);
     static std::uint32_t color(int i);

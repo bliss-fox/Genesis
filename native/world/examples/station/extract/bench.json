@@ -1,0 +1,79 @@
+{
+  "design": {
+    "mode": "3d",
+    "parts": [
+      {
+        "id": "part-table",
+        "outline_mm": [[-155, -10], [155, -10], [155, 10], [-155, 10]],
+        "cuts_mm": [],
+        "thickness_mm": 120,
+        "density_kg_m3": 7850,
+        "density_source": "stage4_benchmark_material",
+        "pose": {"position_mm": [0, 0, 0], "rotation_deg": 0},
+        "collision_shape": "box",
+        "contact_material": {
+          "static_friction": 0.08,
+          "sliding_friction": 0.06,
+          "restitution": 0.02,
+          "source": "stainless_table"
+        },
+        "name": "长承载台",
+        "bom_id": "sample-long-table",
+        "is_example": true
+      },
+      {
+        "id": "part-payload",
+        "outline_mm": [[-15, -10], [15, -10], [15, 10], [-15, 10]],
+        "cuts_mm": [],
+        "thickness_mm": 30,
+        "density_kg_m3": 2700,
+        "density_source": "stage4_benchmark_material",
+        "pose": {"position_mm": [-50, 20.1, 0], "rotation_deg": 0},
+        "collision_shape": "box",
+        "contact_material": {
+          "static_friction": 0.005,
+          "sliding_friction": 0.0045000000000000005,
+          "restitution": 0.02,
+          "source": "workpiece_al"
+        },
+        "name": "试验工件",
+        "bom_id": "sample-wp",
+        "is_example": true
+      }
+    ],
+    "frame_part_id": "part-table",
+    "contacts": {
+      "enabled": true,
+      "margin_mm": 0.2,
+      "default_material": {
+        "static_friction": 0.08,
+        "sliding_friction": 0.06,
+        "restitution": 0.02,
+        "source": "stainless_table"
+      }
+    },
+    "connections": [],
+    "bom": {
+      "version": "sample-foundation",
+      "items": [
+        {
+          "bom_id": "sample-long-table",
+          "name": "长承载台",
+          "category": "加工件",
+          "part_number": "DEMO-11",
+          "planned_qty": 1,
+          "is_example": true
+        },
+        {
+          "bom_id": "sample-wp",
+          "name": "试验工件",
+          "category": "内部件",
+          "part_number": "DEMO-05",
+          "planned_qty": 1,
+          "is_example": true
+        }
+      ]
+    }
+  },
+  "simulation": {"solver": "chrono_bb", "gravity_m_s2": [0, -9.80665, 0], "step_us": 1000, "steps": 1500}
+}

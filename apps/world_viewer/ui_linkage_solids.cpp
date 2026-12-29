@@ -52,6 +52,15 @@ void control(PlateView& v, ImVec2 origin, ImVec2 size) {
 }
 } // namespace
 
+void draw_station_image(PlateView& v, const world::LinkageFrame* frame, ImVec2 start, ImVec2 size) {
+    ImGui::InvisibleButton("##station_image",size,ImGuiButtonFlags_MouseButtonLeft|ImGuiButtonFlags_MouseButtonMiddle);
+    control(v,start,size);
+    const float scale=std::min({1.f,1440.f/size.x,900.f/size.y});
+    v.rasterize(std::max(1,int(size.x*scale)),std::max(1,int(size.y*scale)),frame);
+    ImGui::GetWindowDrawList()->AddRectFilled(start,{start.x+size.x,start.y+size.y},IM_COL32(12,31,43,255),6);
+    present(v,start,size);
+}
+
 void plate_toolbar(LinkagePanel& p) {
     auto& v=p.solid;
     using linkage_ui::action;

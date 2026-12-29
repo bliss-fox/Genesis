@@ -729,6 +729,12 @@ void Client::render_frame() {
         {"thread_cycles", sampled ? json(cycles - pump_cycles) : json(nullptr)},
         {"log_pending", log.backlog()}
     };
+    if (trace && station.open && station.book) {
+        const auto& row = station.current();
+        data["station"] = {{"row",station.row},{"sample",station.cursor},{"tab",station.tab},
+            {"experiment_fingerprint",row.at("experiment_fingerprint")},{"uses_status",row.at("uses_status")},
+            {"installation",row.at("installation")},{"dirty",station.dirty}};
+    }
     record("present", std::move(data), presented);
 }
 
@@ -737,7 +743,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     if (ui_backend.is_initialized()) {
         ui_backend.wnd_proc(h, m, w, p);
     }
-    if (linkage.open) {
+    if (linkage.open || station.open) {
         // The sketch owns pointer and key gestures, including Ctrl+Z, Esc and
         // Space. Never dispatch them to the workbench behind it.
         if ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || m == WM_KEYDOWN || m == WM_KEYUP) return 0;
@@ -960,6 +966,7 @@ int Client::run(HINSTANCE instance) {
     std::optional<fs::path> explicit_input;
     std::optional<fs::path> linkage_window_file;
     bool sketch_mode = false;
+    bool station_mode = false;
     bool test_no_system_cjk_font = false;
     session = std::format("{}-{}", std::chrono::system_clock::now().time_since_epoch().count(),
                           GetCurrentProcessId());
@@ -971,6 +978,7 @@ int Client::run(HINSTANCE instance) {
         std::wstring arg(argv[i]);
         if (arg == L"--out" && i + 1 < argc) { out = fs::absolute(argv[++i]); trace = true; }
         else if (arg == L"--linkage") sketch_mode = true;
+        else if (arg == L"--station") station_mode = true;
         else if (arg == L"--window" && i + 1 < argc && !linkage_window_file)
             linkage_window_file = fs::absolute(argv[++i]);
         else if (arg == L"--verify-view" && i + 1 < argc) verify = fs::absolute(argv[++i]);
@@ -994,7 +1002,7 @@ int Client::run(HINSTANCE instance) {
         else if (arg == L"--test-publish-abort-at" && i + 1 < argc) test_publish_abort_at = std::stoi(argv[++i]);
         else if (arg == L"--test-persist-notice") test_persist_notice = true;
         else if (!arg.starts_with(L"--")) explicit_input = fs::absolute(arg);
-        else throw std::runtime_error("Usage: Genesis.exe [--linkage] [input.json] [--window window.json] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json] [--delay-result-ms N]");
+        else throw std::runtime_error("Usage: Genesis.exe [--linkage | --station] [input.json] [--window window.json] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json] [--delay-result-ms N]");
     }
     LocalFree(argv);
     if (linkage_window_file && !(sketch_mode && explicit_input))
@@ -1016,7 +1024,17 @@ int Client::run(HINSTANCE instance) {
     log.open(out / "events.jsonl");
     epoch = Clock::now();
     verify_runtime();
-    if (sketch_mode) {
+    if (station_mode) {
+        if (sketch_mode || !verify.empty()) throw std::invalid_argument("--station requires a separate window");
+        load_empty();
+        station.open = true;
+        if (explicit_input) {
+            auto doc = world::parse_strict_json(world::read_document(*explicit_input));
+            if (doc.value("format","") != "genesis.station" && doc.value("format","") != "genesis.station.record")
+                doc = world::make_station(doc,json::array());
+            station.start(std::move(doc));
+        }
+    } else if (sketch_mode) {
         if (!verify.empty()) throw std::invalid_argument("--linkage cannot be combined with --verify-view");
         load_empty();
         if (explicit_input) {
@@ -1141,6 +1159,7 @@ int Client::run(HINSTANCE instance) {
     log.close();
     ready = false;
     timeEndPeriod(1);
+    station.job.reset();
     linkage.job.reset();
     for (auto& sheet : handoff_comparison.sheets) sheet.comparison.reset();
     stage4_ui.shutdown();

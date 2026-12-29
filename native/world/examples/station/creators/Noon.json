@@ -1,0 +1,25 @@
+{
+  "format": "genesis.device",
+  "format_version": 1,
+  "id": "Noon",
+  "title": "光梭三相位频闪接收卡（示例）",
+  "requires": {"mode": "planar", "output_pivot_mm": [200, -85], "gravity_m_s2": [0, -9.81, 0], "torque_nm": 0.042},
+  "allow": {"rotate_deg": [-6, 6], "dx_mm": [-2.5, 2.5], "dy_mm": [-2.5, 2.5]},
+  "questions": [
+    {
+      "id": "Phase",
+      "kind": "shadow",
+      "part": "$output",
+      "origin_mm": [203, -48],
+      "outline_mm": [[-20, -5], [14, -11], [18, -8], [18, 0], [0, 4], [-20, 6]],
+      "lights_mm": [[13.29, -6.36], [-0.56, -2.09], [-15.36, 1.04]],
+      "z_mm": [3.4, 3.6],
+      "guard_mm": 1.25,
+      "exposure_us": 20000,
+      "repeats": 5,
+      "until_us": 3900000,
+      "max_step_us": 400
+    }
+  ],
+  "needs_measurement": ["实测 0.20 mm 接收膜及引线的总厚度、平面度和装配间距", "用实机测量 20 ms 积分时的亮暗对比度、串扰和频闪相机触发延时", "验证定向光源、底板与连接销在完整视场内的遮挡"]
+}

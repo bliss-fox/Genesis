@@ -1,0 +1,27 @@
+{
+  "id": "order",
+  "format": "genesis.device",
+  "format_version": 1,
+  "title": "来料与停放（示例）",
+  "questions": [
+    {
+      "kind": "arrival",
+      "id": "arrival",
+      "part": "part-payload",
+      "at_x_mm": 60,
+      "time_us": [450000, 850000],
+      "vx_mm_s": [115, 220]
+    },
+    {
+      "kind": "window",
+      "id": "parking",
+      "part": "part-payload",
+      "time_us": [1300000, 1500000],
+      "reference": "world",
+      "x_mm": [105, 117],
+      "y_mm": [19, 21.5],
+      "z_mm": [-1, 1],
+      "max_speed_mm_s": 5
+    }
+  ]
+}

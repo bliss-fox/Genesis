@@ -1,0 +1,286 @@
+{
+  "design": {
+    "bom": {
+      "items": [
+        {
+          "bom_id": "sample-long-table",
+          "category": "加工件",
+          "is_example": true,
+          "name": "长承载台",
+          "part_number": "DEMO-11",
+          "planned_qty": 1
+        },
+        {
+          "bom_id": "sample-wp",
+          "category": "内部件",
+          "is_example": true,
+          "name": "试验工件",
+          "part_number": "DEMO-05",
+          "planned_qty": 1
+        },
+        {
+          "bom_id": "sample-s3-fork",
+          "category": "加工件",
+          "is_example": true,
+          "name": "双翼开口导叉",
+          "part_number": "DEMO-S3-01",
+          "planned_qty": 1
+        },
+        {
+          "bom_id": "sample-s3-shoe",
+          "category": "加工件",
+          "is_example": true,
+          "name": "浮动推靴",
+          "part_number": "DEMO-S3-02",
+          "planned_qty": 1
+        },
+        {
+          "bom_id": "sample-s3-spring",
+          "category": "标准件",
+          "is_example": true,
+          "name": "推靴弹簧阻尼器（理想元件）",
+          "part_number": "DEMO-S3-03",
+          "planned_qty": 1
+        },
+        {
+          "bom_id": "bom-r2-stop",
+          "category": "加工件",
+          "is_example": true,
+          "name": "双指挡块",
+          "part_number": "R2-01",
+          "planned_qty": 2
+        }
+      ],
+      "version": "exchange-demo-1"
+    },
+    "connections": [
+      {
+        "axis": [1, 0, 0],
+        "id": "conn-s3-slide",
+        "limits_mm": [-1, 125],
+        "local_anchor_a_mm": [-89, 20, 0],
+        "local_anchor_b_mm": [0, 0, 0],
+        "part_a_id": "part-table",
+        "part_b_id": "part-s3-fork",
+        "status": "valid",
+        "type": "prismatic"
+      },
+      {
+        "axis": [1, 0, 0],
+        "id": "conn-s3-shoe",
+        "limits_mm": [-4, 3],
+        "local_anchor_a_mm": [9, 0, 0],
+        "local_anchor_b_mm": [-10.25, 0, 0],
+        "part_a_id": "part-s3-fork",
+        "part_b_id": "part-s3-shoe",
+        "status": "valid",
+        "type": "prismatic"
+      },
+      {
+        "id": "conn-r2-stop-neg",
+        "local_anchor_a_mm": [134.5, 10, -15],
+        "local_anchor_b_mm": [0, 0, 11],
+        "part_a_id": "part-table",
+        "part_b_id": "part-r2-stop-neg",
+        "relative_rotation_deg": 0,
+        "status": "valid",
+        "type": "fixed"
+      },
+      {
+        "id": "conn-r2-stop-pos",
+        "local_anchor_a_mm": [134.5, 10, 15],
+        "local_anchor_b_mm": [0, 0, 11],
+        "part_a_id": "part-table",
+        "part_b_id": "part-r2-stop-pos",
+        "relative_rotation_deg": 0,
+        "status": "valid",
+        "type": "fixed"
+      }
+    ],
+    "contacts": {
+      "default_material": {
+        "restitution": 0.02,
+        "sliding_friction": 0.06,
+        "source": "stainless_table",
+        "static_friction": 0.08
+      },
+      "enabled": true,
+      "margin_mm": 0.2
+    },
+    "drive": {
+      "connection_id": "conn-s3-slide",
+      "cutoff_time_s": 0.5,
+      "direction": 1,
+      "enabled": true,
+      "force_n": 4.14
+    },
+    "frame_part_id": "part-table",
+    "load": {"connection_id": "conn-s3-slide", "damping_n_s_per_m": 20, "enabled": true},
+    "mode": "3d",
+    "parts": [
+      {
+        "bom_id": "sample-long-table",
+        "collision_shape": "box",
+        "contact_material": {
+          "restitution": 0.02,
+          "sliding_friction": 0.06,
+          "source": "stainless_table",
+          "static_friction": 0.08
+        },
+        "cuts_mm": [],
+        "density_kg_m3": 7850,
+        "density_source": "stage4_benchmark_material",
+        "id": "part-table",
+        "is_example": true,
+        "name": "长承载台",
+        "outline_mm": [[-155, -10], [155, -10], [155, 10], [-155, 10]],
+        "pose": {"position_mm": [0, 0, 0], "rotation_deg": 0},
+        "thickness_mm": 120
+      },
+      {
+        "bom_id": "sample-wp",
+        "collision_shape": "box",
+        "contact_material": {
+          "restitution": 0.02,
+          "sliding_friction": 0.0045000000000000005,
+          "source": "workpiece_al",
+          "static_friction": 0.005
+        },
+        "cuts_mm": [],
+        "density_kg_m3": 2700,
+        "density_source": "stage4_benchmark_material",
+        "id": "part-payload",
+        "is_example": true,
+        "name": "试验工件",
+        "outline_mm": [[-15, -10], [15, -10], [15, 10], [-15, 10]],
+        "pose": {"position_mm": [-50, 20.1, 0.8], "rotation_deg": 0},
+        "thickness_mm": 30
+      },
+      {
+        "bom_id": "sample-s3-fork",
+        "collision_shape": "mesh",
+        "contact_material": {
+          "restitution": 0.02,
+          "sliding_friction": 0.06,
+          "source": "s3_example_machined",
+          "static_friction": 0.08
+        },
+        "cuts_mm": [
+          [[-5, 5], [5, 5], [5, 11], [2, 14], [-5, 14]],
+          [[-5, -14], [2, -14], [5, -11], [5, -5], [-5, -5]]
+        ],
+        "density_kg_m3": 2700,
+        "density_source": "s3_example_al",
+        "id": "part-s3-fork",
+        "is_example": true,
+        "name": "双翼开口导叉",
+        "outline_mm": [
+          [-9, -17],
+          [-3, -23],
+          [18, -23],
+          [44, -21],
+          [47, -19],
+          [47, -17.75],
+          [39, -15.75],
+          [13, -15.75],
+          [9, -11.75],
+          [9, 11.75],
+          [13, 15.75],
+          [39, 15.75],
+          [47, 17.75],
+          [47, 19],
+          [44, 21],
+          [18, 23],
+          [-3, 23],
+          [-9, 17]
+        ],
+        "pose": {"position_mm": [-89, 20, 0], "rotation_deg": 0, "rotation_xyz_deg": [90, 0, 0]},
+        "thickness_mm": 14
+      },
+      {
+        "bom_id": "sample-s3-shoe",
+        "collision_shape": "box",
+        "contact_material": {
+          "restitution": 0.02,
+          "sliding_friction": 0.06,
+          "source": "s3_example_machined",
+          "static_friction": 0.08
+        },
+        "cuts_mm": [],
+        "density_kg_m3": 7850,
+        "density_source": "s3_example_steel",
+        "id": "part-s3-shoe",
+        "is_example": true,
+        "name": "浮动推靴",
+        "outline_mm": [[-4.5, -7], [4.5, -7], [4.5, 7], [-4.5, 7]],
+        "pose": {"position_mm": [-69.75, 20, 0], "rotation_deg": 0, "rotation_xyz_deg": [0, 0, 0]},
+        "thickness_mm": 24
+      },
+      {
+        "bom_id": "bom-r2-stop",
+        "collision_shape": "box",
+        "contact_material": {
+          "restitution": 0.02,
+          "sliding_friction": 0.06,
+          "source": "stainless_table",
+          "static_friction": 0.08
+        },
+        "cuts_mm": [],
+        "density_kg_m3": 7850,
+        "density_source": "sample_steel_7850",
+        "id": "part-r2-stop-neg",
+        "is_example": true,
+        "name": "双指挡块",
+        "outline_mm": [[-12.5, -10.0], [12.5, -10.0], [12.5, 10.0], [-12.5, 10.0]],
+        "pose": {"position_mm": [134.5, 21, -15], "rotation_deg": 0, "rotation_xyz_deg": [90, 0, 0]},
+        "thickness_mm": 22
+      },
+      {
+        "bom_id": "bom-r2-stop",
+        "collision_shape": "box",
+        "contact_material": {
+          "restitution": 0.02,
+          "sliding_friction": 0.06,
+          "source": "stainless_table",
+          "static_friction": 0.08
+        },
+        "cuts_mm": [],
+        "density_kg_m3": 7850,
+        "density_source": "sample_steel_7850",
+        "id": "part-r2-stop-pos",
+        "is_example": true,
+        "name": "双指挡块",
+        "outline_mm": [[-12.5, -10.0], [12.5, -10.0], [12.5, 10.0], [-12.5, 10.0]],
+        "pose": {"position_mm": [134.5, 21, 15], "rotation_deg": 0, "rotation_xyz_deg": [90, 0, 0]},
+        "thickness_mm": 22
+      }
+    ],
+    "springs": [
+      {
+        "damping": 16,
+        "id": "spring-s3-shoe",
+        "local_anchor_a_mm": [9, 0, 0],
+        "local_anchor_b_mm": [-4.5, 0, 0],
+        "part_a_id": "part-s3-fork",
+        "part_b_id": "part-s3-shoe",
+        "rest_length_mm": 5.75,
+        "stiffness": 100,
+        "type": "linear"
+      }
+    ]
+  },
+  "simulation": {"gravity_m_s2": [0, -9.80665, 0], "solver": "chrono_bb", "step_us": 1000, "steps": 1500},
+  "target": {
+    "handoff": {
+      "part_id": "part-payload",
+      "rule": {
+        "duration_us": 200000,
+        "max_speed_mm_s": 5,
+        "start_us": 1300000,
+        "x_mm": [105, 117],
+        "y_mm": [19, 21.5],
+        "z_mm": [-1, 1]
+      }
+    }
+  }
+}

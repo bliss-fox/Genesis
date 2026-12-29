@@ -1,0 +1,43 @@
+{
+  "format": "genesis.device",
+  "format_version": 1,
+  "id": "complete-Blue",
+  "title": "仅核对在观测内完整进出的每一段（示例）",
+  "questions": [
+    {
+      "id": "Mica-L",
+      "kind": "clock",
+      "signals": [
+        {"device": "Mica", "question": "alternating-scans", "channel": "L"},
+        {"device": "Blue", "question": "Pair", "channel": "1"}
+      ],
+      "mode": "each_entry",
+      "period_us": 20000,
+      "exposure_us": 20000,
+      "padding_us": 400,
+      "phase_us": "any",
+      "repeats": 1,
+      "until_us": 3900000,
+      "max_step_us": 400,
+      "boundary": "complete"
+    },
+    {
+      "id": "Mica-R",
+      "kind": "clock",
+      "signals": [
+        {"device": "Mica", "question": "alternating-scans", "channel": "R"},
+        {"device": "Blue", "question": "Pair", "channel": "2"}
+      ],
+      "mode": "each_entry",
+      "period_us": 20000,
+      "exposure_us": 20000,
+      "padding_us": 400,
+      "phase_us": "any",
+      "repeats": 1,
+      "until_us": 3900000,
+      "max_step_us": 400,
+      "boundary": "complete"
+    }
+  ],
+  "needs_measurement": ["相机起相、读出死时、运动模糊和记录时刻之间的遮挡仍待实测"]
+}

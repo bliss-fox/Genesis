@@ -101,8 +101,9 @@ PlateView::Point PlateView::transform(const Point& p, const world::LinkagePose& 
     return {1000*cx+x+w*u+j*t-k*v, 1000*cy+y+w*v+k*u-i*t, 1000*cz+z+w*t+i*v-j*u};
 }
 
-void PlateView::prepare(const world::View& view, const std::vector<world::LinkageFrame>* motion) {
-    if (source==view && motion_fit==(motion!=nullptr)) return;
+void PlateView::prepare(const world::View& view, const std::vector<world::LinkageFrame>* motion,
+                        const std::vector<world::AssemblyFrame>* assembly) {
+    if (source==view && motion_fit==bool(motion || assembly)) return;
     const auto& data=world::view_data(view);
     const auto& mesh=data.at("parts_mesh");
     parts.clear();
@@ -112,7 +113,8 @@ void PlateView::prepare(const world::View& view, const std::vector<world::Linkag
         const auto& m=mesh[i];
         auto& part=parts.emplace_back();
         part.id=g.at("part_id").get<std::string>();
-        part.name=data.at("design").at("parts").at(i).at("name").get<std::string>();
+        const auto& p=data.at("design").at("parts").at(i);
+        part.name=p.contains("name") && p.at("name").is_string()?p.at("name").get<std::string>():part.id;
         part.center_mm=g.at("com_m").get<Point>();
         for (double& x : part.center_mm) x*=1000;
         const auto local=g.at("local_com_m").get<Point>();
@@ -130,6 +132,11 @@ void PlateView::prepare(const world::View& view, const std::vector<world::Linkag
             auto v=box.corner(n);
             if (motion)
                 for (const auto& f : *motion) all.include(transform(v,f.poses.at(i)));
+            else if (assembly)
+                for (const auto& f : *assembly) {
+                    const auto& b=f.bodies.at(i);
+                    all.include(transform(v,{b.com_m,b.rotation_wxyz}));
+                }
             else {
                 for (int k=0; k<3; ++k) v[k]+=part.center_mm[k];
                 all.include(v);
@@ -140,9 +147,19 @@ void PlateView::prepare(const world::View& view, const std::vector<world::Linkag
         center[k]=(all.lo[k]+all.hi[k])*.5;
         span[k]=all.hi[k]-all.lo[k];
     }
-    motion_fit=motion!=nullptr;
+    motion_fit=motion || assembly;
     source=view;
     last={};
+}
+
+PlateView::Point PlateView::project(const Point& p) const {
+    const double ca=std::cos(yaw), sa=std::sin(yaw), ct=std::cos(tilt), st=std::sin(tilt);
+    const double dx=std::abs(ca)*span[0]+std::abs(sa)*span[1];
+    const double dy=std::abs(ct)*(std::abs(sa)*span[0]+std::abs(ca)*span[1])+std::abs(st)*span[2];
+    const double scale=zoom*std::min(.92*width/dx,.92*height/dy);
+    const double x=p[0]-center[0], y=p[1]-center[1], z=p[2]-center[2];
+    const double u=ca*x-sa*y, t=sa*x+ca*y;
+    return {(.5+pan_x)*width+scale*u,(.5+pan_y)*height-scale*(ct*t+st*z),scale*(ct*z-st*t)};
 }
 
 void PlateView::rasterize(int w, int h, const world::LinkageFrame* sample) {

@@ -1,0 +1,318 @@
+[
+  {
+    "from": 0,
+    "reason": "换用另一套连杆，保持两台相机和光卡原位",
+    "source": {
+      "format": "genesis.linkage",
+      "format_version": 2,
+      "example": true,
+      "pins_mm": [
+        [
+          178.2,
+          105.8
+        ],
+        [
+          174.2,
+          64.6
+        ],
+        [
+          151.3,
+          -116.0
+        ],
+        [
+          200.0,
+          -85.0
+        ]
+      ],
+      "bars": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "fixed": [
+        0,
+        3
+      ],
+      "input": 0,
+      "output": 3,
+      "width_mm": 16,
+      "thickness_mm": 6,
+      "density_kg_m3": 2700,
+      "torque_nm": 0.042,
+      "damping_nm_s_per_rad": 0.026,
+      "gravity_y_m_s2": -9.81,
+      "step_us": 400,
+      "steps": 9750,
+      "min_swing_deg": 90,
+      "stack": {
+        "bore_diameter_mm": 8,
+        "gap_mm": 1,
+        "layers": [
+          0,
+          1,
+          2,
+          1
+        ]
+      }
+    }
+  },
+  {
+    "from": 1,
+    "reason": "只绕固定轴转光卡",
+    "adjust": {
+      "id": "T",
+      "rotate_deg": 75
+    }
+  },
+  {
+    "from": 2,
+    "reason": "仅试装在背面，核对直销假设",
+    "adjust": {
+      "id": "P",
+      "face": "back"
+    }
+  },
+  {
+    "from": 2,
+    "reason": "保留正装，光卡沿世界 X 平移",
+    "adjust": {
+      "id": "T",
+      "dx_mm": 12
+    }
+  },
+  {
+    "from": 4,
+    "reason": "另提相对起点的相机要求，固定原题仍留在上行",
+    "replace": {
+      "format": "genesis.device",
+      "format_version": 1,
+      "requires": {
+        "mode": "planar",
+        "output_pivot_mm": [
+          200,
+          -85
+        ],
+        "gravity_m_s2": [
+          0,
+          -9.81,
+          0
+        ],
+        "torque_nm": 0.042
+      },
+      "id": "P",
+      "title": "双孔悬垂标靶与随起点调整的相机（示例）",
+      "mount": {
+        "kind": "output_bore",
+        "anchor_mm": [
+          0,
+          0
+        ],
+        "face": "front",
+        "gap_mm": 1,
+        "pin_diameter_mm": 8
+      },
+      "hardware": {
+        "parts": [
+          {
+            "bom_id": "tag",
+            "part_number": "P-T220",
+            "name": "双孔悬垂标靶",
+            "category": "加工件",
+            "is_example": true,
+            "id": "tag",
+            "thickness_mm": 1.5,
+            "density_kg_m3": 2700,
+            "density_source": "示例铝板",
+            "pose": {
+              "position_mm": [
+                0,
+                0,
+                0
+              ],
+              "rotation_deg": 0
+            },
+            "outline_mm": [
+              [
+                -7,
+                8
+              ],
+              [
+                -7,
+                -207
+              ],
+              [
+                -15,
+                -211
+              ],
+              [
+                -15,
+                -229
+              ],
+              [
+                15,
+                -229
+              ],
+              [
+                15,
+                -211
+              ],
+              [
+                7,
+                -207
+              ],
+              [
+                7,
+                8
+              ]
+            ],
+            "cuts_mm": [],
+            "features": [
+              {
+                "type": "hole",
+                "center_mm": [
+                  0,
+                  0
+                ],
+                "radius_mm": 4
+              },
+              {
+                "type": "hole",
+                "center_mm": [
+                  -9,
+                  -220
+                ],
+                "radius_mm": 2
+              },
+              {
+                "type": "hole",
+                "center_mm": [
+                  9,
+                  -220
+                ],
+                "radius_mm": 2
+              }
+            ]
+          }
+        ],
+        "bom_items": [
+          {
+            "bom_id": "tag",
+            "part_number": "P-T220",
+            "name": "双孔悬垂标靶",
+            "category": "加工件",
+            "is_example": true,
+            "planned_qty": 1
+          }
+        ]
+      },
+      "allow": {
+        "face": [
+          "front",
+          "back"
+        ]
+      },
+      "questions": [
+        {
+          "id": "cameras",
+          "kind": "bands",
+          "part": "tag",
+          "point_mm": [
+            0,
+            -220
+          ],
+          "reference": "initial",
+          "centres_mm": [
+            -20,
+            20
+          ],
+          "half_width_mm": 4,
+          "dwell_us": 15000,
+          "min_visits": 3,
+          "read_tilt_deg": 10,
+          "limit_tilt_deg": 35,
+          "until_us": 3900000,
+          "max_step_us": 400
+        }
+      ],
+      "needs_measurement": [
+        "销轴、轴肩和支承的装入空间与反力",
+        "两台相机的实际曝光与视野"
+      ]
+    }
+  },
+  {
+    "from": 5,
+    "reason": "再提高 2.5% 输出阻尼",
+    "source": {
+      "format": "genesis.linkage",
+      "format_version": 2,
+      "example": true,
+      "pins_mm": [
+        [
+          178.2,
+          105.8
+        ],
+        [
+          174.2,
+          64.6
+        ],
+        [
+          151.3,
+          -116.0
+        ],
+        [
+          200.0,
+          -85.0
+        ]
+      ],
+      "bars": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "fixed": [
+        0,
+        3
+      ],
+      "input": 0,
+      "output": 3,
+      "width_mm": 16,
+      "thickness_mm": 6,
+      "density_kg_m3": 2700,
+      "torque_nm": 0.042,
+      "damping_nm_s_per_rad": 0.026649999999999997,
+      "gravity_y_m_s2": -9.81,
+      "step_us": 400,
+      "steps": 9750,
+      "min_swing_deg": 90,
+      "stack": {
+        "bore_diameter_mm": 8,
+        "gap_mm": 1,
+        "layers": [
+          0,
+          1,
+          2,
+          1
+        ]
+      }
+    }
+  }
+]

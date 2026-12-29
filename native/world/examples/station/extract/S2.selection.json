@@ -1,0 +1,9 @@
+{
+  "id": "push",
+  "title": "示例 S2",
+  "parts": ["part-s2-shoe"],
+  "shared_parts": ["part-table"],
+  "take_bom": ["sample-s2-strut"],
+  "leave_bom": ["r1-palm-damper", "r1-anvil-damper"],
+  "questions": []
+}

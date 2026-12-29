@@ -1,0 +1,260 @@
+{
+  "design": {
+    "mode": "3d",
+    "frame_part_id": "part-bench",
+    "parts": [
+      {
+        "id": "part-bench",
+        "name": "校准底座",
+        "outline_mm": [[-190, -5], [190, -5], [190, 5], [-190, 5]],
+        "cuts_mm": [],
+        "thickness_mm": 90,
+        "density_kg_m3": 7850,
+        "density_source": "sample",
+        "pose": {"position_mm": [0, 0, 0], "rotation_deg": 0},
+        "is_example": true,
+        "bom_id": "demo-bench"
+      },
+      {
+        "id": "part-port",
+        "name": "六孔减重输出轮",
+        "profile": {"type": "circle", "center_mm": [0, 0], "radius_mm": 16},
+        "workplane": {"preset": "xz", "origin_mm": [0, 0, 0]},
+        "thickness_mm": 6,
+        "features": [
+          {"type": "hole", "center_mm": [0, 0], "radius_mm": 2.5},
+          {"type": "hole", "center_mm": [10.0, 0.0], "radius_mm": 3.5},
+          {"type": "hole", "center_mm": [5.0, 8.66025404], "radius_mm": 3.5},
+          {"type": "hole", "center_mm": [-5.0, 8.66025404], "radius_mm": 3.5},
+          {"type": "hole", "center_mm": [-10.0, 0.0], "radius_mm": 3.5},
+          {"type": "hole", "center_mm": [-5.0, -8.66025404], "radius_mm": 3.5},
+          {"type": "hole", "center_mm": [5.0, -8.66025404], "radius_mm": 3.5}
+        ],
+        "density_kg_m3": 2700,
+        "density_source": "sample",
+        "pose": {"position_mm": [-80, 25, 0], "rotation_deg": 0},
+        "is_example": true,
+        "bom_id": "m1-output"
+      },
+      {
+        "id": "m1-input",
+        "name": "微驱主动轮",
+        "profile": {"type": "circle", "center_mm": [0, 0], "radius_mm": 8},
+        "workplane": {"preset": "xz", "origin_mm": [0, 0, 0]},
+        "thickness_mm": 6,
+        "features": [{"type": "hole", "center_mm": [0, 0], "radius_mm": 2}],
+        "density_kg_m3": 2700,
+        "density_source": "sample",
+        "pose": {"position_mm": [-111, 25, 0], "rotation_deg": 0},
+        "is_example": true,
+        "bom_id": "m1-rotor"
+      },
+      {
+        "id": "u2-stator",
+        "name": "双带夹座",
+        "bom_id": "u2-grip",
+        "workplane": {"preset": "yz", "origin_mm": [0, 0, 0]},
+        "thickness_mm": 24,
+        "density_kg_m3": 2700,
+        "density_source": "sample",
+        "pose": {"position_mm": [30, 25, 0], "rotation_deg": 0},
+        "is_example": true,
+        "outline_mm": [[-12, -26], [-8, -30], [8, -30], [12, -26], [12, 26], [8, 30], [-8, 30], [-12, 26]],
+        "cuts_mm": [],
+        "features": [
+          {"type": "hole", "center_mm": [0, 0], "radius_mm": 7},
+          {"type": "hole", "center_mm": [-6, -18], "radius_mm": 2},
+          {"type": "hole", "center_mm": [-6, 18], "radius_mm": 2},
+          {"type": "hole", "center_mm": [6, -18], "radius_mm": 2},
+          {"type": "hole", "center_mm": [6, 18], "radius_mm": 2}
+        ]
+      },
+      {
+        "id": "part-stage",
+        "name": "双带夹座",
+        "bom_id": "u2-grip",
+        "workplane": {"preset": "yz", "origin_mm": [0, 0, 0]},
+        "thickness_mm": 24,
+        "density_kg_m3": 2700,
+        "density_source": "sample",
+        "pose": {"position_mm": [130, 25, 0], "rotation_deg": 0},
+        "is_example": true,
+        "outline_mm": [[-12, -26], [-8, -30], [8, -30], [12, -26], [12, 26], [8, 30], [-8, 30], [-12, 26]],
+        "cuts_mm": [],
+        "features": [
+          {"type": "hole", "center_mm": [0, 0], "radius_mm": 7},
+          {"type": "hole", "center_mm": [-6, -18], "radius_mm": 2},
+          {"type": "hole", "center_mm": [-6, 18], "radius_mm": 2},
+          {"type": "hole", "center_mm": [6, -18], "radius_mm": 2},
+          {"type": "hole", "center_mm": [6, 18], "radius_mm": 2}
+        ]
+      },
+      {
+        "id": "u2-spindle",
+        "name": "等效丝杠轴",
+        "bom_id": "u2-rod",
+        "workplane": {"preset": "yz", "origin_mm": [0, 0, 0]},
+        "thickness_mm": 160,
+        "density_kg_m3": 7850,
+        "density_source": "sample",
+        "pose": {"position_mm": [90, 25, 0], "rotation_deg": 0},
+        "is_example": true,
+        "profile": {"type": "circle", "center_mm": [0, 0], "radius_mm": 5}
+      }
+    ],
+    "connections": [
+      {
+        "id": "conn-port",
+        "type": "revolute",
+        "part_a_id": "part-bench",
+        "part_b_id": "part-port",
+        "local_anchor_a_mm": [-80, 0, 0],
+        "local_anchor_b_mm": [0, -25, 0],
+        "axis": [0, 1, 0],
+        "status": "valid"
+      },
+      {
+        "id": "m1-axis",
+        "type": "revolute",
+        "part_a_id": "part-bench",
+        "part_b_id": "m1-input",
+        "local_anchor_a_mm": [-111, 0, 0],
+        "local_anchor_b_mm": [0, -25, 0],
+        "axis": [0, 1, 0],
+        "status": "valid"
+      },
+      {
+        "id": "u2-fixed",
+        "type": "fixed",
+        "part_a_id": "part-bench",
+        "part_b_id": "u2-stator",
+        "local_anchor_a_mm": [30, 25, 0],
+        "local_anchor_b_mm": [0, 0, 0],
+        "status": "valid"
+      },
+      {
+        "id": "u2-feed",
+        "type": "prismatic",
+        "part_a_id": "part-bench",
+        "part_b_id": "part-stage",
+        "local_anchor_a_mm": [130, 25, 0],
+        "local_anchor_b_mm": [0, 0, 0],
+        "axis": [1, 0, 0],
+        "status": "valid"
+      },
+      {
+        "id": "u2-rotation",
+        "type": "revolute",
+        "part_a_id": "part-bench",
+        "part_b_id": "u2-spindle",
+        "local_anchor_a_mm": [90, 25, 0],
+        "local_anchor_b_mm": [0, 0, 0],
+        "axis": [1, 0, 0],
+        "status": "valid"
+      }
+    ],
+    "bom": {
+      "version": "rotary-1",
+      "items": [
+        {
+          "bom_id": "demo-bench",
+          "name": "校准底座",
+          "category": "加工件",
+          "part_number": "SIM-F",
+          "planned_qty": 1,
+          "is_example": true
+        },
+        {
+          "bom_id": "m1-output",
+          "name": "六孔减重输出轮",
+          "category": "加工件",
+          "part_number": "M1-32",
+          "planned_qty": 1,
+          "is_example": true
+        },
+        {
+          "bom_id": "m1-rotor",
+          "name": "微驱主动轮",
+          "category": "加工件",
+          "part_number": "M1-16",
+          "planned_qty": 1,
+          "is_example": true
+        },
+        {
+          "bom_id": "u2-grip",
+          "name": "双带夹座",
+          "category": "加工件",
+          "part_number": "U2-G24",
+          "planned_qty": 2,
+          "is_example": true
+        },
+        {
+          "bom_id": "u2-rod",
+          "name": "等效丝杠轴",
+          "category": "加工件",
+          "part_number": "U2-S10",
+          "planned_qty": 1,
+          "is_example": true
+        }
+      ]
+    },
+    "drive": {
+      "connection_id": "m1-axis",
+      "torque_curve": [[0, 0.001], [185, 0.001], [242, 0]],
+      "direction": 1,
+      "enabled": true,
+      "cutoff_time_s": null
+    },
+    "couplings": [
+      {
+        "id": "m1-reduction",
+        "type": "belt",
+        "connection_a_id": "m1-axis",
+        "connection_b_id": "conn-port",
+        "radius_a_mm": 8,
+        "radius_b_mm": 16,
+        "crossed": false
+      },
+      {
+        "id": "u2-transfer",
+        "type": "gear",
+        "connection_a_id": "conn-port",
+        "connection_b_id": "u2-rotation",
+        "ratio": 1.3125
+      },
+      {
+        "id": "u2-screw",
+        "type": "screw",
+        "connection_a_id": "u2-rotation",
+        "connection_b_id": "u2-feed",
+        "lead_mm_per_rev": 8
+      }
+    ],
+    "loads": [{"connection_id": "u2-feed", "damping_n_s_per_m": 6, "enabled": true}],
+    "springs": [
+      {
+        "id": "u2-upper",
+        "type": "linear",
+        "part_a_id": "u2-stator",
+        "part_b_id": "part-stage",
+        "local_anchor_a_mm": [12, 0, 18],
+        "local_anchor_b_mm": [-12, 0, 18],
+        "stiffness": 125,
+        "damping": 0,
+        "rest_length_mm": 76
+      },
+      {
+        "id": "u2-lower",
+        "type": "linear",
+        "part_a_id": "u2-stator",
+        "part_b_id": "part-stage",
+        "local_anchor_a_mm": [12, 0, -18],
+        "local_anchor_b_mm": [-12, 0, -18],
+        "stiffness": 125,
+        "damping": 0,
+        "rest_length_mm": 76
+      }
+    ]
+  },
+  "simulation": {"solver": "chrono_sparse_qr", "gravity_m_s2": [0, 0, 0], "step_us": 500, "steps": 2000}
+}

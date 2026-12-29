@@ -1,0 +1,74 @@
+{
+  "design": {
+    "mode": "3d",
+    "frame_part_id": "part-bench",
+    "parts": [
+      {
+        "id": "part-bench",
+        "name": "校准底座",
+        "outline_mm": [[-190, -5], [190, -5], [190, 5], [-190, 5]],
+        "cuts_mm": [],
+        "thickness_mm": 90,
+        "density_kg_m3": 7850,
+        "density_source": "sample",
+        "pose": {"position_mm": [0, 0, 0], "rotation_deg": 0},
+        "is_example": true,
+        "bom_id": "demo-bench"
+      },
+      {
+        "id": "part-port",
+        "name": "校准轮",
+        "outline_mm": [[-35, -5], [35, -5], [35, 5], [-35, 5]],
+        "cuts_mm": [],
+        "thickness_mm": 32,
+        "density_kg_m3": 2700,
+        "density_source": "sample",
+        "pose": {"position_mm": [-80, 25, 0], "rotation_deg": 0},
+        "is_example": true,
+        "bom_id": "demo-port"
+      }
+    ],
+    "connections": [
+      {
+        "id": "conn-port",
+        "type": "revolute",
+        "part_a_id": "part-bench",
+        "part_b_id": "part-port",
+        "local_anchor_a_mm": [-80, 0, 0],
+        "local_anchor_b_mm": [0, -25, 0],
+        "axis": [0, 1, 0],
+        "status": "valid"
+      }
+    ],
+    "bom": {
+      "version": "rotary-1",
+      "items": [
+        {
+          "bom_id": "demo-bench",
+          "name": "校准底座",
+          "category": "加工件",
+          "part_number": "SIM-F",
+          "planned_qty": 1,
+          "is_example": true
+        },
+        {
+          "bom_id": "demo-port",
+          "name": "校准轮",
+          "category": "加工件",
+          "part_number": "SIM-V",
+          "planned_qty": 1,
+          "is_example": true
+        }
+      ]
+    },
+    "drive": {
+      "connection_id": "conn-port",
+      "stall_torque_nm": 0.085,
+      "no_load_rpm": 121,
+      "direction": 1,
+      "enabled": true,
+      "cutoff_time_s": null
+    }
+  },
+  "simulation": {"solver": "chrono_sparse_qr", "gravity_m_s2": [0, 0, 0], "step_us": 500, "steps": 2000}
+}

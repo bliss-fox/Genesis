@@ -1,0 +1,9 @@
+{
+  "id": "push",
+  "title": "示例 S3",
+  "parts": ["part-s3-fork", "part-s3-shoe"],
+  "shared_parts": ["part-table"],
+  "take_bom": ["sample-s3-spring"],
+  "leave_bom": ["bom-r3-spring"],
+  "questions": []
+}

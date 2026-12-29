@@ -19,6 +19,7 @@ A drawing starts with two clicks. The same experiment can be questioned again by
 | 画自己的机构 | 空白画布上点一个支点，再点一个端点。按 **F5**。改变力矩或阻尼，再看同一根杆。[怎么接下一根杆](docs/LINKAGE.md#画自己的机构) |
 | 找出改变结论的起点 | 选「换个起点，还摆得到 90° 吗？」。三个固定时段都满足，启动后 1722.8 ms 开始的一段只摆了 64.67°。拖动时间窗，再看「试试示例 → 改稿」。[核对条件](docs/LINKAGE.md#swing) |
 | 交给别人重试 | 在「试读」底部另存所选摆幅问题。对方在连杆画布按 **Ctrl+O** 打开[小问题文件](native/world/examples/ask-swing-picked.json)即可重新求解。若要逐帧核对先前结果，另存[完整读数](docs/LINKAGE.md#revisit)。 |
+| 把另一套机构装到同一个工位 | 从画布点「工位 → 02」。两套传动都摆过 90°，第二套却漏掉一次共读。看第 5、6 行，把同一张光卡右移 0.2 mm，再看第 8、9 行的步长分歧。[试用与复算](docs/STATION.md) |
 
 **Try the timing experiment.** Click twice on the empty canvas and press F5. The second example on the right asks whether a 90° swing survives a change of start time. A saved question can be opened in the drawing canvas or passed to the [local observation tool](docs/LINKAGE_AGENT.md#swing).
 

@@ -1,0 +1,129 @@
+{
+  "design": {
+    "mode": "3d",
+    "frame_part_id": "part-bench",
+    "parts": [
+      {
+        "id": "part-bench",
+        "name": "校准底座",
+        "outline_mm": [[-190, -5], [190, -5], [190, 5], [-190, 5]],
+        "cuts_mm": [],
+        "thickness_mm": 90,
+        "density_kg_m3": 7850,
+        "density_source": "sample",
+        "pose": {"position_mm": [0, 0, 0], "rotation_deg": 0},
+        "is_example": true,
+        "bom_id": "demo-bench"
+      },
+      {
+        "id": "m2-rotor",
+        "name": "三孔钢制主动带轮",
+        "bom_id": "m2-small",
+        "is_example": true,
+        "profile": {"type": "circle", "center_mm": [0, 0], "radius_mm": 20},
+        "features": [
+          {"type": "hole", "center_mm": [0, 0], "radius_mm": 3.5},
+          {"type": "hole", "center_mm": [12.0, 0.0], "radius_mm": 3.5},
+          {"type": "hole", "center_mm": [-6.0, 10.392304845], "radius_mm": 3.5},
+          {"type": "hole", "center_mm": [-6.0, -10.392304845], "radius_mm": 3.5}
+        ],
+        "workplane": {"preset": "xz", "origin_mm": [0, 0, 0]},
+        "thickness_mm": 16,
+        "density_kg_m3": 7850,
+        "density_source": "sample",
+        "pose": {"position_mm": [-155, 25, 0], "rotation_deg": 0}
+      },
+      {
+        "id": "part-port",
+        "name": "六孔铝制惯性带轮",
+        "bom_id": "m2-large",
+        "is_example": true,
+        "profile": {"type": "circle", "center_mm": [0, 0], "radius_mm": 40},
+        "features": [
+          {"type": "hole", "center_mm": [0, 0], "radius_mm": 6},
+          {"type": "hole", "center_mm": [24.0, 0.0], "radius_mm": 8.5},
+          {"type": "hole", "center_mm": [12.0, 20.784609691], "radius_mm": 8.5},
+          {"type": "hole", "center_mm": [-12.0, 20.784609691], "radius_mm": 8.5},
+          {"type": "hole", "center_mm": [-24.0, 0.0], "radius_mm": 8.5},
+          {"type": "hole", "center_mm": [-12.0, -20.784609691], "radius_mm": 8.5},
+          {"type": "hole", "center_mm": [12.0, -20.784609691], "radius_mm": 8.5}
+        ],
+        "workplane": {"preset": "xz", "origin_mm": [0, 0, 0]},
+        "thickness_mm": 16,
+        "density_kg_m3": 2700,
+        "density_source": "sample",
+        "pose": {"position_mm": [-80, 25, 0], "rotation_deg": 0}
+      }
+    ],
+    "connections": [
+      {
+        "id": "m2-input",
+        "type": "revolute",
+        "part_a_id": "part-bench",
+        "part_b_id": "m2-rotor",
+        "local_anchor_a_mm": [-155, 0, 0],
+        "local_anchor_b_mm": [0, -25, 0],
+        "axis": [0, 1, 0],
+        "status": "valid"
+      },
+      {
+        "id": "conn-port",
+        "type": "revolute",
+        "part_a_id": "part-bench",
+        "part_b_id": "part-port",
+        "local_anchor_a_mm": [-80, 0, 0],
+        "local_anchor_b_mm": [0, -25, 0],
+        "axis": [0, 1, 0],
+        "status": "valid"
+      }
+    ],
+    "bom": {
+      "version": "rotary-1",
+      "items": [
+        {
+          "bom_id": "demo-bench",
+          "name": "校准底座",
+          "category": "加工件",
+          "part_number": "SIM-F",
+          "planned_qty": 1,
+          "is_example": true
+        },
+        {
+          "bom_id": "m2-small",
+          "name": "三孔钢制主动带轮",
+          "category": "加工件",
+          "part_number": "M2-01",
+          "planned_qty": 1,
+          "is_example": true
+        },
+        {
+          "bom_id": "m2-large",
+          "name": "六孔铝制惯性带轮",
+          "category": "加工件",
+          "part_number": "M2-02",
+          "planned_qty": 1,
+          "is_example": true
+        }
+      ]
+    },
+    "drive": {
+      "connection_id": "m2-input",
+      "torque_curve": [[0, 0.12], [226, 0.12], [242, 0]],
+      "direction": 1,
+      "enabled": true,
+      "cutoff_time_s": null
+    },
+    "couplings": [
+      {
+        "id": "m2-reduction",
+        "type": "belt",
+        "connection_a_id": "m2-input",
+        "connection_b_id": "conn-port",
+        "radius_a_mm": 20,
+        "radius_b_mm": 40,
+        "crossed": false
+      }
+    ]
+  },
+  "simulation": {"solver": "chrono_sparse_qr", "gravity_m_s2": [0, 0, 0], "step_us": 500, "steps": 2000}
+}

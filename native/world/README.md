@@ -28,6 +28,11 @@
 
 <a id="handoff"></a>
 
+### 独立设备与替换试验
+
+[`include/station.hpp`](include/station.hpp) 提供 `extract_device`、`make_station`、`run_station`、`branch_station` 与只读的记录和采样访问。CLI 使用 `--extract-device`、`--station`、`--station-frames`、`--station-work`。输入仍可直接用连杆草图、装配请求或作品。工位方案和设备按需另存。将完整记录传回本机时从原件复算，对照所有行后再接受。见[操作与格式](../../docs/STATION.md)和[示例输入](examples/station)。
+
+
 ### 工件交接、方案对照与外部复核
 
 下面的命令在仓库根目录执行。所有输入为严格 UTF-8 JSON。参数可以是装配请求或离线作品。下面每个命令都独立重算，重复输入不会复用旧判定。

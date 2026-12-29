@@ -332,6 +332,7 @@ void Client::draw_menu_and_toolbar() {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("试验")) {
+            if (ImGui::MenuItem("我的工位 · 组合与替换...")) open_station();
             if (ImGui::MenuItem("工件交接", nullptr, handoff.open, design && world::view_is_assembly(design)))
                 handoff.open = !handoff.open;
             if (ImGui::MenuItem("交接方案对照...")) handoff_comparison.requested = true;
@@ -520,6 +521,7 @@ void Client::draw_left_outline_and_bom(const json& bom) {
         ImGui::Spacing();
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13f, 0.43f, 0.47f, 1));
         if (ImGui::Button("对照交接方案", full)) handoff_comparison.requested = true;
+        if (ImGui::Button("我的工位 · 组合与替换", full)) open_station();
         ImGui::PopStyleColor();
         ImGui::End();
         return;
@@ -1531,6 +1533,12 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     const float dpi_scale = std::max(1.0f, canvas.GetDPIScaling());
 
     ui_backend.new_frame(phys_w, phys_h);
+
+    if (station.open) {
+        draw_station();
+        ui_backend.render(cmd);
+        return;
+    }
 
     if (linkage.open) {
         draw_linkage();

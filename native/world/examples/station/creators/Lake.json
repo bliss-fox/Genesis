@@ -1,0 +1,29 @@
+{
+  "allow": {"dx_mm": [-2.5, 2.5], "dy_mm": [-2.5, 2.5], "rotate_deg": [-6, 6]},
+  "format": "genesis.device",
+  "format_version": 1,
+  "id": "Lake",
+  "needs_measurement": [
+    "复核折角膜的层间净空、贴合翘曲、走线厚度及相对固定轴的定位误差。",
+    "实测三路光斑的尺寸、遮光对比度、背景杂散光及 20 ms 触发抖动。",
+    "以真实轴肩、垫圈、梳尺齿形和铰链游隙复测三路光程，核实磨损和温漂下的可重复性。"
+  ],
+  "questions": [
+    {
+      "exposure_us": 20000,
+      "guard_mm": 1.25,
+      "id": "LakePhase",
+      "kind": "shadow",
+      "lights_mm": [[-2.7, -4.2], [10.6, 22.4], [18, -9.3]],
+      "max_step_us": 400,
+      "origin_mm": [195, -72],
+      "outline_mm": [[0, -7], [9, 12], [15, -12], [22, -12], [13, 26], [8, 26], [-7, -7]],
+      "part": "$output",
+      "repeats": 5,
+      "until_us": 3900000,
+      "z_mm": [3.4, 3.6]
+    }
+  ],
+  "requires": {"gravity_m_s2": [0, -9.81, 0], "mode": "planar", "output_pivot_mm": [200, -85], "torque_nm": 0.042},
+  "title": "Lake 折角三相位光卡（示例）"
+}

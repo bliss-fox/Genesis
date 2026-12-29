@@ -62,6 +62,15 @@ target_include_directories(viewer_linkage_contract PRIVATE "${CMAKE_CURRENT_SOUR
 target_include_directories(viewer_linkage_contract SYSTEM PRIVATE "${repo}/build/world-deps/Library/include")
 target_link_libraries(viewer_linkage_contract PRIVATE genesis_imgui "${world}/world.lib")
 
+# Same station worker, question form, sample navigation and branch controls as the desktop.
+add_executable(viewer_station_contract tests/station_panel_contract.cpp station_panel.cpp
+    station_examples.cpp station_question.cpp linkage_solids.cpp)
+target_compile_features(viewer_station_contract PRIVATE cxx_std_20)
+target_compile_options(viewer_station_contract PRIVATE /utf-8 /W4 /permissive- /external:anglebrackets /external:W0)
+target_include_directories(viewer_station_contract PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${repo}/native/world/include")
+target_include_directories(viewer_station_contract SYSTEM PRIVATE "${repo}/build/world-deps/Library/include")
+target_link_libraries(viewer_station_contract PRIVATE genesis_imgui "${world}/world.lib")
+
 # Stage 4 headless contract verifying DPAPI/WinCred encrypted secret store, redaction,
 # canonical endpoint binding, and OpenAI Chat Completions / Responses payload parsing.
 add_executable(world_ai_security_contract
@@ -117,6 +126,17 @@ configure_file("${deps}/${cjk_font}" "${out}/fonts/${cjk_font}" COPYONLY)
 string(APPEND manifest "{\"fonts/${cjk_font}\", ${cjk_font_size}},\n")
 file(CONFIGURE OUTPUT runtime_files.inc CONTENT "${manifest}")
 configure_file(cases/start.json "${out}/start.json" COPYONLY)
+foreach(device IN ITEMS source-a source-b source-k target target-relative card changes
+        creators/Amber creators/Fern creators/Iris creators/Pearl creators/Elm creators/Jade
+        creators/Mica creators/Opal creators/Noon creators/Noon-clock creators/Dusk
+        creators/Lake creators/Lake-clock creators/Blue creators/Blue-clock creators/Blue-entry
+        creators/Blue-complete creators/Jade-99 creators/Mica-S7 creators/Blue-print
+        extract/S2-R1 extract/S3-R3 extract/bench extract/S2.selection extract/R1.selection
+        extract/S3.selection extract/R3.selection extract/J1 extract/J5 extract/orders
+        extract/M1-U2 extract/U2.selection extract/M2-free extract/M0-free)
+    configure_file("${repo}/native/world/examples/station/${device}.json"
+                   "${out}/examples/station/${device}.json" COPYONLY)
+endforeach()
 foreach(example IN ITEMS linkage-ink linkage-start linkage-branch linkage-measure linkage-probe linkage-stroke linkage-slide
         linkage-relay linkage-route linkage-quick linkage-echo linkage-window linkage-next linkage-bored
         linkage-swing linkage-swing-revised linkage-swing-window ask-swing-picked

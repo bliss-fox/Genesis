@@ -1,0 +1,61 @@
+{
+  "format": "genesis.device",
+  "format_version": 1,
+  "id": "clock-Noon",
+  "title": "固定周期复核（示例）",
+  "questions": [
+    {
+      "id": "Noon-2-free",
+      "kind": "clock",
+      "signals": [{"device": "Noon", "question": "Phase", "channel": "2"}],
+      "mode": "total",
+      "period_us": 20000,
+      "exposure_us": 20000,
+      "padding_us": 0,
+      "phase_us": "any",
+      "repeats": 5,
+      "until_us": 3900000,
+      "max_step_us": 400
+    },
+    {
+      "id": "Noon-2-zero",
+      "kind": "clock",
+      "signals": [{"device": "Noon", "question": "Phase", "channel": "2"}],
+      "mode": "total",
+      "period_us": 20000,
+      "exposure_us": 20000,
+      "padding_us": 0,
+      "phase_us": 0,
+      "repeats": 5,
+      "until_us": 3900000,
+      "max_step_us": 400
+    },
+    {
+      "id": "Noon-2-padded",
+      "kind": "clock",
+      "signals": [{"device": "Noon", "question": "Phase", "channel": "2"}],
+      "mode": "total",
+      "period_us": 20000,
+      "exposure_us": 20000,
+      "padding_us": 400,
+      "phase_us": "any",
+      "repeats": 5,
+      "until_us": 3900000,
+      "max_step_us": 400
+    },
+    {
+      "id": "Noon-2-burst",
+      "kind": "clock",
+      "signals": [{"device": "Noon", "question": "Phase", "channel": "2"}],
+      "mode": "consecutive",
+      "period_us": 20000,
+      "exposure_us": 20000,
+      "padding_us": 400,
+      "phase_us": "any",
+      "repeats": 5,
+      "until_us": 3900000,
+      "max_step_us": 400
+    }
+  ],
+  "needs_measurement": ["相机起相、读出死时、运动模糊和记录时刻之间的遮挡仍待实测"]
+}

@@ -1,0 +1,25 @@
+{
+  "format": "genesis.device",
+  "format_version": 1,
+  "id": "Blue",
+  "title": "双点读数校时片（示例）",
+  "requires": {"mode": "planar", "output_pivot_mm": [200, -85], "gravity_m_s2": [0, -9.81, 0], "torque_nm": 0.042},
+  "allow": {"dx_mm": [-2, 2], "dy_mm": [-2, 2], "rotate_deg": [-4, 4]},
+  "questions": [
+    {
+      "id": "Pair",
+      "kind": "shadow",
+      "part": "$output",
+      "origin_mm": [200, -85],
+      "outline_mm": [[-13, 3], [-5, 3], [-5, 7], [5, 7], [5, 3], [16, 3], [16, 13], [-13, 13]],
+      "lights_mm": [[-8.75, 5.75], [12.75, 8]],
+      "z_mm": [3.4, 3.6],
+      "guard_mm": 1.25,
+      "exposure_us": 20000,
+      "repeats": 5,
+      "until_us": 3900000,
+      "max_step_us": 400
+    }
+  ],
+  "needs_measurement": ["实测雾散、环境阈值、膜与引线净空，核对时钟相位和整机安装误差。"]
+}

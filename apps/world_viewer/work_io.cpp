@@ -76,7 +76,9 @@ std::string Client::part_thickness_source_for(const std::string& pid, size_t geo
 void Client::update_window_title() {
     if (!main_hwnd) return;
     std::wstring title;
-    if (linkage.open) {
+    if (station.open) {
+        title = L"Genesis    /    我的工位";
+    } else if (linkage.open) {
         title = L"Genesis    /    连杆草图";
     } else if (sample_mode) {
         title = L"Genesis    /    重力试验台     ·     示例     |     Wicked Engine    DX12";
@@ -278,7 +280,9 @@ bool Client::open_work_from_path(const fs::path& file_path, bool startup, bool i
             if (bundled && (bom.at("project").at("total_kind_count") != 0 ||
                             bom.at("example").at("total_instance_count") != world::view_part_count(loaded.view)))
                 throw std::invalid_argument("示例须在同版 BOM 中单独标记全部实例");
-            loaded.meta.work_id = (generated ? "linkage-" : "handoff-") + make_fresh_session_id();
+            const bool from_station = generated && station.book && station.trial().view == generated;
+            const auto prefix = from_station ? "station-" : generated ? "linkage-" : "handoff-";
+            loaded.meta.work_id = prefix + make_fresh_session_id();
             loaded.meta.origin = bundled ? "sample_derived" : world::view_work_origin(loaded.view);
             loaded.meta.issued_part_ids = world::view_issued_part_ids(loaded.view);
             loaded.meta.issued_connection_ids = world::view_issued_connection_ids(loaded.view);
@@ -711,7 +715,10 @@ void Client::request_new_part(HWND h) {
 
 void Client::request_close_window(HWND h, const char* reason) {
     if (!unsaved_prompt_active() && !unsaved_guard.saving) {
+        if (!confirm_station_replace()) return;
         if (!confirm_linkage_replace()) return;
+        station.cancel();
+        station.open = false;
         linkage.cancel();
         if (linkage.open) {
             linkage.open = false;
@@ -731,6 +738,9 @@ void Client::execute_guard_action(HWND h, GuardAction action) {
         break;
     case GuardAction::open_linkage_copy:
         if (linkage.prepared) open_work_from_path({}, false, true, linkage.prepared);
+        break;
+    case GuardAction::open_station_copy:
+        if (station.book) open_work_from_path({}, false, true, station.trial().view);
         break;
     case GuardAction::open_handoff_copy: {
         const bool replay = bool(pending_copy.plan);

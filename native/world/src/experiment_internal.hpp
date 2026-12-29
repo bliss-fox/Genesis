@@ -123,6 +123,7 @@ json compute_assembly_bom(const json& design, std::size_t revision, const std::s
 Hinge parse_hinge(const json& h, const Part& part, const Vec3& origin_mm);
 Simulation parse_simulation(const json& s);
 std::string fingerprint(const json& obj);
+json inspect_placed_pair(const Part& a, const Part& b);
 Vec3 world_position(Vec3 local_m, const Vec3& origin_mm);
 json serialize(const Snapshot& s, const Vec3& origin_mm);
 std::int64_t observation_count(std::int64_t end_ns, int hz);

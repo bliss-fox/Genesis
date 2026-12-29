@@ -1,0 +1,120 @@
+{
+  "format": "genesis.device",
+  "format_version": 1,
+  "id": "Mica",
+  "title": "Mica 双工位往返比对梳尺（示例）",
+  "requires": {"mode": "planar", "output_pivot_mm": [200, -85], "gravity_m_s2": [0, -9.81, 0], "torque_nm": 0.042},
+  "hardware": {
+    "parts": [
+      {
+        "id": "mica-comb",
+        "name": "配平双梳尺（示例）",
+        "bom_id": "mica-item-01",
+        "part_number": "MICA-01",
+        "category": "加工件",
+        "is_example": true,
+        "outline_mm": [
+          [-18, -50],
+          [-14, -50],
+          [-14, -42],
+          [-10, -42],
+          [-10, -50],
+          [-6, -50],
+          [-6, -42],
+          [-2, -42],
+          [-2, -50],
+          [2, -50],
+          [2, -42],
+          [6, -42],
+          [6, -50],
+          [10, -50],
+          [10, -42],
+          [14, -42],
+          [14, -50],
+          [18, -50],
+          [18, -36],
+          [8, -26],
+          [8, 26],
+          [18, 36],
+          [18, 49.5],
+          [14, 49.5],
+          [14, 42],
+          [10, 42],
+          [10, 49.5],
+          [6, 49.5],
+          [6, 42],
+          [2, 42],
+          [2, 49.5],
+          [-2, 49.5],
+          [-2, 42],
+          [-6, 42],
+          [-6, 49.5],
+          [-10, 49.5],
+          [-10, 42],
+          [-14, 42],
+          [-14, 49.5],
+          [-18, 49.5],
+          [-18, 36],
+          [-8, 26],
+          [-8, -26],
+          [-18, -36]
+        ],
+        "cuts_mm": [],
+        "thickness_mm": 1.5,
+        "density_kg_m3": 2700,
+        "density_source": "均质铝板示例假定值，实物待称量",
+        "pose": {"position_mm": [0, 0, 0], "rotation_deg": 0},
+        "features": [{"type": "hole", "center_mm": [0, 0], "radius_mm": 4}]
+      }
+    ],
+    "bom_items": [
+      {
+        "bom_id": "mica-item-01",
+        "name": "配平双梳尺（示例）",
+        "part_number": "MICA-01",
+        "category": "加工件",
+        "is_example": true,
+        "planned_qty": 1
+      }
+    ]
+  },
+  "mount": {"kind": "output_bore", "anchor_mm": [0, 0], "face": "front", "gap_mm": 1, "pin_diameter_mm": 8},
+  "questions": [
+    {
+      "id": "alternating-scans",
+      "kind": "bands",
+      "part": "mica-comb",
+      "point_mm": [0, -46],
+      "centres_mm": [180, 232],
+      "half_width_mm": 8,
+      "reference": "world",
+      "dwell_us": 64000,
+      "min_visits": 5,
+      "read_tilt_deg": 3,
+      "limit_tilt_deg": 5,
+      "until_us": 3900000,
+      "max_step_us": 400
+    },
+    {
+      "id": "sync",
+      "kind": "arrival",
+      "part": "mica-comb",
+      "at_x_mm": 206,
+      "time_us": [200000, 360000],
+      "vx_mm_s": [115, 205]
+    },
+    {
+      "id": "view-height",
+      "kind": "window",
+      "part": "mica-comb",
+      "reference": "world",
+      "time_us": [0, 3900000],
+      "y_mm": [-52, -20]
+    }
+  ],
+  "needs_measurement": [
+    "量测齿距、平面度、孔心偏差、实物质量和偏心量，复核去毛刺后配平。",
+    "核实安装轴肩、主机连杆共孔及磨损间隙，测试铰链摩擦、气流和起动姿态引起的摆动。",
+    "复核实际背光视场、动态曝光模糊、时钟同步和两机节距读数偏差。"
+  ]
+}

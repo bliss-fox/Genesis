@@ -12,6 +12,7 @@
 #include "ui_stage4.hpp"
 #include "ui_handoff.hpp"
 #include "ui_linkage.hpp"
+#include "ui_station.hpp"
 #include <map>
 #include <unordered_map>
 
@@ -57,6 +58,17 @@ class Client final : public wi::Application {
     ui::ComparisonWindow handoff_comparison;
     ui::HandoffCopy pending_copy;
     ui::LinkagePanel linkage;
+    ui::StationPanel station;
+    void open_station();
+    void draw_station();
+    void draw_station_devices();
+    void draw_station_selection();
+    void draw_station_question();
+    void station_branch(const char* operation, json payload, const std::string& reason);
+    bool save_station();
+    bool confirm_station_replace();
+    bool station_export(const json& doc, const wchar_t* name);
+    json station_source() const;
     bool quick_drawing = true;
     bool draw_first_sheet();
     void open_linkage();

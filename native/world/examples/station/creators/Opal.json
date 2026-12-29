@@ -1,0 +1,93 @@
+{
+  "format": "genesis.device",
+  "format_version": 1,
+  "id": "Opal",
+  "title": "双视场水平读数校验片（示例）",
+  "requires": {"mode": "planar", "output_pivot_mm": [200, -85], "gravity_m_s2": [0, -9.81, 0], "torque_nm": 0.042},
+  "hardware": {
+    "parts": [
+      {
+        "id": "opal-vane",
+        "bom_id": "opal-01",
+        "name": "双视场水平读数校验片",
+        "part_number": "OPL-01",
+        "category": "加工件",
+        "is_example": true,
+        "outline_mm": [
+          [-17, 330],
+          [-21, 326],
+          [-21, 314],
+          [-17, 310],
+          [-7, 310],
+          [-4, 305],
+          [-4, 15],
+          [-9, 6],
+          [-9, -6],
+          [-4, -15],
+          [-4, -515],
+          [-7, -520],
+          [-17, -520],
+          [-21, -524],
+          [-21, -536],
+          [-17, -540],
+          [17, -540],
+          [21, -536],
+          [21, -524],
+          [17, -520],
+          [7, -520],
+          [4, -515],
+          [4, -15],
+          [9, -6],
+          [9, 6],
+          [4, 15],
+          [4, 305],
+          [7, 310],
+          [17, 310],
+          [21, 314],
+          [21, 326],
+          [17, 330]
+        ],
+        "cuts_mm": [],
+        "thickness_mm": 0.3,
+        "density_kg_m3": 2700,
+        "density_source": "示例铝板设计名义值，沿用参考稿密度，实料待测",
+        "pose": {"position_mm": [0, 0, 0], "rotation_deg": 0},
+        "features": [{"type": "hole", "center_mm": [0, 0], "radius_mm": 4}]
+      }
+    ],
+    "bom_items": [
+      {
+        "bom_id": "opal-01",
+        "name": "双视场水平读数校验片",
+        "part_number": "OPL-01",
+        "category": "加工件",
+        "is_example": true,
+        "planned_qty": 1
+      }
+    ]
+  },
+  "mount": {"kind": "output_bore", "anchor_mm": [0, 0], "face": "front", "gap_mm": 1, "pin_diameter_mm": 8},
+  "questions": [
+    {
+      "id": "opal-fields",
+      "kind": "bands",
+      "part": "opal-vane",
+      "point_mm": [-10.8, -530],
+      "centres_mm": [164, 245],
+      "half_width_mm": 5,
+      "reference": "world",
+      "dwell_us": 100000,
+      "min_visits": 2,
+      "read_tilt_deg": 8,
+      "limit_tilt_deg": 18,
+      "until_us": 3900000,
+      "max_step_us": 400
+    }
+  ],
+  "needs_measurement": [
+    "核对实际板厚、密度、质心和孔配合，测量销摩擦与轴向窜动。",
+    "在正面标出局部 (-10.8,-530) mm 处长 8 mm 的水平细线，实测标记可见性、像差、视场高度和连续采样。",
+    "检查真实装配的销、挡圈、垫片与邻件在整段运动中的间隙。",
+    "870 mm 长、0.30 mm 厚的薄片按刚体处理，须实测上臂稳定性、挠曲、振动、阻力和周边净空。"
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "id": "receiver",
+  "title": "示例 R3",
+  "parts": ["part-r3-shoe"],
+  "shared_parts": ["part-table"],
+  "take_bom": ["bom-r3-spring"],
+  "leave_bom": ["sample-s3-spring"],
+  "questions": [
+    {
+      "kind": "arrival",
+      "id": "arrival",
+      "part": "part-payload",
+      "at_x_mm": 60,
+      "time_us": [450000, 850000],
+      "vx_mm_s": [115, 220]
+    },
+    {
+      "kind": "window",
+      "id": "parking",
+      "part": "part-payload",
+      "time_us": [1300000, 1500000],
+      "reference": "world",
+      "x_mm": [105, 117],
+      "y_mm": [19, 21.5],
+      "z_mm": [-1, 1],
+      "max_speed_mm_s": 5
+    }
+  ]
+}

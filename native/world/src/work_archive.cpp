@@ -1,6 +1,7 @@
 // work_archive.cpp - genesis.work archive save / load and integrity checks.
 // Split mechanically from experiment.cpp at aaad711 (ADR-022); bodies unchanged.
 #include "experiment_internal.hpp"
+#include "station.hpp"
 
 namespace world {
 namespace {
@@ -407,7 +408,8 @@ json serialize_work_archive(const View& view, const std::string& work_id,
     return doc;
 }
 
-static void write_atomic(const std::filesystem::path& path, const json& doc, bool fail_before_replace) {
+static void write_atomic(const std::filesystem::path& path, const json& doc, bool fail_before_replace,
+                         bool new_only = false) {
     if (path.empty()) throw std::invalid_argument("保存路径不能为空");
     const std::string payload = doc.dump(2) + "\n";
     // Self-verify strict JSON roundtrip before writing to disk.
@@ -458,6 +460,14 @@ static void write_atomic(const std::filesystem::path& path, const json& doc, boo
         throw std::runtime_error("simulated save failure before atomic replace");
     }
 
+    if (new_only) {
+        if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
+            const auto err = GetLastError();
+            cleanup_tmp();
+            throw std::runtime_error("请为工位文件选择新路径，未覆盖已有文件 " + win32_error_message(err));
+        }
+        return;
+    }
     const DWORD attrs = GetFileAttributesW(path.c_str());
     bool replaced = false;
     if (attrs != INVALID_FILE_ATTRIBUTES) {
@@ -492,6 +502,10 @@ void save_work_archive(const std::filesystem::path& path, const View& view,
 
 void save_json_document_atomic(const std::filesystem::path& path, const json& doc) {
     write_atomic(path, doc, false);
+}
+
+void save_new_station_document(const std::filesystem::path& path, const json& doc) {
+    write_atomic(path, doc, false, true);
 }
 
 bool is_work_archive_json(const json& doc) {

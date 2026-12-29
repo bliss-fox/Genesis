@@ -1,0 +1,84 @@
+{
+  "format": "genesis.device",
+  "format_version": 1,
+  "requires": {
+    "mode": "planar",
+    "output_pivot_mm": [
+      200,
+      -85
+    ],
+    "gravity_m_s2": [
+      0,
+      -9.81,
+      0
+    ],
+    "torque_nm": 0.042
+  },
+  "id": "T",
+  "title": "三点光卡（示例）",
+  "allow": {
+    "rotate_deg": [
+      -180,
+      180
+    ],
+    "dx_mm": [
+      -20,
+      20
+    ]
+  },
+  "questions": [
+    {
+      "id": "mask",
+      "kind": "shadow",
+      "part": "$output",
+      "origin_mm": [
+        200,
+        -85
+      ],
+      "outline_mm": [
+        [
+          -25,
+          35
+        ],
+        [
+          -25,
+          47
+        ],
+        [
+          30,
+          47
+        ],
+        [
+          30,
+          35
+        ]
+      ],
+      "lights_mm": [
+        [
+          22,
+          38.1051177665153
+        ],
+        [
+          0,
+          44
+        ],
+        [
+          -22,
+          38.105117766515306
+        ]
+      ],
+      "z_mm": [
+        3.4,
+        3.6
+      ],
+      "guard_mm": 1.5,
+      "exposure_us": 10000,
+      "repeats": 2,
+      "until_us": 3900000,
+      "max_step_us": 400
+    }
+  ],
+  "needs_measurement": [
+    "光强、噪声与实际解码"
+  ]
+}

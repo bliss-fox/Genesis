@@ -9,6 +9,8 @@
 #include "document.hpp"
 #include "experiment.hpp"
 #include "linkage.hpp"
+#include "station.hpp"
+#include <charconv>
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <fstream>
@@ -81,6 +83,94 @@ std::string wide_to_utf8(std::wstring_view w) {
     return out;
 }
 
+std::size_t row_number(const wchar_t* arg) {
+    std::size_t index{};
+    auto value = wide_to_utf8(arg);
+    const auto end = value.data()+value.size();
+    const auto parsed = std::from_chars(value.data(),end,index);
+    if (parsed.ec != std::errc{} || parsed.ptr != end) throw std::invalid_argument("需要非负整数行号");
+    return index;
+}
+
+json station_command(int argc, wchar_t** argv) {
+    const std::wstring_view cmd = argv[1];
+    const auto read = [](const wchar_t* arg) { return world::parse_strict_json(read_input_arg(arg)); };
+    if (cmd == L"--extract-device") {
+        if (argc != 4) throw std::invalid_argument("--extract-device <source> <selection>");
+        return world::extract_device(read(argv[2]),read(argv[3]));
+    }
+    if (cmd == L"--station-work" || cmd == L"--station-frames") {
+        if (argc != (cmd == L"--station-work" ? 5 : 4))
+            throw std::invalid_argument("--station-work <station> <row> <new-work-id> | --station-frames <station> <row>");
+        const auto station = world::run_station(read(argv[2]));
+        const auto row = row_number(argv[3]);
+        const auto& trial = world::station_trial(station,row);
+        if (cmd == L"--station-work") {
+            const auto id = wide_to_utf8(argv[4]);
+            if (id.empty() || id.find_first_of("<>:\"/\\|?*") != std::string::npos ||
+                (trial.source.contains("work_id") && trial.source.at("work_id") == id))
+                throw std::invalid_argument("需要独立的新作品编号");
+            return world::serialize_work_archive(trial.view,id,"station-copy");
+        }
+        if (!trial.frames) throw std::invalid_argument("没有可读的完整轨迹");
+        json frames = json::array();
+        for (const auto& f : *trial.frames) {
+            json bodies = json::object();
+            for (const auto& b : f.bodies)
+                bodies[b.part_id] = {{"com_m",b.com_m},{"rotation_wxyz",b.rotation_wxyz},{"velocity_m_s",b.velocity_m_s}};
+            frames.push_back({{"time_us",f.time_ns/1000},{"bodies",std::move(bodies)}});
+        }
+        return {{"format","genesis.station.frames"},{"format_version",1},
+                {"experiment",world::view_input(trial.view)},{"row",world::station_record(station).at("rows").at(row)},
+                {"samples",std::move(frames)}};
+    }
+    if (argc < 3) throw std::invalid_argument("--station <source | station | record>");
+    auto doc = read(argv[2]);
+    json devices = json::array(), changes = json::array();
+    int index = 3;
+    auto next = [&]() {
+        if (index >= argc) throw std::invalid_argument("缺少工位参数");
+        return argv[index++];
+    };
+    while (index < argc) {
+        const std::wstring_view flag = next();
+        if (flag == L"--device") devices.push_back(read(next()));
+        else if (flag == L"--change") {
+            const auto more = read(next());
+            if (more.is_array()) for (const auto& item : more) changes.push_back(item);
+            else changes.push_back(more);
+        } else if (flag == L"--from") {
+            json edit{{"from",row_number(next())}};
+            const std::wstring_view action = next();
+            if (action == L"--source") edit["source"] = read(next());
+            else if (action == L"--step-us") edit["step_us"] = world::parse_strict_json(wide_to_utf8(next()));
+            else if (action == L"--install") edit["install"] = read(next());
+            else if (action == L"--remove") edit["remove"] = wide_to_utf8(next());
+            else if (action == L"--swap") {
+                const auto id = wide_to_utf8(next());
+                edit["swap"] = {{"id",id},{"device",read(next())}};
+            } else if (action == L"--adjust") {
+                const auto id = wide_to_utf8(next());
+                const auto key = wide_to_utf8(next());
+                const auto value = wide_to_utf8(next());
+                edit["adjust"] = {{"id",id},{key,key == "face" ? json(value) : world::parse_strict_json(value)}};
+            } else throw std::invalid_argument("--from <row> needs --source, --step-us, --install, --swap, --remove or --adjust");
+            edit["reason"] = wide_to_utf8(action.substr(2));
+            if (index < argc && std::wstring_view(argv[index]) == L"--reason") {
+                ++index;
+                edit["reason"] = wide_to_utf8(next());
+            }
+            changes.push_back(std::move(edit));
+        } else throw std::invalid_argument("未知工位选项");
+    }
+    if (doc.value("format","") == "genesis.station" || doc.value("format","") == "genesis.station.record") {
+        if (!devices.empty()) throw std::invalid_argument("请用 --from 行号 --install 文件 在已有工位上增设设备");
+    } else doc = world::make_station(doc,devices);
+    auto book = world::run_station(doc);
+    for (const auto& edit : changes) book = world::branch_station(book,edit);
+    return world::station_record(book);
+}
+
 void ensure_runtime_loaded() {
     // Only load the build's adjacent native libraries and system dependencies.
     if (!LoadLibraryExW(L"world.dll", nullptr,
@@ -111,6 +201,11 @@ int wmain(int argc, wchar_t** argv) {
                 "usage: world_release [--assembly] <experiment.json | -> | "
                 "--import-step <file.step> [--density <kg/m3>] [--density-source <str>] [--out-design <out.json>] | "
                 "--check-interference <in.json | -> | "
+                "--extract-device <source> <selection> [--out new.json] | "
+                "--station <source | station | record> [--device device.json ...] [--change edits.json] "
+                "[--from row (--source file | --step-us n | --install file | --swap id file | --remove id | --adjust id key value) "
+                "[--reason text]] [--out new.json] | "
+                "--station-work <station> <row> <work-id> | --station-frames <station> <row> | "
                 "--export-step <in.json> <out.step> | --export-gltf <in.json> <out.glb|out.gltf> | "
                 "--export-stl <in.json> <out.stl> [--ascii] | --compile-part <part.json> | "
                 "--save-work <in.json> <out.json> [--work-id <id>] | --load-work <work.json> | "
@@ -125,7 +220,15 @@ int wmain(int argc, wchar_t** argv) {
         ensure_runtime_loaded();
 
         const std::wstring_view cmd = argv[1];
-        if (cmd == L"--import-step") {
+        if (cmd == L"--station" || cmd == L"--extract-device" ||
+            cmd == L"--station-work" || cmd == L"--station-frames") {
+            const bool write = argc >= 5 && std::wstring_view(argv[argc-2]) == L"--out";
+            result = station_command(argc-(write ? 2 : 0),argv);
+            if (write) {
+                world::save_new_station_document(argv[argc-1],result);
+                result = {{"ok",true},{"format",result.at("format")}};
+            }
+        } else if (cmd == L"--import-step") {
             if (argc < 3) throw std::invalid_argument("--import-step requires <file.step>");
             const std::filesystem::path step_path(argv[2]);
             world::CadImportOptions opts{};
@@ -375,6 +478,8 @@ int wmain(int argc, wchar_t** argv) {
                   {"trajectory", {{"status", "incomplete"}}},
                   {"diagnostic", error.what()}};
         if (argc > 1 && (std::wstring_view(argv[1]) == L"--check-interference" ||
+                         std::wstring_view(argv[1]).starts_with(L"--station") ||
+                         std::wstring_view(argv[1]) == L"--extract-device" ||
                          std::wstring_view(argv[1]) == L"--linkage" ||
                          std::wstring_view(argv[1]) == L"--revisit-linkage" ||
                          std::wstring_view(argv[1]) == L"--challenge-linkage" ||
