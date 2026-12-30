@@ -1,32 +1,49 @@
 # Genesis
 
-**以物理规律为基础的工程探索平台 · A physics sandbox for engineering and invention**<br>
-C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0.72.156 (DX12) · Dear ImGui + ImPlot
+**[⬇ 下载 Windows 试玩包 · Download for Windows x64](https://github.com/bliss-fox/Genesis/releases/download/playtest-2026.12.30/Genesis-Maker-Candy.zip)** · ZIP 75.4 MB
 
-**机器已经照你的意思做到了。你还想改哪里？**<br>
-*Your machine just did what you asked. What would you change next?*
+Genesis is a mechanical sandbox. Build a candy dispenser or draw with gears.<br>
+Genesis 是一款机械沙盒。你可以搭一台糖果机，也可以用齿轮画花。
 
-我想让人从空白工作台出发，亲手造出引擎开发者从未预设的机器——移动一个支点、改变零件尺寸、增加约束或调整负载，都由真实几何与多体物理给出诚实反馈。
+Extract the ZIP to a writable folder, open `Genesis.exe` and press **F5**.<br>
+完整解压到可写目录，双击 `Genesis.exe`，点橙色的「发一颗」或按 **F5**。
 
-A drawing starts with two clicks. The same experiment can be questioned again by another person or a local agent. The original goal stays visible when a new observation changes what you want to build.
+<table>
+<tr>
+<td width="50%" align="center"><strong>糖果机 · Candy dispenser</strong><br>
+<img src="docs/screenshots/candy-dispenser.png" alt="糖果机的橙色启动按钮、弹簧推头和接糖杯 / Candy dispenser with a spring launcher and a cup"></td>
+<td width="50%" align="center"><strong>力矩对照 · Full vs. 75% torque</strong><br>
+<img src="docs/screenshots/torque-comparison.png" alt="同一时刻，两档力矩下的按压次数和齿位 / Press counts and rack positions at two motor torques"></td>
+</tr>
+<tr>
+<td width="50%" align="center"><strong>行星绘图机 · Draw with gears</strong><br>
+<img src="docs/screenshots/drawing-wheel.png" alt="齿轮带动三支笔画出彩色花纹 / Three pens tracing a flower as the gear turns"></td>
+<td width="50%" align="center"><strong>机械燕 · Mechanical swallow</strong><br>
+<img src="docs/screenshots/mechanical-swallow.png" alt="齿轮和连杆带动机械燕展开双翼 / Gears and connecting rods lifting the swallow’s wings"></td>
+</tr>
+</table>
+
+<sub>实机截图 · In-game screenshots · [试玩版发行说明 / Release notes](https://github.com/bliss-fox/Genesis/releases/tag/playtest-2026.12.30)</sub>
+
+**运行环境 · Requirements**　Windows x64 · AVX · DirectX 12 · Visual C++ x64 Runtime · 简体中文界面 / Chinese UI
 
 [自由造物台 / Maker](docs/MAKER.md) · [构建并启动 / Build and run](#run) · [创作画布 / Creative canvas](docs/STUDIO.md) · [画自己的机构 / Draw a mechanism](docs/LINKAGE.md) · [产品方向 / Product decisions](docs/ROADMAP.md#first-user)
 
 ## 第一次打开 · First session
 
-Open **Genesis.exe** and press the orange button on the board. Will you get a sweet if the motor has no power?<br>
-打开 **Genesis.exe**，按台面上的橙色按钮。电机不通电，你还能拿到糖吗？<br>
-Scrub the two runs together, change a spring or move the cup, then press **F5**.<br>
-拖动时间轴同时看两轮，改一根弹簧或挪一挪杯子，再按 **F5**。<br>
-Save a version, add a counter, or make up a rule for someone else to try.<br>
-用「留一版」保存作品，接一只计数器，或在「我的规矩」里给别人留个挑战。<br>
-Choose **New** to try the counter, the last candy challenge or a blank board, and press **M** to reuse your own mechanism.<br>
-「新建」里可以选「数到几才发糖」「最后一颗糖」或空白底板，按 **M** 复用自己的组件。
+**Will the machine dispense candy with the motor off?** Drag the timeline to compare both runs. Move a spring anchor and press **F5** to try again.<br>
+**电机断电，糖还会跑出来吗？** 拖动时间轴，对照通电和断电的两次回放。挪动弹簧挂点，按 **F5** 再试一次。
+
+**Can it wait for the fourth press?** Open **新建 → 数到几才发糖**, press **F5**, then try **过程 → 75%**. Does each press still advance the rack by one tooth?<br>
+**能等到第四下才发糖吗？** 选「新建 → 数到几才发糖」，按 **F5**，再点「过程 → 75%」。每按一下，棘条还会刚好走一齿吗？
+
+**What would you change next?** Save a version with **留一版** or set a challenge with **我的规矩**. Open **新建** to try **最后一颗糖** or start from a blank board. Press **M** to reuse a mechanism.<br>
+**机器已经照你的意思做到了。你还想改哪里？** 点「留一版」保存作品，或在「我的规矩」里给别人留个挑战。打开「新建」试试「最后一颗糖」，也可以从空白底板开始，按 **M** 复用自己的组件。
 
 ### Drawing workshop · 原创作工坊
 
-Press **F9** or launch with `--studio` to return to the drawing wheel.<br>
-按 **F9** 或用 `--studio` 启动，回到行星绘图机。<br>
+Press **F9** or launch with `--studio` to draw with gears. In the workshop, press **8** to try the mechanical swallow.<br>
+按 **F9** 或用 `--studio` 启动，进入行星绘图机。在工坊里按 **8**，试试让机械燕振翅。<br>
 Press **F3** for [小齿, your workshop companion](docs/STUDIO.md#companion). Select the ten-gear example or press **9**, **0** or **Shift+9** to compare six sliders driven by one motor.<br>
 按 **F3** 叫出创作伙伴小齿。点「十轮双分流」或按 **9**、**0**、**Shift+9** 试试[四种六联机](docs/STUDIO.md#multicrank)，比较同一台电机带动的六路滑块。<br>
 Use **F1** to reverse the drag axes, or press **F2** to look around without dragging. Click or press **Esc** to release the mouse.<br>
@@ -123,6 +140,8 @@ The workshop renders the local geometry and recorded poses. The engine is a spat
 ---
 
 ## 核心架构 · Architecture
+
+C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0.72.156 (DX12) · Dear ImGui + ImPlot
 
 ```mermaid
 flowchart LR
