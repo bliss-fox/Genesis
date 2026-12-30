@@ -3,8 +3,7 @@
 #include <misc/cpp/imgui_stdlib.h>
 
 namespace genesis::maker {
-namespace {
-bool value(const char* name,double& v,double low,double high,double sensitivity,const char* fmt="%.1f") {
+bool value(const char* name,double& v,double low,double high,double sensitivity,const char* fmt) {
     ImGui::PushID(name);
     const float u=ImGui::GetFontSize();
     const float width=ImGui::GetContentRegionAvail().x;
@@ -26,6 +25,7 @@ bool value(const char* name,double& v,double low,double high,double sensitivity,
     ImGui::PopID();
     return old!=v;
 }
+namespace {
 bool fold(const char* label,bool initial=false) {
     return ImGui::CollapsingHeader(label,initial?ImGuiTreeNodeFlags_DefaultOpen:0);
 }
@@ -35,13 +35,6 @@ void label_value(const std::string& left,const std::string& right,ImVec4 color=f
     const float edge=ImGui::GetCursorPosX()+ImGui::GetContentRegionAvail().x;
     if (edge-width>ImGui::GetCursorPosX()) ImGui::SetCursorPosX(edge-width);
     text(right,color);
-}
-std::string direction(double deg) {
-    if (deg==0) return "向右";
-    if (deg==90) return "向上";
-    if (deg==-90) return "向下";
-    if (std::abs(deg)==180) return "向左";
-    return std::format("沿 {:.1f}°",deg);
 }
 void retention(Desk& desk,Plan& plan,Piece& body) {
     auto& h=body.hold;
@@ -104,137 +97,6 @@ void retention(Desk& desk,Plan& plan,Piece& body) {
     ImGui::PopID();
 }
 } // namespace
-
-void Desk::run_summary() {
-    const auto& p=plan();
-    const auto t=p.find(p.goal.id);
-    const auto valid=sample()!=nullptr;
-    const auto u=area.em;
-    const std::string headline=t?std::format("让{}{}移动 {:g} mm",t->name,direction(p.goal.angle),p.goal.travel):"自由搭建";
-    if (trial) {
-        title(comparing?"正在对照":verifying?"正在复核":"正在试算",accent,1.13f);
-        ImGui::ProgressBar(trial->progress.load()*.01f,{-1,.38f*u},"");
-        wrap(cancelling?"正在停止…":comparing?"只改变一路动力，原设计保留。":
-            p.goal.off.drive && trial->progress.load()>=50?"恢复起点，关闭指定动力再跑一次…":
-            verifying?"以 125 μs 步长重新计算…":"检查初始间隙与接触运动…");
-        return;
-    }
-    if (ImGui::CalcTextSize(headline.c_str()).x*1.13f>ImGui::GetContentRegionAvail().x) wrap(headline,fg);
-    else title(headline,fg,1.13f);
-    if (p.goal.tail_ms) text(std::format("最后 {} ms 持续到位",p.goal.tail_ms),dim);
-    if (p.goal.count>1) text(std::format("至少到达 {} 次",p.goal.count),dim);
-    const auto& off=p.goal.off;
-    if (off.drive) {
-        wrap(std::format("{}断电\n{}移动上限 {:g} mm",p.find(off.drive)->name,p.find(off.watch)->name,off.limit_mm),dim);
-    }
-    if (!valid) {
-        if (!run.diagnostic.empty()) {
-            text("未判定目标",warm);
-            wrap(run.diagnostic,warm);
-        } else if (t) {
-            wrap("按「运行」看它能否到达黄线。",gold);
-            if (previous && previous->goal==p.goal)
-                text(std::format("上一版峰值  {:.2f} mm",previous->peak),dim);
-        } else wrap("先放零件，再给它装转轴、导轨或弹簧。");
-    } else if (t) {
-        const auto peak=run.frames.at(run.peak).displacement;
-        const bool hit=run.met(p.goal);
-        const bool normal=run.first_goal>=0;
-        const auto color=hit?accent:gold;
-        const auto state=off.drive?"原版":hit?"达标":"未达标";
-        double ratio=peak/p.goal.travel;
-        if (p.goal.tail_ms) {
-            text(std::format("{}    末段保持 {:.2f} ms",state,run.tail_ms),color);
-            ratio=run.tail_ms/p.goal.tail_ms;
-        } else if (p.goal.count>1) {
-            text(std::format("{}    到达 {} 次",state,run.crossings.size()),color);
-            ratio=double(run.crossings.size())/p.goal.count;
-        } else text(normal?std::format("到达 {} 次    峰值 {:.2f} mm",run.crossings.size(),peak):
-            std::format("未到达    还差 {:.2f} mm",p.goal.travel-peak),color);
-        ImGui::PushStyleColor(ImGuiCol_PlotHistogram,color);
-        ImGui::ProgressBar(float(std::clamp(ratio,0.,1.)),{-1,.32f*u},"");
-        ImGui::PopStyleColor();
-        if (off.drive) {
-            if (!run.off_mm) wrap("目标未判定 · "+run.off_diagnostic,warm);
-            else {
-                wrap(std::format("断电时移动 {:.3g} mm    {}",*run.off_mm,hit?"两项达标":"未达标"),color);
-                if (*run.off_mm>off.limit_mm)
-                    wrap("关闭动力后仍有运动。检查定时释放、弹簧或其他驱动。",gold);
-            }
-        }
-        if (previous && previous->goal==p.goal)
-            text(std::format("上次 {:.2f}    本次 {:.2f} mm",previous->peak,peak),dim);
-        if (!normal && !review) diagnose();
-        if (hit && !review && std::ranges::any_of(p.pieces,[](const auto& part){return part.power!=0;})) {
-            if (button("换个动力再试",false,split())) {review=true;focus_panel=true;settings=false;group_view=false;}
-            hint("在副本上降低动力或断电，观察结果是否改变");
-            line();
-            if (button("试另一题",false,-1)) examples=true;
-            mark(Control::challenges);
-        }
-    } else {
-        text(std::format("最大移动 {:.2f} mm",run.farthest),accent);
-        text(run.first_touch<0?"没有记录到接触":std::format("首次接触 {:.2f} ms",run.first_touch*.25),dim);
-    }
-    if (valid && run.verification.changed) wrap("复核有分歧 · "+run.verification.message,warm);
-}
-
-void Desk::goal_properties(Plan& p) {
-    if (p.goal.id==0) return;
-    if (!fold("目标 · 质心位移")) return;
-    if (const auto* goal_part=p.find(p.goal.id)) text(goal_part->name,accent);
-    value("距离",p.goal.travel,.1,500,.1,"%.2f mm");
-    value("方向",p.goal.angle,-360,360,5,"%.1f°");
-    const float col=split(4);
-    constexpr std::array labels{"向右","向上","向左","向下"};
-    constexpr std::array deg{0,90,180,-90};
-    for (int i=0;i<4;++i) {
-        if (i) line();
-        if (button(labels[i],deg[i]==p.goal.angle,col)) p.goal.angle=deg[i];
-    }
-    const float w=split(3);
-    if (button("到达",!p.goal.tail_ms && p.goal.count==1,w)) {p.goal.tail_ms=0;p.goal.count=1;}
-    line();if (button("保持",p.goal.tail_ms>0,w)) {p.goal.tail_ms=100;p.goal.count=1;}
-    line();if (button("重复",p.goal.count>1,w)) {p.goal.tail_ms=0;p.goal.count=3;}
-    if (p.goal.tail_ms) {
-        double ms=p.goal.tail_ms;
-        if (value("末段保持",ms,1,p.duration_ms,10,"%.0f ms")) p.goal.tail_ms=int(std::round(ms));
-        wrap("直到结束，质心连续越过目标线的时间。");
-    } else if (p.goal.count>1) {
-        double count=p.goal.count;
-        if (value("至少达到",count,2,100,1,"%.0f 次")) p.goal.count=int(std::round(count));
-        wrap(std::format("退到目标线后方超过 {:.3g} mm 才重新计数。",std::min(.1,p.goal.travel*.05)));
-    } else wrap("观察从起点沿箭头方向的质心位移。");
-    auto& off=p.goal.off;
-    bool enabled=bool(off.drive);
-    const auto driver=std::ranges::find_if(p.pieces,[](const auto& body){return body.power!=0;});
-    ImGui::BeginDisabled(!enabled && driver==p.pieces.end());
-    if (ImGui::Checkbox("同时检查断电时的移动",&enabled))
-        off=enabled?PowerOff{driver->id,p.goal.id,1}:PowerOff{};
-    ImGui::EndDisabled();
-    hint("选择带电机的零件。恢复起点，只关闭这一路动力，看指定零件会不会误动");
-    if (off.drive) {
-        const auto pick=[&](const char* label,Id& id,bool drive) {
-            text(label,dim);
-            ImGui::PushID(label);
-            ImGui::SetNextItemWidth(-1);
-            if (ImGui::BeginCombo("##part",p.find(id)->name.c_str())) {
-                for (const auto& body:p.pieces) if (!drive || body.power) {
-                    ImGui::PushID(body.id);
-                    if (ImGui::Selectable(body.name.c_str(),id==body.id)) id=body.id;
-                    ImGui::PopID();
-                }
-                ImGui::EndCombo();
-            }
-            ImGui::PopID();
-        };
-        pick("关闭这一路动力",off.drive,true);
-        pick("观察这个零件",off.watch,false);
-        value("移动上限",off.limit_mm,0,500,.1,"%.3f mm");
-        wrap("以底板平面内质心距起点的最大距离为准，包含所有方向。");
-    }
-    if (button("取消目标",false,-1)) p.goal={};
-}
 
 void Desk::part_properties(Plan& p,Piece& item) {
     const Id id=item.id;
@@ -319,7 +181,19 @@ void Desk::part_properties(Plan& p,Piece& item) {
         const double kg=geometry.at(stage::index(plan(),id)).at("mass_kg").get<double>();
         label_value("已提交质量",std::format("{:.2f} g",1000*kg));
     }
-    if (p.goal.id!=id && button("用这件零件设目标",false,-1)) p.goal={id,0,10};
+    if (fold("给零件换装")) {
+        constexpr std::array labels{"原色","橘子糖","接糖杯","樱桃","薄荷","蓝莓","蜂蜜"};
+        const float cell=split(3);
+        for (int i=0;i<int(labels.size());++i) {
+            if (i%3) line();
+            if (button(labels[i],int(item.finish)==i,cell)) item.finish=Finish(i);
+        }
+        wrap("只换涂装。碰撞轮廓和质量仍取自零件实体。");
+    }
+    if (p.goal.id!=id && button("用这件零件设目标",false,-1)) {
+        start_rules();
+        proposal->id=id;
+    }
 }
 
 void Desk::spring_properties(Plan& p,Spring& s) {
@@ -330,6 +204,7 @@ void Desk::spring_properties(Plan& p,Spring& s) {
     const double def=length-s.rest;
     text(std::format("长度 {:.2f} mm    {} {:.2f}",length,def<0?"压缩":"伸长",std::abs(def)),gold);
     value("刚度",s.stiffness,1,2000,1,"%.1f N/m");
+    mark(Control::stiffness);
     ImGui::SetNextItemWidth(-1);
     constexpr double lo=1,hi=2000;
     ImGui::SliderScalar("##stiff",ImGuiDataType_Double,&s.stiffness,&lo,&hi,"%.1f N/m",
@@ -342,6 +217,7 @@ void Desk::spring_properties(Plan& p,Spring& s) {
     value("原长",s.rest,.5,400,1,"%.2f mm");
     value("阻尼",s.damping,0,20,.02,"%.2f N·s/m");
     if (button("原长设为初始长度",false,-1)) s.rest=(p.point(s.a)-p.point(s.b)).length();
+    mark(Control::relax);
     wrap("拖动高亮端点改挂位置。原长大于初始长度时，弹簧从压缩状态释放。");
 }
 
@@ -374,6 +250,8 @@ void Desk::overview() {
 void Desk::properties(Plan& p) {
     if (settings) {
         title("运行条件",accent);
+        ImGui::Checkbox("拖完零件自动运行",&live_drag);
+        ImGui::Checkbox("试算结束直接看结果",&quick_results);
         double duration=p.duration_ms;
         if (value("时长",duration,100,3000,100,"%.0f ms")) p.duration_ms=int(std::round(duration));
         value("摩擦",p.friction,0,2,.01,"%.2f");
@@ -386,7 +264,7 @@ void Desk::properties(Plan& p) {
         if (const auto f=sample()) {
             label_value("当前接触点",std::to_string(f->contacts));
             label_value("弹性势能",std::format("{:.3f} mJ",1000*f->spring_j));
-            label_value("最大数值穿透",std::format("{:.4f} mm",run.penetration));
+            if (revealed) label_value("最大数值穿透",std::format("{:.4f} mm",run.penetration));
         }
         wrap("接触试算限离散样本。未校核连续扫掠与可制造性。");
         return;
@@ -394,19 +272,21 @@ void Desk::properties(Plan& p) {
     if (auto* body=p.find(selected)) part_properties(p,*body);
     else if (auto* sp=p.spring(selected)) spring_properties(p,*sp);
     else overview();
-    if (p.goal.id) goal_properties(p);
 }
 void Desk::inspector() {
     const auto& a=area;
     const float u=a.em;
     pane("##MakerInspector",{a.x1,a.y0},{a.side,a.h-a.y0},paper,.93f*u,true);
     if (focus_panel) {ImGui::SetScrollY(0);focus_panel=false;}
+    if (proposal) {rules_panel();ImGui::End();return;}
     if (pending || wire_source) {
         if (pending) placement_panel();
         else wire_panel();
         ImGui::End();return;
     }
-    run_summary();rule();
+    run_summary();
+    if (!trial && !plan().pieces.empty() && grip==Grip::none) play_actions();
+    rule();
     ImGui::BeginDisabled(bool(trial) || grip!=Grip::none);
     const auto size=split(4);
     if (button("总览",!settings && !selected && !review,size)) {settings=false;group_view=false;select(0);}
@@ -418,12 +298,13 @@ void Desk::inspector() {
     line();
     if (button("环境",settings && !review,size)) {settings=true;group_view=false;focus_panel=true;review=false;}
     line();
-    if (button("过程",review,size)) {settings=false;group_view=false;focus_panel=true;review=true;}
+    if (button("过程",review,size)) {settings=false;group_view=false;focus_panel=true;review=true;revealed=true;}
     mark(Control::process);
-    hint("查看接触、锁止与位移，试试断电对照或减半步长");
+    hint("直接看整轮读数、接触和释放，试试断电对照或减半步长");
     gap();
     if (review) {
-        review_panel();ImGui::EndDisabled();ImGui::End();return;
+        if (revealed || !run.complete()) review_panel();
+        ImGui::EndDisabled();ImGui::End();return;
     }
     if (group_view) {
         if (const auto* g=plan().group_of(selected)) {

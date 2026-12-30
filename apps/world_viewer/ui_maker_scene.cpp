@@ -11,6 +11,47 @@ Point snap_to(const Desk& d, Point p) {
 }
 double distance(ImVec2 a,ImVec2 b) {return std::hypot(a.x-b.x,a.y-b.y);}
 bool on_plate(Point p) {return std::abs(p.x)<=Plan::half_x && std::abs(p.y)<=Plan::half_y;}
+// Optional run control painted next to the motor. Leave the whole surface
+// editable when a new part or a spring occupies this space.
+struct Pad {ImVec2 at;float radius;};
+std::optional<Pad> start_pad(const Desk& d,const Camera& c) {
+    if (d.trial || d.run.complete() || d.pending || d.proposal || d.wire_source || d.gesture || d.field ||
+        d.tool!=Tool::select || !d.show_tags || d.grip!=Grip::none) return {};
+    const auto& p=d.plan();
+    if (std::ranges::find(p.pieces,Finish::candy,&Piece::finish)==p.pieces.end()) return {};
+    const auto motor=std::ranges::find_if(p.pieces,[](const auto& b){return b.mount==Mount::pivot && b.power;});
+    if (motor==p.pieces.end()) return {};
+    const auto q=motor->pos-Point{motor->width*.5+23,0};
+    const auto spot=px(c,q,-8);
+    const auto& a=d.area;
+    const float r=std::clamp(float(distance(spot,px(c,q+Point{10,0},-8))),1.36f*a.em,2.3f*a.em);
+    if (spot.x<a.x0+1.5f*r || spot.y<a.y0+3*a.em+1.5f*r ||
+        spot.y>a.y1-2.7f*r || spot.x>a.x1-1.5f*r || !on_plate(q)) return {};
+    const double room=1.52*r*c.range/(c.focal()*scale);
+    for (const auto& b:p.pieces)
+        if (std::abs(q.x-b.pos.x)<b.width*.5+room && std::abs(q.y-b.pos.y)<b.height*.5+room) return {};
+    for (const auto& sp:p.springs) {
+        const auto e=p.point(sp.a),v=p.point(sp.b)-e;
+        if ((q-e-v*std::clamp((q-e).dot(v)/v.dot(v),0.,1.)).length()<room) return {};
+    }
+    return Pad{spot,r};
+}
+void draw_pad(ImDrawList* dl,Pad pad,float u,bool hot) {
+    const auto [p,r]=pad;
+    const auto xy=[&](float dx,float dy){return ImVec2{p.x+r*dx,p.y+r*dy};};
+    dl->AddCircleFilled(xy(.07f,.14f),r*1.1f,IM_COL32(3,9,12,195),48);
+    dl->AddCircleFilled(p,r*1.11f,IM_COL32(143,89,42,255),48);
+    dl->AddCircle(p,r*1.06f,hot?white:amber,48,2.5f);
+    dl->AddCircleFilled(p,r*.96f,deep,48);
+    dl->AddCircleFilled(xy(0,.07f),r*.81f,IM_COL32(146,48,20,255),48);
+    dl->AddCircleFilled(xy(0,-.04f),r*.79f,hot?IM_COL32(255,150,49,255):IM_COL32(242,92,39,255),48);
+    dl->PathArcTo(xy(0,-.04f),r*.66f,3.91f,5.01f,18);
+    dl->PathStroke(IM_COL32(255,218,159,182),0,2.5f);
+    dl->AddTriangleFilled(xy(-.21f,-.43f),xy(-.21f,.36f),xy(.41f,-.04f),white);
+    const float y=p.y+1.37f*r;
+    dl->AddRectFilled({p.x-2.08f*u,y},{p.x+2.08f*u,y+1.56f*u},deep,.5f*u);
+    canvas_text(dl,{p.x,y+.76f*u},u,hot?white:amber,"发一颗",.5f);
+}
 End locate(const Desk& d,const Camera& c,ImVec2 m) {
     for (auto it=d.shown().pieces.rbegin();it!=d.shown().pieces.rend();++it) {
         const auto pos=pose(d,it->id);
@@ -52,6 +93,11 @@ void trace_shape(ImDrawList* dl,const Camera& c,const Piece& p,Pose at,ImU32 col
 void press_part(Desk& d,const Camera& c,ImVec2 m,End hit) {
     const auto p=d.plan().find(hit.part);
     d.press=m;d.playing=false;
+    if (d.proposal) {
+        if (d.picking!=Pick::none) d.pick_rule(hit.part);
+        else d.say("在规矩里按「点选」再点画面里的零件。");
+        return;
+    }
     if (d.pending) {d.insert(snap_to(d,on(c,m)));return;}
     if (d.wire_source) {d.finish_wire(hit.part);return;}
     if (d.tool==Tool::select) {
@@ -63,12 +109,15 @@ void press_part(Desk& d,const Camera& c,ImVec2 m,End hit) {
             return;
         }
         d.group_view=false;
-        if (const auto s=d.plan().spring(d.selected)) {
+        for (const auto& spring:d.plan().springs) {
+            const auto* s=&spring;
             for (const bool first:{true,false}) {
-                const auto spot=px(c,anchor(d,first?s->a:s->b),10);
+                const auto end=first?s->a:s->b;
+                if (end.part && s->id!=d.selected) continue;
+                const auto spot=px(c,anchor(d,end),10);
                 if (distance(m,spot)<11) {
+                    d.select(s->id);
                     d.grip=first?Grip::spring_a:Grip::spring_b;
-                    d.cursor=0;
                     return;
                 }
             }
@@ -148,7 +197,11 @@ void drag(Desk& d,const Camera& c,ImVec2 m) {
             const double a=moved?angle(v):0;
             const double dir=d.snap && !ImGui::GetIO().KeyShift?std::round(a/15)*15:a;
             if (d.grip==Grip::guide) {draft.mount(p->id,Mount::guide);p->axis=dir;}
-            else draft.goal={p->id,dir,moved?std::max(.1,std::round(v.length()*10)*.1):10.};
+            else {
+                draft.goal.id=p->id;
+                draft.goal.angle=dir;
+                draft.goal.travel=moved?std::max(.1,std::round(v.length()*10)*.1):10.;
+            }
         }
     } else if (auto* sp=draft.spring(d.selected)) {
         auto& end=d.grip==Grip::spring_a?sp->a:sp->b;
@@ -156,8 +209,9 @@ void drag(Desk& d,const Camera& c,ImVec2 m) {
     }
     if (!finished) d.gesture=std::move(draft);
     else {
-        d.change(std::move(draft),d.selected);
+        const bool changed=d.change(std::move(draft),d.selected);
         if (aim) d.choose(Tool::select);
+        if (changed && d.live_drag && !aim) d.launch();
     }
 }
 
@@ -254,16 +308,18 @@ void marks(Desk& d,const Camera& c,ImDrawList* dl,ImVec2 m,bool inside) {
                     dl->AddLine(along(float(k)),along(k+.53f),shade,1.6f);
                 }
             }
-            if (chosen || d.playing) {
+            const bool trigger=r && item.hold.mode==Hold::ratchet &&
+                std::ranges::any_of(plan.pieces,[&](const auto& b){return b.hold.source==item.id;});
+            if (chosen || d.playing || trigger) {
                 std::string label=hold_name(item.hold.mode,item.mount==Mount::pivot);
                 if (released) label+=" · 已释放";
                 else if (r && item.hold.mode==Hold::ratchet) label+=std::format(" · {} 齿",r->teeth);
                 else if (r && r->state=="waiting") label+=" · 等候";
                 else if (r && item.hold.mode==Hold::latch) label+=" · 扣住";
                 else if (item.hold.release_ms) label+=std::format(" · {} ms",item.hold.release_ms);
-                const auto point=px(c,at.pos+Point{0.,-.5*item.height},z);
+                const auto point=px(c,at.pos+Point{0.,(trigger?.5:-.5)*item.height},z);
                 const float half=ImGui::CalcTextSize(label.c_str()).x*.48f+.58f*u;
-                const float y=point.y+2.6f*u;
+                const float y=point.y+(trigger?-1.65f:2.6f)*u;
                 dl->AddLine(point,{point.x,y},shade,1.2f);
                 dl->AddRectFilled({point.x-half,y-.78f*u},{point.x+half,y+.78f*u},deep,4);
                 canvas_text(dl,{point.x,y},u*.9f,shade,label,.5f);
@@ -289,20 +345,21 @@ void marks(Desk& d,const Camera& c,ImDrawList* dl,ImVec2 m,bool inside) {
             arrow(dl,a,b,deep); if (!item.power) arrow(dl,b,a,deep);
         }
     }
-    if (const auto* p=plan.find(plan.goal.id)) {
-        const auto dir=unit(plan.goal.angle);
-        const auto target=p->pos+dir*plan.goal.travel;
+    const auto& goal=d.proposal?*d.proposal:plan.goal;
+    if (const auto* p=plan.find(goal.id)) {
+        const auto dir=unit(goal.angle);
+        const auto target=p->pos+dir*goal.travel;
         const auto perp=Point{-dir.y,dir.x};
         const double ext=(std::abs(dir.x)*p->height+std::abs(dir.y)*p->width)*.5+4;
         const auto a=px(c,target-perp*ext,float(p->thickness*.5));
         const auto b=px(c,target+perp*ext,float(p->thickness*.5));
-        const bool reached=d.sample() && d.sample()->displacement>=plan.goal.travel;
+        const bool reached=!d.proposal && d.sample() && d.sample()->displacement>=goal.travel;
         const auto color=reached?mint:amber;
         dl->AddLine(a,b,deep,3.7f);
         dl->AddLine(a,b,color,1.6f);
         dl->AddCircleFilled(b,3.3f,color);
         if (d.show_tags && (!d.playing || d.grip==Grip::goal)) {
-            const std::string label=std::format("{}  {:g} mm",reached?"此刻到位":"目标",plan.goal.travel);
+            const std::string label=std::format("{}  {:.4g} mm",reached?"此刻到位":"目标",goal.travel);
             const float width=ImGui::CalcTextSize(label.c_str()).x+1.2f*u;
             const ImVec2 pos{b.x-width*.5f,b.y-u*1.99f};
             dl->AddRectFilled(pos,{pos.x+width,pos.y+u*1.55f},deep,5);
@@ -310,11 +367,42 @@ void marks(Desk& d,const Camera& c,ImDrawList* dl,ImVec2 m,bool inside) {
         }
         if (d.grip==Grip::goal) arrow(dl,px(c,p->pos,10),px(c,target,10),amber);
     }
+    const auto marker=[&](Line l,ImU32 tint) {
+        const auto* part=plan.find(l.id);
+        if (!part) return;
+        const auto dir=unit(l.angle);
+        const auto stop=part->pos+dir*l.mm;
+        const auto across=Point{-dir.y,dir.x}*((std::abs(dir.x)*part->height+std::abs(dir.y)*part->width)*.5+6);
+        const float z=float(part->thickness*.5);
+        for (int k=-6;k<6;++k)
+            dl->AddLine(px(c,stop+across*(k/6.),z),px(c,stop+across*((k+.65)/6.),z),tint,2.6f);
+        dl->AddCircleFilled(px(c,stop-across,z),4,tint);
+    };
+    marker(goal.ceiling,IM_COL32(255,100,92,255));
+    marker(goal.sequence.stroke,IM_COL32(189,168,255,255));
+    if (goal.sequence.moment==Moment::crossing) marker(goal.sequence.action,mint);
+    if (const auto* part=plan.find(goal.sequence.stroke.id);part && d.sample() && !d.proposal && d.show_tags) {
+        const auto pos=px(c,pose(d,part->id).pos+Point{0,part->height*.5},float(part->thickness*.5));
+        const auto& log=d.run.sequence;
+        const auto number=log.at(int(d.cursor));
+        const auto color=log.held(int(d.cursor))?mint:white;
+        const auto label=std::format("第 {} 下",number);
+        dl->AddRectFilled({pos.x-2.25f*u,pos.y-2.22f*u},{pos.x+2.25f*u,pos.y-.55f*u},deep,5);
+        canvas_text(dl,{pos.x,pos.y-1.42f*u},u*.94f,color,number?label:"等候",.5f);
+    }
     if (const auto s=plan.spring(d.selected)) {
         for (auto end:{s->a,s->b}) dl->AddCircle(px(c,anchor(d,end),10),7,mint,24,2);
+        if (d.grip==Grip::spring_a || d.grip==Grip::spring_b) {
+            const auto mm=(anchor(d,s->a)-anchor(d,s->b)).length()-s->rest;
+            const auto label=std::format("{} {:.2f} mm",mm<0?"压缩":"拉长",std::abs(mm));
+            const auto x=std::clamp(m.x+u,d.area.x0,std::max(d.area.x0,d.area.x1-9*u));
+            const auto y=std::min(m.y+u,d.area.y1-2*u);
+            dl->AddRectFilled({x,y},{x+8.7f*u,y+1.74f*u},deep,6);
+            canvas_text(dl,{x+.5f*u,y+.85f*u},.92f*u,amber,label);
+        }
     }
     if (d.show_tags && !d.playing && !d.gesture) {
-        const auto p=plan.find(d.selected);
+        const auto p=plan.find(d.hover)?plan.find(d.hover):plan.find(d.selected);
         const auto s=plan.spring(d.selected);
         const auto hot=plan.spring(d.hover);
         if ((p && p->hold.mode==Hold::none) || s || hot) {
@@ -333,6 +421,7 @@ void marks(Desk& d,const Camera& c,ImDrawList* dl,ImVec2 m,bool inside) {
 } // namespace
 
 void Desk::scene(Workshop& yard) {
+    if (reference() && sample()) {yard.draw_maker(*this);pair_scene();return;}
     const auto& a=area;
     pane("##MakerScene",{a.x0,a.y0},{a.x1-a.x0,a.y1-a.y0},{0,0,0,0},0);
     auto* dl=ImGui::GetWindowDrawList();
@@ -355,12 +444,18 @@ void Desk::scene(Workshop& yard) {
         focus.y=std::clamp(focus.y+shift.y,-100.,100.);
         c=stage::camera(*this);
     }
-    if (inside && grip==Grip::none) {
+    const auto pad=start_pad(*this,c);
+    const bool touched=inside && pad && distance(m,pad->at)<=pad->radius*1.12;
+    if (touched) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        if (ImGui::IsMouseClicked(0)) launch();
+    } else if (inside && grip==Grip::none) {
         const auto hit=locate(*this,c,m);
         hover=hit.part;
         if (!hover && tool==Tool::select) hover=spring_at(*this,c,m);
         if (hover && !trial) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        if (ImGui::IsMouseClicked(1) && (tool!=Tool::select || hook || pending || wire_source)) choose(Tool::select);
+        if (ImGui::IsMouseClicked(1) && picking!=Pick::none) picking={};
+        else if (ImGui::IsMouseClicked(1) && (tool!=Tool::select || hook || pending || wire_source)) choose(Tool::select);
         else if (ImGui::IsMouseClicked(1) || ImGui::IsMouseClicked(2)) {
             press=m; grip=ImGui::IsMouseClicked(1)?Grip::orbit:Grip::pan;
             start=grip==Grip::pan?focus:Point{yaw,pitch};
@@ -383,12 +478,30 @@ void Desk::scene(Workshop& yard) {
         line();if (button("吸附",snap,0,bh)) snap=!snap;
         hint("0.5 mm 和 15° 吸附 · 按住 Shift 精调");
         line();if (button("标注",show_tags,0,bh)) show_tags=!show_tags;
+        if (a.x1-a.x0>39*u && !proposal && (!sample() || (!playing && cursor==0))) {
+            line();if (button("松手运行",live_drag,0,bh)) live_drag=!live_drag;
+            mark(Control::auto_run);
+            hint("移动零件、整组、轴心或弹簧挂点后自动重新求解");
+        }
+    }
+    if (sample() && !proposal && a.x1-a.x0>36*u) {
+        const auto add=[&](const char* label,Pair what) {
+            line();if (button(label,false,0,bh)) show_pair(what);
+        };
+        if (run.off_film) add("同看断电",Pair::off);
+        if (previous && a.x1-a.x0>42*u) add("上一版",Pair::previous);
+        if (pinned && a.x1-a.x0>48*u) add("存档",Pair::saved);
+        if (run.comparison && a.x1-a.x0>52*u) add("动力",Pair::drive);
     }
     const auto tag=std::format("{}%",int(std::lround(100*zoom)));
     canvas_text(dl,{a.x1-u,a.y0+1.45f*u},u*.87f,white,tag,1);
     yard.draw_maker(*this);
     dl->PushClipRect({a.x0,a.y0+strip},{a.x1,a.y1},true);
     marks(*this,yard.view,dl,m,inside);
+    if (pad && !trial && grip==Grip::none) {
+        draw_pad(dl,*pad,u,touched);
+        controls[size_t(Control::dispense)]=pad->at;
+    }
     dl->PopClipRect();
     ImGui::End();
 }

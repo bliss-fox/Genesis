@@ -198,7 +198,7 @@ bool Desk::check_drive(int frame_no) {
     case 2:expect(review,"review");click(Control::reduced);break;
     case 3:expect(run.comparison && run.comparison->power==30 && !book->dirty(),"reduced output");click(Control::unpowered);break;
     case 4:expect(run.comparison && !run.comparison->reached && !run.comparison->releases && run.releases==1 &&
-                  run.comparison->travel.size()==run.frames.size() && plan()==Plan::relay(),"test changed the machine");
+                  run.comparison->film.travel.size()==run.frames.size() && plan()==Plan::relay(),"test changed the machine");
            click(Control::apply_drive);break;
     case 5:expect(book->dirty() && !plan().pieces.front().power && !run.complete(),"apply");key(ImGuiKey_Z,true);break;
     case 6:expect(!book->dirty() && !run.complete() && !run.comparison,"undo");key(ImGuiKey_F5);break;
@@ -233,12 +233,218 @@ bool Desk::check_tuning(int frame_no) {
     switch(step) {
     case 0:break;
     case 1:run_key();break;
-    case 2:expect(run.complete() && run.first_goal<0,"original did not miss");click(Control::inspect_spring);break;
-    case 3:expect(selected==plan().springs.front().id,"wrong spring");click(Control::soft);break;
-    case 4:expect(plan().springs.front().stiffness==4 && !run.complete(),"spring unchanged");run_key();break;
-    case 5:expect(run.complete() && run.first_goal>0 && previous && !previous->hits,"did not reach");run_key(true);break;
-    case 6:expect(run.verification.checked,"no fine run");break;
+    case 2:expect(run.complete() && run.first_goal<0 && !revealed,"premature first verdict");click(Control::skip);break;
+    case 3:expect(revealed,"skip did not reveal");click(Control::inspect_spring);break;
+    case 4:expect(selected==plan().springs.front().id,"wrong spring");click(Control::soft);break;
+    case 5:expect(plan().springs.front().stiffness==4 && !run.complete(),"spring unchanged");run_key();break;
+    case 6:expect(run.complete() && run.first_goal>0 && previous && previous->crossings.empty(),"did not reach");run_key(true);break;
+    case 7:expect(run.verification.checked,"no fine run");break;
     default:return true;
+    }
+    return false;
+}
+// Both captures start on the shipping board. Click the same controls as a
+// player, including reopening a named version and picking both rule operands.
+bool Desk::check_play(int frame_no,bool album,bool layout) {
+    auto& io=ImGui::GetIO();
+    const int step=frame_no/6,part=frame_no%6;
+    const auto expect=[&](bool ok,const char* reason) {
+        if (!part && !ok) throw std::runtime_error(std::format(
+            "play step {}: {} (selected {}, pair {}, rule page {}, cursor {}, message {})",
+            step,reason,selected,int(pair),rule_page,int(cursor),notice));
+    };
+    const auto mouse=[&](ImVec2 pos,bool ctrl=false) {
+        expect(pos.x>0 && pos.x<area.w && pos.y>0 && pos.y<area.h,"control inaccessible");
+        if (!part) {io.AddMousePosEvent(pos.x,pos.y);if (ctrl) io.AddKeyEvent(ImGuiMod_Ctrl,true);}
+        if (part==1) io.AddMouseButtonEvent(0,true);
+        if (part==3) io.AddMouseButtonEvent(0,false);
+        if (part==4 && ctrl) io.AddKeyEvent(ImGuiMod_Ctrl,false);
+    };
+    const auto hit=[&](Control what){mouse(controls.at(size_t(what)));};
+    const auto key=[&](ImGuiKey k,bool ctrl=false) {
+        if (!part && ctrl) io.AddKeyEvent(ImGuiMod_Ctrl,true);
+        if (part==1) io.AddKeyEvent(k,true);
+        if (part==2) io.AddKeyEvent(k,false);
+        if (part==3 && ctrl) io.AddKeyEvent(ImGuiMod_Ctrl,false);
+    };
+    const auto at=[&](Point p,float z=6){mouse(stage::px(stage::camera(*this),p,z));};
+    const auto input=[&](const char* value){if (!part) io.AddInputCharactersUTF8(value);};
+    if (layout) {
+        // Solve the same puzzle by changing the spacing instead of raising
+        // the spring rate. Drag the two-part group with Alt and run on drop.
+        switch (step) {
+        case 0:break;
+        case 1:key(ImGuiKey_N,true);break;
+        case 2:hit(Control::window);break;
+        case 3:expect(plan()==Plan::candy_window(),"missing menu recipe");hit(Control::auto_run);break;
+        case 4:expect(live_drag,"automatic replay disabled");key(ImGuiKey_F5);break;
+        case 5:expect(run.complete() && run.tail_ms<100 && run.tail_ms>95 && !run.met(plan().goal),
+                      "timed delivery did not start late");hit(Control::skip);break;
+        case 6:hit(Control::single);break;
+        case 7:key(ImGuiKey_Home);break;
+        case 8:{
+            const auto& s=plan().springs.at(2);
+            at((plan().point(s.a)+plan().point(s.b))*.5,10);break;
+        }
+        case 9:{
+            expect(selected==plan().springs.at(2).id,"launcher spring");
+            auto pos=controls.at(size_t(Control::stiffness));pos.x-=4*area.em;
+            mouse(pos,true);break;
+        }
+        case 10:input("24");break;
+        case 11:key(ImGuiKey_Enter);break;
+        case 12:{
+            expect(plan().springs.at(2).stiffness==24 && !run.complete() && previous,"spring rate edit");
+            const auto& b=*plan().find(plan().goal.off.watch);
+            const auto camera=stage::camera(*this);
+            const auto a=stage::px(camera,b.pos,float(b.thickness*.5));
+            const auto dest=stage::px(camera,b.pos+Point{20,0},float(b.thickness*.5));
+            if (!part) {io.AddMousePosEvent(a.x,a.y);io.AddKeyEvent(ImGuiMod_Alt,true);}
+            if (part==1) io.AddMouseButtonEvent(0,true);
+            if (part==2) io.AddMousePosEvent(dest.x,dest.y);
+            if (part==3) io.AddMouseButtonEvent(0,false);
+            if (part==4) io.AddKeyEvent(ImGuiMod_Alt,false);
+            break;
+        }
+        case 13:{
+            auto expected=Plan::candy_window();expected.springs.at(2).stiffness=24;
+            expected.translate(expected.groups.front(),{20,0});
+            expect(plan()==expected && run.met(plan().goal) && !revealed && run.tail_ms>120 &&
+                run.ceiling.mm<8 && run.sequence.ordinal==4,"drag failed to solve the same rules");
+            hit(Control::skip);break;
+        }
+        case 14:hit(Control::prior);break;
+        case 15:expect(pair==Pair::previous && previous && previous->design==Plan::candy_window(),
+                       "lost pre-edit run");key(ImGuiKey_Z,true);break;
+        case 16:expect(!run.complete() && plan().springs.at(2).stiffness==24,"undo group only");
+                key(ImGuiKey_Y,true);break;
+        case 17:key(ImGuiKey_F5);break;
+        case 18:hit(Control::skip);break;
+        case 19:hit(Control::single);break;
+        default:expect(run.met(plan().goal) && revealed && !reference(),"replay alternative");return true;
+        }
+        return false;
+    }
+    switch(step) {
+    case 0:expect(plan()==Plan::dispenser(),"opening machine");break;
+    case 1:hit(Control::dispense);break;
+    case 2:expect(run.complete() && !revealed && reference() && run.first_goal>=0 && !run.met(plan().goal),
+                  "missing surprise or premature verdict");hit(Control::skip);break;
+    case 3:expect(revealed && run.off_mm && *run.off_mm>54,"power-off result");key(ImGuiKey_S,true);break;
+    case 4:hit(Control::single);break;
+    case 5:expect(!reference(),"leave comparison");key(ImGuiKey_Home);break;
+    case 6:at({42,12},10);break;
+    case 7:expect(selected==plan().springs[1].id,"upper spring");hit(Control::relax);break;
+    case 8:expect(plan().springs[1].rest==42 && !run.complete() && previous && !reference(),"edit and discard");
+           key(ImGuiKey_F5);break;
+    case 9:expect(!revealed && run.met(plan().goal) && *run.off_mm<.001,"retest");hit(Control::skip);break;
+    case 10:key(ImGuiKey_O,true);break;
+    case 11:expect(cards.size()==1 && cards[0].us==600000,"save historical frame");hit(Control::match);break;
+    case 12:expect(pinned && pair==Pair::saved && difference.frame==20,"recompute first saved version");hit(Control::difference);break;
+    case 13:expect(int(cursor)==20 && !playing && plan().springs[1].rest==42,"find first difference");key(ImGuiKey_O,true);break;
+    case 14:hit(Control::question);break;
+    case 15:key(ImGuiKey_A,true);break;
+    case 16:input("能按第四下再发糖吗？");break;
+    case 17:expect(work_question=="能按第四下再发糖吗？","input question");hit(Control::save_named);break;
+    case 18:expect(cards.size()==2 && cards[0].us==5000 && cards[0].work &&
+                  cards[0].work->question==work_question && !book->dirty(),"new card");
+           if (album) return true;
+           hit(Control::work);break;
+    case 19:expect(!run.complete() && plan().question=="能按第四下再发糖吗？" && !selected,"reopen clean");key(ImGuiKey_F5);break;
+    case 20:hit(Control::skip);break;
+    case 21:hit(Control::counter);break;
+    case 22:expect(plan().pieces.size()==7 && !plan().goal.sequence.stroke.id && !run.complete(),"attach counter");
+            key(ImGuiKey_F5);break;
+    case 23:hit(Control::skip);break;
+    case 24:key(ImGuiKey_Home);break;
+    case 25:hit(Control::rules);break;
+    case 26:expect(bool(proposal) && !reference(),"enter rule editor");hit(Control::order_page);break;
+    case 27:hit(Control::sequence);break;
+    case 28:expect(proposal && proposal->sequence.stroke.id,"enable order");hit(Control::choose_stroke);break;
+    case 29:expect(picking==Pick::stroke,"pick stroke");at(plan().pieces.at(2).pos);break;
+    case 30:expect(proposal && proposal->sequence.stroke.id==plan().pieces[2].id,"stroke object");
+            hit(Control::choose_action);break;
+    case 31:expect(picking==Pick::action,"pick release");at(plan().pieces.at(3).pos);break;
+    case 32:expect(proposal && proposal->sequence.action.id==plan().groups[0].inlet,"release object");
+            mouse(controls.at(size_t(Control::ordinal)),true);break;
+    case 33:input("4");break;
+    case 34:key(ImGuiKey_Enter);break;
+    case 35:expect(proposal && proposal->sequence.ordinal==4,"ordinal");hit(Control::limit_page);break;
+    case 36:hit(Control::ceiling);break;
+    case 37:{
+        expect(proposal && proposal->ceiling.id==plan().goal.id,"enable limit");
+        auto pos=controls.at(size_t(Control::limit));pos.x-=4.f*area.em;mouse(pos,true);break;
+    }
+    case 38:input("9.5");break;
+    case 39:key(ImGuiKey_Enter);break;
+    case 40:expect(proposal && proposal->ceiling.mm==9.5,"edit limit");hit(Control::confirm);break;
+    case 41:expect(!proposal && !run.complete() && plan().goal.sequence.ordinal==4 &&
+                   plan().goal.ceiling.mm==9.5 && plan().goal.off.drive,"publish rules");key(ImGuiKey_S,true);break;
+    case 42:key(ImGuiKey_O,true);break;
+    case 43:hit(Control::work);break;
+    case 44:expect(!run.complete() && !book->dirty() && plan().goal.sequence.ordinal==4 &&
+                   plan().goal.ceiling.mm==9.5,"reopen challenge");key(ImGuiKey_F5);break;
+    case 45:expect(run.met(plan().goal) && run.sequence.ordinal==4 && run.off_mm,"replay challenge");
+            hit(Control::skip);break;
+    case 46:hit(Control::process);break;
+    case 47:hit(Control::raised);break;
+    case 48:expect(run.comparison && run.comparison->power==50 && run.comparison->reached && !run.comparison->combined &&
+        !run.comparison->film.sequence.matches && run.comparison->film.sequence.ordinal==5 &&
+        run.sequence.ordinal==4 && !book->dirty(),"raised power should miss on stroke five");
+        hit(Control::reduced);break;
+    case 49:expect(run.comparison && run.comparison->reached && !run.comparison->film.sequence.matches &&
+        run.comparison->film.sequence.ordinal==3 && run.sequence.ordinal==4 && !book->dirty(),"wrong count despite delivery");
+        if (!part) {seek(run.comparison->film.sequence.action);io.AddMousePosEvent(area.x0+1,area.y0+1);}
+        break;
+    default:return true;
+    }
+    return false;
+}
+bool Desk::check_branch(int frame_no) {
+    auto& io=ImGui::GetIO();
+    const int step=frame_no/6,part=frame_no%6;
+    const auto expect=[&](bool ok,const char* why) {
+        if (!part && !ok) throw std::runtime_error(std::format("branch step {}: {} {}",step,why,notice));
+    };
+    const auto click=[&](Control key){
+        const auto pt=controls.at(size_t(key));
+        expect(pt.x>0 && pt.y>0 && pt.y<area.h,"unreachable");
+        if (!part) io.AddMousePosEvent(pt.x,pt.y);
+        if (part==1) io.AddMouseButtonEvent(0,true);
+        if (part==3) io.AddMouseButtonEvent(0,false);
+    };
+    const auto key=[&](ImGuiKey k,bool ctrl=false) {
+        if (!part && ctrl) io.AddKeyEvent(ImGuiMod_Ctrl,true);
+        if (part==1) io.AddKeyEvent(k,true);
+        if (part==2) io.AddKeyEvent(k,false);
+        if (part==3 && ctrl) io.AddKeyEvent(ImGuiMod_Ctrl,false);
+    };
+    switch(step) {
+    case 0:break;
+    case 1:click(Control::free_play);break;
+    case 2:expect(plan().goal==Goal{} && plan().pieces==Plan::dispenser().pieces && !run.complete() &&
+           plan().question.empty() && book->dirty(),"remix retained rules or lost bodies");key(ImGuiKey_O,true);break;
+    case 3:expect(files.size()==1 && cards.front().work==Plan::dispenser() && cards.front().us<0,
+                  "no input-only original");click(Control::match);break;
+    case 4:expect(run.complete() && pinned && reference() && pinned->design==Plan::dispenser() &&
+            !run.judged(plan().goal) && !revealed,"independent re-solve from two recipes");click(Control::skip);break;
+    case 5:click(Control::pair_first);break;
+    case 6:expect(selected==plan().pieces.front().id && !reference() && !playing,"select in film");
+           key(ImGuiKey_Delete);break;
+    case 7:expect(!plan().goal.id && plan().pieces.size()==5 && !run.complete() && !pinned,"remove motor");
+           key(ImGuiKey_F5);break;
+    case 8:expect(run.complete() && !run.judged(plan().goal) && run.releases==1 && run.farthest>54,
+           "free spring toy");click(Control::skip);break;
+    case 9:key(ImGuiKey_Z,true);break;
+    case 10:key(ImGuiKey_Z,true);break;
+    case 11:expect(plan()==Plan::dispenser() && !book->dirty() && !run.complete(),"restore original");
+            key(ImGuiKey_Y,true);break;
+    case 12:key(ImGuiKey_Y,true);break;
+    case 13:key(ImGuiKey_F5);break;
+    case 14:click(Control::skip);break;
+    default:
+        expect(run.complete() && revealed && plan().pieces.size()==5 && !plan().goal.id,"replay free work");
+        return true;
     }
     return false;
 }

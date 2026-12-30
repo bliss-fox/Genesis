@@ -2,6 +2,7 @@
 #include "cad_io.hpp"
 #include <format>
 #include <map>
+#include <numbers>
 
 namespace genesis::maker {
 const world::RetainerFrame* Sample::reading(const Piece& piece) const {
@@ -54,6 +55,60 @@ void find_stops(const Plan& plan,Run& r) {
     }
 }
 
+// Observers only run after the solver has completed. Project the measured COM
+// from the first sample, including for a part rotating on an eccentric pivot.
+struct Projection {
+    size_t slot{};
+    Point dir,origin;
+    Projection(const Plan& p,const Sample& start,Line l) {
+        if (!l.id) return;
+        slot=1+size_t(std::ranges::find(p.pieces,l.id,&Piece::id)-p.pieces.begin());
+        dir=unit(l.angle);
+        origin=center(start.bodies.at(slot));
+    }
+    double operator()(const Sample& f) const {
+        return (center(f.bodies.at(slot))-origin).dot(dir);
+    }
+};
+
+void observe_rules(const Plan& p,Run& r) {
+    const auto& s=p.goal.sequence;
+    const auto& cap=p.goal.ceiling;
+    if (!s.stroke.id && !cap.id) return;
+    auto& log=r.sequence;
+    const auto& start=r.frames.front();
+    const Projection stroke(p,start,s.stroke),action(p,start,s.action),limit(p,start,cap);
+    if (s.stroke.id && s.moment==Moment::contact)
+        for (const auto& hit:r.touches) {
+            if (hit.involves(s.action.id) && (!s.partner || hit.involves(s.partner))) {
+                log.action=hit.first;break;
+            }
+        }
+    for (int i=0;i<int(r.frames.size());++i) {
+        const auto& f=r.frames[i];
+        if (cap.id) {
+            const auto v=limit(f);
+            if (v>r.ceiling.mm) {r.ceiling.mm=v;r.ceiling.peak=i;}
+            if (v>cap.mm && r.ceiling.violation<0) r.ceiling.violation=i;
+        }
+        if (!s.stroke.id) continue;
+        const auto x=stroke(f);
+        if (log.starts.size()==log.ends.size()) {
+            if (x>=s.stroke.mm) log.starts.push_back(i);
+        } else if (x<s.stroke.reset_mm()) log.ends.push_back(i);
+        if (log.action>=0) continue;
+        if (s.moment==Moment::crossing && action(f)>=s.action.mm) log.action=i;
+        if (s.moment==Moment::release && f.reading(*p.find(s.action.id))->state=="released") log.action=i;
+    }
+    if (log.action<0) return;
+    log.ordinal=log.at(log.action);
+    log.active=log.held(log.action);
+    if (int(log.starts.size())<s.ordinal) return;
+    const auto nth=log.starts[s.ordinal-1];
+    log.matches=s.timing==Timing::during?log.active && log.ordinal==s.ordinal:
+                s.timing==Timing::before?log.action<nth:log.action>nth;
+}
+
 void observe(const Plan& plan,Run& r) {
     const Point dir=unit(plan.goal.angle);
     const auto it=std::ranges::find(plan.pieces,plan.goal.id,&Piece::id);
@@ -92,8 +147,15 @@ void observe(const Plan& plan,Run& r) {
         for (size_t j=1;j<f.bodies.size();++j) {
             const auto travel=(center(f.bodies[j])-center(start.bodies[j])).length();
             if (travel>max_excursion[j]) {max_excursion[j]=travel;r.excursions[j]=int(i);}
-            if (travel>r.farthest) {r.farthest=travel;r.peak_movement=int(i);}
+            if (travel>r.farthest) {
+                r.farthest=travel;r.peak_movement=int(i);r.moved_most=plan.pieces[j-1].id;
+            }
             const auto& part=plan.pieces[j-1];
+            if (part.mount==Mount::pivot) {
+                const auto rpm=f.bodies[j].omega_body_rad_s[2]*30/std::numbers::pi;
+                if (std::abs(rpm)>std::abs(f.fastest.rpm)) f.fastest={part.id,int(i),rpm};
+                if (std::abs(rpm)>std::abs(r.spin.rpm)) r.spin=f.fastest;
+            }
             if (part.hold.mode==Hold::none) continue;
             const auto* now=f.reading(part);
             if (!now) throw std::runtime_error("止动记录不完整，目标未检。");
@@ -115,12 +177,14 @@ void observe(const Plan& plan,Run& r) {
                 reached=true;
             }
             // Require a physical retreat before counting a second stroke.
-            if (f.displacement<plan.goal.travel-std::min(.1,plan.goal.travel*.05)) reached=false;
+            if (f.displacement<Line{plan.goal.id,plan.goal.angle,plan.goal.travel}.reset_mm()) reached=false;
             if (f.displacement<plan.goal.travel) tail=-1;
             else if (tail<0) tail=int(i);
         }
     }
     find_stops(plan,r);
+    observe_rules(plan,r);
+    r.tail_start=tail;
     if (tail>=0) r.tail_ms=(r.frames.back().us-r.frames[tail].us)*.001;
     if (plan.goal.tail_ms) {
         if (r.tail_ms>=plan.goal.tail_ms) r.first_goal=tail+1000/r.step_us*plan.goal.tail_ms;
@@ -130,6 +194,7 @@ void observe(const Plan& plan,Run& r) {
 Run solve_once(const Plan& plan,const world::View& view,std::stop_token stop,std::atomic<int>* progress,bool fine,
                int base_percent,int end_percent) {
     Run r;
+    r.design=plan;
     r.step_us=fine?125:250;
     r.view=view;
     try {
@@ -217,44 +282,73 @@ Run solve(const Plan& plan,const world::View& view,std::stop_token stop,std::ato
         const auto part=std::ranges::find(variant.pieces,off.watch,&Piece::id);
         const auto i=size_t(part-variant.pieces.begin())+1;
         const auto& first=control.frames.front().bodies.at(i);
-        const auto& peak=control.frames.at(control.excursions.at(i)).bodies.at(i);
+        result.off_peak=control.excursions.at(i);
+        const auto& peak=control.frames.at(result.off_peak).bodies.at(i);
+        result.off_film=control.replay();
         result.off_mm=(center(peak)-center(first)).length();
+        for (size_t k=0;k<control.frames.size();++k)
+            if ((center(control.frames[k].bodies.at(i))-center(first)).length()>off.limit_mm) {
+                result.off_violation=int(k);break;
+            }
     } catch (const std::exception& e) {
         result.off_diagnostic=e.what();
     }
     if (stop.stop_requested()) {
         result.physics="cancelled";result.diagnostic="已取消，目标未检。";
-        result.frames.clear();result.off_mm.reset();
+        result.frames.clear();result.off_mm.reset();result.off_film.reset();
     }
     return result;
 }
 
 Verification compare_steps(const Plan& p,const Run& a,const Run& b) {
     Verification v;
-    if (!a.complete() || !b.complete() || a.view!=b.view || a.step_us!=250 || b.step_us!=125) {
+    if (!a.complete() || !b.complete() || a.view!=b.view || a.step_us!=250 || b.step_us!=125 ||
+        a.design!=p || b.design!=p) {
         v.message=b.diagnostic.empty()?"两次试算的输入或记录不一致，未复核。":"未复核 · "+b.diagnostic;
         return v;
     }
-    if (p.goal.off.drive && (!a.judged(p.goal) || !b.judged(p.goal))) {
+    if (p.goal.off.drive && (!a.measured(p.goal) || !b.measured(p.goal))) {
         v.message="断电对照未完成，未复核。";return v;
     }
     v.checked=true;
     v.primary=p.goal.id?a.frames[a.peak].displacement:a.farthest;
     v.fine=p.goal.id?b.frames[b.peak].displacement:b.farthest;
+    v.primary_rpm=std::abs(a.spin.rpm);
+    v.fine_rpm=std::abs(b.spin.rpm);
+    v.fine_tail_ms=b.tail_ms;
+    v.fine_ceiling_mm=b.ceiling.mm;
+    v.fine_off_mm=b.off_mm;
+    if (b.sequence.action>=0) v.fine_action_us=b.sequence.action*b.step_us;
+    v.fine_ordinal=b.sequence.ordinal;
+    v.fine_presses=int(b.sequence.starts.size());
+    v.fine_active=b.sequence.active;
     v.strokes=int(b.crossings.size());
+    const auto flag=[&](const char* name) {
+        if (v.changed) v.message+="、";
+        v.message+=name;
+        v.changed=true;
+    };
+    bool state_changed=false;
     for (const auto& body:p.pieces) if (body.hold.mode!=Hold::none) {
         const auto* x=a.frames.back().reading(body);
         const auto* y=b.frames.back().reading(body);
         if (x->teeth!=y->teeth) ++v.teeth;
-        if (x->state!=y->state) {v.changed=true;v.message="末帧锁止状态不同";}
+        if (x->state!=y->state) state_changed=true;
     }
-    if (v.teeth) {v.changed=true;v.message="末帧齿位不同";}
-    if (a.crossings.size()!=b.crossings.size()) {v.changed=true;v.message="到达次数不同";}
-    if (p.goal.off.drive && ((*a.off_mm<=p.goal.off.limit_mm)!=(*b.off_mm<=p.goal.off.limit_mm))) {
-        v.changed=true;v.message="断电对照判定不同";
-    }
-    if ((a.first_goal>=0)!=(b.first_goal>=0) || a.met(p.goal)!=b.met(p.goal)) {v.changed=true;v.message="目标判定不同";}
-    if (!v.changed) v.message=p.goal.id?"两次目标判定与次数一致":"两次试算均已完成";
+    // Compare the two raw outcomes independently of a previous review.
+    if (state_changed) flag("末帧锁止状态");
+    if (v.teeth) flag("末帧齿位");
+    if (a.crossings.size()!=b.crossings.size()) flag("到达次数");
+    if (p.goal.off.drive && ((*a.off_mm<=p.goal.off.limit_mm)!=(*b.off_mm<=p.goal.off.limit_mm)))
+        flag("断电对照判定");
+    if ((a.first_goal>=0)!=(b.first_goal>=0)) flag("行程判定");
+    if ((a.ceiling.violation>=0)!=(b.ceiling.violation>=0)) flag("越界判定");
+    const auto& x=a.sequence;
+    const auto& y=b.sequence;
+    if (x.matches!=y.matches || x.starts.size()!=y.starts.size() || (x.action>=0)!=(y.action>=0) ||
+        x.ordinal!=y.ordinal || x.active!=y.active) flag("计次或动作顺序");
+    if (v.changed) v.message+="不同";
+    else v.message=p.goal.id?"两次目标判定与次数一致":"两次试算均已完成";
     return v;
 }
 

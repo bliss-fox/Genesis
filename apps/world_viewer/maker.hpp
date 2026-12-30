@@ -25,6 +25,8 @@ struct Point {
 };
 Point unit(double degrees);
 enum class Shape { block, disk };
+// Decorative finishes have no corresponding body, inertia or contact surface.
+enum class Finish { normal, candy, cup, cherry, mint, indigo, honey };
 enum class Mount { free, fixed, pivot, guide };
 const char* mount_name(Mount m);
 enum class Hold { none, one_way, ratchet, latch };
@@ -54,6 +56,7 @@ struct Piece {
     double low{-20}, high{20};
     bool sample{};
     Retainer hold;
+    Finish finish{};
     bool inside(Point local) const;
     bool mobile() const { return mount==Mount::pivot || mount==Mount::guide; }
     bool operator==(const Piece&) const = default;
@@ -74,11 +77,30 @@ struct PowerOff {
     double limit_mm{1};
     bool operator==(const PowerOff&) const = default;
 };
+struct Line {
+    Id id{};
+    double angle{}, mm{1};
+    double reset_mm() const { return mm-std::min(.1,mm*.05); }
+    bool operator==(const Line&) const = default;
+};
+enum class Moment { release, contact, crossing };
+enum class Timing { during, before, after };
+struct Sequence {
+    Line stroke;
+    int ordinal{1};
+    Timing timing{};
+    Moment moment{};
+    Line action;
+    Id partner{};
+    bool operator==(const Sequence&) const = default;
+};
 struct Goal {
     Id id{};
     double angle{}, travel{10};
     int tail_ms{}, count{1};
     PowerOff off;
+    Sequence sequence;
+    Line ceiling;
     bool operator==(const Goal&) const = default;
 };
 bool valid_name(const std::string& name);
@@ -100,10 +122,14 @@ struct Plan {
     std::vector<Piece> pieces;
     std::vector<Spring> springs;
     std::vector<Group> groups;
-    std::string title;
+    std::string title,question;
     Goal goal;
     bool operator==(const Plan&) const = default;
     static Plan first();
+    static Plan dispenser();
+    static Plan counting();
+    static Plan candy_window();
+    Id insert_counter(Id latch);
     static Plan launcher();
     static Plan clamp();
     static Plan indexer();
@@ -176,6 +202,11 @@ public:
     void export_work(const std::filesystem::path& file) const;
 };
 
+struct Spin {
+    Id id{};
+    int frame{};
+    double rpm{};
+};
 struct Sample {
     int us{};
     std::vector<world::BodyFrame> bodies;
@@ -184,6 +215,7 @@ struct Sample {
     std::vector<float> normal_n;
     size_t contacts{};
     double penetration{}, displacement{}, spring_j{};
+    Spin fastest;
     const world::RetainerFrame* reading(const Piece& piece) const;
 };
 struct Event {
@@ -204,16 +236,72 @@ struct RestUnderLoad {
 struct Verification {
     bool checked{},changed{};
     double primary{},fine{};
+    double primary_rpm{},fine_rpm{};
+    double fine_tail_ms{},fine_ceiling_mm{};
+    std::optional<double> fine_off_mm;
+    int fine_action_us{-1},fine_ordinal{},fine_presses{};
+    bool fine_active{};
     int strokes{},teeth{};
     std::string message;
+    bool unresolved() const {return changed || (!checked && !message.empty());}
 };
+struct SequenceReading {
+    std::vector<int> starts,ends;  // [start,end) in sample indices, including the hysteresis band
+    int action{-1},ordinal{};
+    bool active{},matches{};
+    int at(int i) const {return int(std::ranges::upper_bound(starts,i)-starts.begin());}
+    bool held(int i) const {
+        const auto n=at(i);
+        return n && (n>int(ends.size()) || i<ends[n-1]);
+    }
+};
+struct BoundaryReading {
+    int peak{},violation{-1};
+    double mm{};
+};
+struct Pose2 {
+    Point pos;
+    double radians{};
+    Point apply(Point p) const {
+        const auto c=std::cos(radians),s=std::sin(radians);
+        return pos+Point{c*p.x-s*p.y,s*p.x+c*p.y};
+    }
+};
+Pose2 projected(const world::BodyFrame& body);
+// Read-only, planar copies for synchronized replay. Never accepted by Plan::input.
+struct Film {
+    Plan design;
+    int step_us{};
+    std::vector<Pose2> poses;
+    std::vector<float> travel;
+    struct Ratchet {Id id;std::vector<int> teeth;};
+    std::vector<Ratchet> ratchets;
+    std::vector<Spin> rotation;
+    Spin spin;
+    std::vector<Event> events;
+    std::vector<Touch> touches;
+    std::vector<int> crossings;
+    SequenceReading sequence;
+    BoundaryReading ceiling;
+    double peak{};
+    int peak_frame{};
+    Pose2 pose(int frame,Id id) const;
+    double distance(int frame,Id id) const;
+};
+struct Difference {
+    int frame{-1};
+    Id id{};
+    std::string label;
+};
+Difference first_difference(const Film& a,const Film& b);
 struct DriveComparison {
     Id drive{};
     int percent{};
     double power{},peak{},tail_ms{};
     int hits{},releases{};
     bool reached{},visible{true};
-    std::vector<float> travel;
+    std::optional<bool> combined;
+    Film film;
 };
 struct Run {
     int step_us{250};
@@ -230,13 +318,28 @@ struct Run {
     Verification verification;
     std::optional<DriveComparison> comparison;
     std::optional<double> off_mm;
+    std::optional<Film> off_film;
+    int off_peak{},off_violation{-1};
     std::string off_diagnostic;
+    Plan design;
+    SequenceReading sequence;
+    BoundaryReading ceiling;
+    Spin spin;
+    Id moved_most{};
+    int tail_start{-1};
     double tail_ms{};
     double farthest{}, penetration{};
     Id clash_a{},clash_b{};
     bool complete() const { return !frames.empty() && diagnostic.empty() && physics=="passed"; }
-    bool judged(const Goal& g) const {return g.id && complete() && (!g.off.drive || off_mm.has_value());}
-    bool met(const Goal& g) const {return judged(g) && first_goal>=0 && (!g.off.drive || *off_mm<=g.off.limit_mm);}
+    bool measured(const Goal& g) const {
+        return g.id && complete() && g==design.goal && (!g.off.drive || (off_mm && off_film && off_diagnostic.empty()));
+    }
+    bool judged(const Goal& g) const {return measured(g) && !verification.unresolved();}
+    bool met(const Goal& g) const {
+        return judged(g) && first_goal>=0 && (!g.off.drive || *off_mm<=g.off.limit_mm) &&
+            (!g.sequence.stroke.id || sequence.matches) && (!g.ceiling.id || ceiling.violation<0);
+    }
+    Film replay() const;
 };
 Run solve(const Plan& plan,const world::View& view,std::stop_token stop={},std::atomic<int>* progress=nullptr,bool fine=false);
 Verification compare_steps(const Plan& plan,const Run& coarse,const Run& fine);

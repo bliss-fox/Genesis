@@ -1,0 +1,409 @@
+{
+  "duration_ms": 1400,
+  "example": true,
+  "format": "genesis.maker",
+  "friction": 0.01,
+  "goal": {
+    "angle_deg": 0.0,
+    "ceiling": {
+      "angle_deg": 0.0,
+      "mm": 9.5,
+      "part": 15
+    },
+    "count": 1,
+    "part": 15,
+    "power_off": {
+      "drive": 1,
+      "max_mm": 1.0,
+      "watch": 11
+    },
+    "sequence": {
+      "action": 10,
+      "moment": 0,
+      "ordinal": 4,
+      "stroke": {
+        "angle_deg": 0.0,
+        "mm": 1.0,
+        "part": 5
+      },
+      "timing": 0
+    },
+    "tail_ms": 100,
+    "travel_mm": 6.0
+  },
+  "gravity": 0.0,
+  "groups": [
+    {
+      "id": 9,
+      "inlet": 10,
+      "members": [
+        10,
+        11
+      ],
+      "name": "蓄力弹射器",
+      "outlet": 11
+    },
+    {
+      "id": 14,
+      "inlet": 15,
+      "members": [
+        15
+      ],
+      "name": "接料台",
+      "outlet": 15
+    }
+  ],
+  "next": 21,
+  "pieces": [
+    {
+      "axis_deg": 0.0,
+      "center_mm": [
+        -38.0,
+        0.0
+      ],
+      "cutoff_ms": 0,
+      "density": 2700.0,
+      "drag": 1.0,
+      "drive": 25.0,
+      "example": true,
+      "id": 1,
+      "joint": 2,
+      "limits_mm": [
+        -20.0,
+        20.0
+      ],
+      "mount": 2,
+      "name": "偏心圆盘",
+      "pin_mm": [
+        8.0,
+        0.0
+      ],
+      "shape": 1,
+      "size_mm": [
+        48.0,
+        48.0,
+        12.0
+      ],
+      "stops": false
+    },
+    {
+      "axis_deg": 0.0,
+      "center_mm": [
+        -5.5,
+        0.0
+      ],
+      "cutoff_ms": 0,
+      "density": 2700.0,
+      "drag": 0.0,
+      "drive": 0.0,
+      "example": true,
+      "id": 3,
+      "joint": 4,
+      "limits_mm": [
+        -20.0,
+        20.0
+      ],
+      "mount": 3,
+      "name": "从动滑块",
+      "pin_mm": [
+        0.0,
+        0.0
+      ],
+      "shape": 0,
+      "size_mm": [
+        16.0,
+        36.0,
+        16.0
+      ],
+      "stops": false
+    },
+    {
+      "axis_deg": 0.0,
+      "center_mm": [
+        18.0,
+        12.0
+      ],
+      "cutoff_ms": 0,
+      "density": 2700.0,
+      "drag": 0.0,
+      "drive": 0.0,
+      "example": true,
+      "finish": 3,
+      "id": 5,
+      "joint": 6,
+      "limits_mm": [
+        -20.0,
+        20.0
+      ],
+      "mount": 3,
+      "name": "触片",
+      "pin_mm": [
+        0.0,
+        0.0
+      ],
+      "shape": 0,
+      "size_mm": [
+        8.0,
+        10.0,
+        12.0
+      ],
+      "stops": false
+    },
+    {
+      "axis_deg": 0.0,
+      "center_mm": [
+        -44.0,
+        -50.5
+      ],
+      "cutoff_ms": 0,
+      "density": 2700.0,
+      "drag": 0.6,
+      "drive": 0.0,
+      "example": true,
+      "id": 10,
+      "joint": 12,
+      "limits_mm": [
+        -6.0,
+        23.0
+      ],
+      "mount": 3,
+      "name": "弹簧推头",
+      "pin_mm": [
+        0.0,
+        0.0
+      ],
+      "retainer": {
+        "forward": true,
+        "interval": 0.0,
+        "mode": 3,
+        "release_ms": 0,
+        "source": 18,
+        "trigger": 0.8
+      },
+      "shape": 0,
+      "size_mm": [
+        24.0,
+        30.0,
+        12.0
+      ],
+      "stops": true
+    },
+    {
+      "axis_deg": 0.0,
+      "center_mm": [
+        -15.0,
+        -50.5
+      ],
+      "cutoff_ms": 0,
+      "density": 2700.0,
+      "drag": 1.0,
+      "drive": 0.0,
+      "example": true,
+      "finish": 1,
+      "id": 11,
+      "joint": 0,
+      "limits_mm": [
+        -20.0,
+        20.0
+      ],
+      "mount": 0,
+      "name": "橘子糖",
+      "pin_mm": [
+        0.0,
+        0.0
+      ],
+      "shape": 0,
+      "size_mm": [
+        22.0,
+        16.0,
+        12.0
+      ],
+      "stops": false
+    },
+    {
+      "axis_deg": 0.0,
+      "center_mm": [
+        47.5,
+        -49.5
+      ],
+      "cutoff_ms": 0,
+      "density": 2700.0,
+      "drag": 0.085,
+      "drive": 0.0,
+      "example": true,
+      "finish": 2,
+      "id": 15,
+      "joint": 16,
+      "limits_mm": [
+        0.0,
+        19.0
+      ],
+      "mount": 3,
+      "name": "接糖杯",
+      "pin_mm": [
+        0.0,
+        0.0
+      ],
+      "retainer": {
+        "forward": true,
+        "interval": 1.0,
+        "mode": 2,
+        "release_ms": 0,
+        "source": 0,
+        "trigger": 0.0
+      },
+      "shape": 0,
+      "size_mm": [
+        8.0,
+        30.0,
+        12.0
+      ],
+      "stops": true
+    },
+    {
+      "axis_deg": 0.0,
+      "center_mm": [
+        -26.0,
+        44.0
+      ],
+      "cutoff_ms": 0,
+      "density": 2700.0,
+      "drag": 3.4,
+      "drive": 0.0,
+      "example": true,
+      "finish": 5,
+      "id": 18,
+      "joint": 19,
+      "limits_mm": [
+        -20.0,
+        20.0
+      ],
+      "mount": 3,
+      "name": "计数滑块",
+      "pin_mm": [
+        0.0,
+        0.0
+      ],
+      "retainer": {
+        "forward": true,
+        "interval": 0.2,
+        "mode": 2,
+        "release_ms": 0,
+        "source": 0,
+        "trigger": 0.0
+      },
+      "shape": 0,
+      "size_mm": [
+        18.0,
+        10.0,
+        12.0
+      ],
+      "stops": false
+    }
+  ],
+  "question": "电机只有 25 mN·m。怎么按时送到，又不推过红线？",
+  "springs": [
+    {
+      "a": [
+        0,
+        [
+          64.0,
+          0.0
+        ]
+      ],
+      "b": [
+        3,
+        [
+          8.0,
+          0.0
+        ]
+      ],
+      "c": 0.12,
+      "id": 7,
+      "k": 120.0,
+      "rest_mm": 66.0
+    },
+    {
+      "a": [
+        0,
+        [
+          64.0,
+          12.0
+        ]
+      ],
+      "b": [
+        5,
+        [
+          4.0,
+          0.0
+        ]
+      ],
+      "c": 0.32,
+      "id": 8,
+      "k": 45.0,
+      "rest_mm": 42.0
+    },
+    {
+      "a": [
+        0,
+        [
+          -92.0,
+          -50.5
+        ]
+      ],
+      "b": [
+        10,
+        [
+          -12.0,
+          0.0
+        ]
+      ],
+      "c": 0.18,
+      "id": 13,
+      "k": 32.0,
+      "rest_mm": 52.0
+    },
+    {
+      "a": [
+        15,
+        [
+          4.0,
+          0.0
+        ]
+      ],
+      "b": [
+        0,
+        [
+          87.5,
+          -49.5
+        ]
+      ],
+      "c": 0.035,
+      "id": 17,
+      "k": 2.5,
+      "rest_mm": 36.0
+    },
+    {
+      "a": [
+        18,
+        [
+          9.0,
+          0.0
+        ]
+      ],
+      "b": [
+        5,
+        [
+          0.0,
+          5.0
+        ]
+      ],
+      "c": 0.45,
+      "id": 20,
+      "k": 1.0,
+      "rest_mm": 44.204072210600685
+    }
+  ],
+  "title": "最后一颗糖",
+  "version": 5
+}

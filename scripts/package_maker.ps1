@@ -22,7 +22,7 @@ function Add-MakerRuntimeFile([string]$Key,[string]$File,[long]$Expected=0) {
 Add-MakerRuntimeFile 'Genesis.exe' (Join-Path $viewer 'Genesis.exe')
 Add-MakerRuntimeFile 'start.json' (Join-Path $repo 'apps/world_viewer/cases/start.json')
 Add-MakerRuntimeFile 'README.txt' (Join-Path $repo 'docs/MAKER.md')
-foreach ($practice in 'suspension.maker.json','friction.maker.json','hanger.module.json') {
+foreach ($practice in 'suspension.maker.json','friction.maker.json','hanger.module.json','candy-window.maker.json') {
     $source=Join-Path $repo "apps/world_viewer/cases/maker/$practice"
     if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath (Join-Path $viewer "practice/$practice")).Hash) {
         throw "Rebuild the viewer before packaging $practice"

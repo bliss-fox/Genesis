@@ -131,6 +131,8 @@ void Plan::validate() const {
     std::set<Id> ids;
     const auto use=[&](Id id) { check(id>0 && id<next && ids.insert(id).second,"零件或连接编号重复或越界。"); };
     check(title.empty() || valid_name(title),"作品名称无效，请使用简短的文件名。");
+    check(question.size()<=240 && std::ranges::none_of(question,[](unsigned char c){return c<32;}),
+          "给下次留的话请写在一行内，最多 240 字节。");
     std::set<Id> grouped;
     for (const auto& g:groups) {
         use(g.id);
@@ -155,6 +157,7 @@ void Plan::validate() const {
         check(!p.name.empty() && p.name.size()<=96 && p.name.find_first_of("\r\n\t#") == std::string::npos &&
               p.name.find('\0')==std::string::npos,"零件名须在 1 至 96 字节内，不能包含换行或 #。");
         check(p.shape==Shape::block || p.shape==Shape::disk,"不支持的轮廓。");
+        check(p.finish>=Finish::normal && p.finish<=Finish::honey,"未知的零件涂装。");
         check(p.shape!=Shape::disk || p.width==p.height,"圆盘的直径不一致。");
         check(in(p.width,4,180) && in(p.height,4,140) && in(p.thickness,2,18) && in(p.density,100,20000),
               "宽度 4–180、高度 4–140、厚度 2–18 mm，密度 100–20000 kg/m³。");
@@ -183,6 +186,26 @@ void Plan::validate() const {
         check(goal.id && driver && driver->mobile() && find(off.watch),"请先修改目标中的断电限制，再移除相关零件或安装方式。");
         check(in(off.limit_mm,0,500),"断电位移上限应为 0–500 mm。");
     } else check(off==PowerOff{},"断电限制缺少动力件。");
+    const auto line_ok=[&](Line l,double low) {
+        return goal.id && find(l.id) && in(l.angle,-360,360) && in(l.mm,low,500);
+    };
+    check(goal.ceiling.id?line_ok(goal.ceiling,0):goal.ceiling==Line{},
+          "越界线需要有效零件与 0–500 mm 的上限。请先修改规矩，再移除零件。");
+    const auto& s=goal.sequence;
+    if (s.stroke.id) {
+        check(line_ok(s.stroke,.1) && s.ordinal>=1 && s.ordinal<=100,
+              "计次需要有效零件、0.1–500 mm 行程与 1–100 次序号。");
+        check(s.timing>=Timing::during && s.timing<=Timing::after,"未知的动作顺序。");
+        const auto* action=find(s.action.id);
+        check(action && s.moment>=Moment::release && s.moment<=Moment::crossing,
+              "动作对象已失效。请先修改规矩，再移除零件。");
+        check(s.moment==Moment::crossing?line_ok(s.action,.1):s.action==Line{action->id},
+              "动作越线距离应为 0.1–500 mm，其他动作不使用方向与距离。");
+        check(s.moment!=Moment::release || action->hold.mode!=Hold::none,
+              "要观察首次释放，请保留止动机构，或先修改规矩。");
+        check(!s.partner || (s.moment==Moment::contact && s.partner!=s.action.id && find(s.partner)),
+              "指定接触需要两个不同的有效零件。");
+    } else check(s==Sequence{},"动作顺序缺少计次零件。");
     check(in(goal.angle,-360,360) && in(goal.travel,.1,500),"目标距离应在 0.1–500 mm 之间。");
     check(goal.count>=1 && goal.count<=100 && goal.tail_ms>=0 && goal.tail_ms<=duration_ms &&
         (goal.count==1 || !goal.tail_ms),"目标次数与保持时间不匹配，保持时间不能超过试算时长。");
@@ -251,7 +274,7 @@ Plan Plan::with_power(Id drive,int percent) const {
     Plan trial=*this;
     const auto p=trial.find(drive);
     check(p && p->mobile() && p->power!=0,"请先选中带动力的滑块或转轴。");
-    check(percent>=0 && percent<100,"对照动力须小于原动力，范围 0–99%。");
+    check(percent>=0 && percent<=125 && percent!=100,"对照动力范围为 0–125%，须与原值不同。");
     p->power*=percent*.01;
     trial.validate();
     return trial;

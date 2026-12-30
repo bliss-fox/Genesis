@@ -346,13 +346,24 @@ bool Client::finish_studio_shot() {
     if (maker_open && maker_panel) {
         const bool saved=save_frame(out/"studio.png");
         const auto& m=*maker_panel;
+        const auto& drive=m.run.comparison;
+        const auto& goal=m.plan().goal;
         record(saved?"studio_shot":"studio_shot_failed",{{"scene","maker"},{"sample",int(m.cursor)},
             {"physics",m.run.physics},{"diagnostic",m.run.diagnostic},{"parts",m.plan().pieces.size()},
             {"groups",m.plan().groups.size()},{"contacts",m.run.touches.size()},{"events",m.run.events.size()},
-            {"verified",m.run.verification.checked},{"changed",m.run.verification.changed},
-            {"drive_percent",m.run.comparison?m.run.comparison->percent:-1},
-            {"drive_goal",!m.run.comparison || !m.plan().goal.id?"not_checked":m.run.comparison->reached?"reached":"missed"},
+            {"verified",m.run.verification.checked && !m.run.verification.changed},
+            {"verification_complete",m.run.verification.checked},{"changed",m.run.verification.changed},
+            {"fine_ceiling_mm",m.run.verification.checked && m.plan().goal.ceiling.id?m.run.verification.fine_ceiling_mm:-1.},
+            {"drive_percent",drive?drive->percent:-1},
+            {"drive_primary",!drive || !goal.id?"not_checked":drive->reached?"reached":"missed"},
+            {"drive_goal",!drive || !drive->combined?"not_checked":*drive->combined?"reached":"missed"},
             {"off_checked",m.run.off_mm.has_value()},{"off_mm",m.run.off_mm.value_or(-1.)},
+            {"off_frames",m.run.off_film?m.run.off_film->travel.size():0},{"revealed",m.revealed},
+            {"rpm",m.run.spin.rpm},{"off_diagnostic",m.run.off_diagnostic},
+            {"stroke",m.run.sequence.ordinal},{"sequence_ok",m.run.sequence.matches},
+            {"ceiling_mm",m.run.ceiling.mm},{"first_over",m.run.ceiling.violation},
+            {"compared_stroke",m.run.comparison?m.run.comparison->film.sequence.ordinal:0},
+            {"difference",m.difference.frame},{"cards",m.cards.size()},
             {"loaded_stops",m.run.rests.size()},{"primary_reached",m.run.complete() && m.run.first_goal>=0},
             {"preview_parts",m.pending?m.pending->layout.pieces.size():0},
             {"goal",!m.run.judged(m.plan().goal)?"not_checked":m.run.met(m.plan().goal)?"reached":"missed"}});

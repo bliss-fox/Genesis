@@ -269,6 +269,189 @@ void physical_contacts(const fs::path& out) {
     require(coast.rests.empty(),"unpowered time counted as powered contact");
 }
 
+void candy(const fs::path& out) {
+    auto p=Plan::dispenser();
+    const auto original=p;
+    const Id latch=p.groups.at(0).inlet,tab=p.find(latch)->hold.source;
+    const Id sweet=p.goal.off.watch,drive=p.goal.off.drive;
+    const auto a=check(p,"candy");
+    require(a.first_goal>0 && a.judged(p.goal) && !a.met(p.goal) && a.off_violation>0 && *a.off_mm>54,
+            "missed the power-off launch");
+    const auto& off=*a.off_film;
+    require(off.design.find(drive)->power==0 && !off.design.goal.off.drive &&
+        off.travel.size()==a.frames.size() && off.distance(0,sweet)==0 &&
+        std::abs(off.distance(a.off_peak,sweet)-*a.off_mm)<1e-9,"lost off poses or their clock");
+    require(off.distance(a.off_violation-1,sweet)<=p.goal.off.limit_mm &&
+            off.distance(a.off_violation,sweet)>p.goal.off.limit_mm,"not the first violating sample");
+    const auto no_motor=check(off.design,"candy actual off");
+    for (size_t i=0;i<no_motor.frames.size();i+=17) {
+        const auto& b=no_motor.frames[i].bodies.at(5);
+        const auto xy=off.pose(int(i),sweet).pos;
+        require(std::hypot(xy.x-1000*b.com_m[0],xy.y-1000*b.com_m[1])<1.e-7,"off film differs from independent run");
+    }
+    p.springs[1].rest=42;
+    const auto b=check(p,"relaxed");
+    require(b.met(p.goal) && b.off_violation<0 && *b.off_mm<.001,"relaxing spring did not prevent the leak");
+    // The facilitator uses these only after solo play. Omit automatic
+    // power-off so the player can predict before running a manual comparison.
+    for (const auto* variant:{&a,&b}) {
+        auto demo=variant->design;
+        demo.title=variant==&a?"样机 A":"样机 B";
+        demo.question="按一下，看看它怎么发糖。";
+        demo.goal.off={};
+        require(demo.input()==variant->design.input(),"diagnostic exercise changed physical input");
+        const auto recipe=demo.document();
+        require(Plan::read(recipe)==demo,"diagnostic recipe round trip");
+        store_document(out/(variant==&a?"A.maker.json":"B.maker.json"),recipe);
+    }
+    const auto left=a.replay(),right=b.replay();
+    const auto delta=first_difference(left,right);
+    require(first_difference(left,left).frame<0 && delta.frame>=0 && delta.id==latch &&
+            delta.frame*a.step_us==5000,"failed to find the first release difference");
+    require(first_difference(right,*b.off_film).frame>=0,"missing power-off divergence");
+    p.goal.ceiling={p.goal.id,0,9.5};
+    p.goal.sequence={{tab,0,1},1,Timing::during,Moment::release,{latch}};
+    const auto tagged=check(p,"observed");
+    require(tagged.sequence.matches && tagged.sequence.active && tagged.sequence.ordinal==1 &&
+            tagged.sequence.action*tagged.step_us==85250 && p.input()==b.design.input(),"unexpected release moment");
+    require(!b.judged(p.goal) && !tagged.met(b.design.goal),"stale rule accepted");
+    auto color=p;
+    color.pieces.front().finish=Finish::cherry;color.question="Will it work #2?";
+    require(color.input()==p.input(),"finish changed dynamics");
+    require(Plan::read(color.document())==color && color.document().at("version")==5,"v5 recipe");
+    store_document(out/"candy.maker.json",color.document());
+    const auto boxed=Module::extract(color,color.all(),"计次组件",drive,sweet);
+    require(boxed.layout.question.empty() && boxed.layout.goal==Goal{} &&
+            Module::read(boxed.document()).layout==boxed.layout,"component metadata or rule leakage");
+    auto doc=color.document();
+    doc["goal"]["sequence"]["matched"]=true;reject([&]{Plan::read(doc);});
+    doc=color.document();doc["version"]=4;reject([&]{Plan::read(doc);});
+    doc=color.document();doc["pieces"][0]["finish"]=7;reject([&]{Plan::read(doc);});
+    doc=color.document();doc["goal"]["ceiling"]["part"]=0;reject([&]{Plan::read(doc);});
+    doc=color.document();doc["goal"]["sequence"]["timing"]=3;reject([&]{Plan::read(doc);});
+    doc=color.document();doc["goal"]["sequence"]["ordinal"]=1.5;reject([&]{Plan::read(doc);});
+    doc=color.document();doc["goal"]["sequence"]["stroke"]["mm"]=0;reject([&]{Plan::read(doc);});
+    doc=color.document();doc["goal"]["sequence"]["action"]=sweet;reject([&]{Plan::read(doc);});
+    doc=color.document();doc["question"]="multi\nline";reject([&]{Plan::read(doc);});
+    Book edit(p);
+    auto invalid=edit.draft();invalid.erase(tab);
+    reject([&]{edit.apply(invalid);});
+    require(!edit.dirty() && edit.plan()==p,"failed rule edit changed the machine");
+
+    auto& s=p.goal.sequence;
+    s.moment=Moment::contact;s.action={p.goal.id};s.partner=sweet;s.timing=Timing::after;
+    const auto pair=check(p,"receive after first press");
+    require(pair.sequence.matches && pair.sequence.action>pair.sequence.starts[0],"pair order");
+    s.timing=Timing::before;
+    require(!check(p,"reversed order").sequence.matches,"wrong order accepted");
+    s.partner=drive;s.timing=Timing::after;
+    const auto absent=check(p,"missing contact");
+    require(absent.sequence.action<0 && !absent.sequence.matches,"invented contact");
+    s.moment=Moment::crossing;s.action=s.stroke;s.partner=0;
+    const auto exact=check(p,"same sample");
+    require(exact.sequence.action==exact.sequence.starts[0] && !exact.sequence.matches,"tie passed strict after");
+    s.timing=Timing::during;
+    require(check(p,"same sample active").sequence.matches,"first sample excluded from stroke");
+    s.timing=Timing::before;s.ordinal=99;
+    require(!check(p,"missing ordinal").sequence.matches,"missing stroke passed before");
+    require(original==Plan::dispenser(),"starter mutated");
+}
+
+void count_and_limit(const fs::path& out) {
+    auto p=Plan::counting();
+    Book(p).export_work(out/"counter.genesis.json");
+    store_document(out/"counter.maker.json",p.document());
+    const auto& goal=p.goal;
+    const auto drive=goal.off.drive;
+    for (int torque:{30,40,50}) {
+        p.find(drive)->power=torque;
+        const auto r=check(p,"counter");
+        const auto& log=r.sequence;
+        require(r.first_goal>0 && *r.off_mm<=goal.off.limit_mm && log.ordinal==torque/10 &&
+            log.active && log.matches==(torque==40) && r.met(goal)==log.matches,"count not independent of delivery");
+        const auto movie=r.replay();
+        const auto source=p.find(goal.sequence.action.id)->hold.source;
+        const auto rack=std::ranges::find(movie.ratchets,source,&Film::Ratchet::id);
+        require(rack!=movie.ratchets.end() && rack->teeth.size()==r.frames.size() &&
+                rack->teeth.at(log.action)==4 && rack->teeth.front()==0,"lost measured ratchet position");
+        const auto slot=1+size_t(std::ranges::find(p.pieces,goal.sequence.stroke.id,&Piece::id)-p.pieces.begin());
+        bool held=false;
+        int ordinal=0;
+        for (int i=0;i<=log.action;++i) {
+            const auto mm=1000*(r.frames[i].bodies[slot].com_m[0]-r.frames.front().bodies[slot].com_m[0]);
+            if (mm>=1 && !held) {held=true;++ordinal;}
+            if (mm<.95) held=false;
+        }
+        require(ordinal==log.ordinal && held==log.active,"measured count mismatch");
+        std::cout<<torque<<" mNm: stroke "<<log.ordinal<<" at "<<log.action*.25<<" ms"<<std::endl;
+    }
+    p.springs.back().stiffness=1;p.springs.back().damping=.45;
+    p.find(drive)->power=25;
+    p.goal.ceiling={goal.id,0,9.50};
+    auto& launch=p.springs.at(2);
+    for (int k:{32,33,34}) {
+        launch.stiffness=k;
+        if (k==32) {
+            const auto challenge=Plan::candy_window();
+            auto expected=p;expected.title=challenge.title;expected.question=challenge.question;
+            require(challenge==expected,"menu and editable handoff recipe disagree");
+            store_document(out/"candy-window.maker.json",challenge.document());
+            Book(challenge).export_work(out/"window.genesis.json");
+        }
+        auto r=check(p,"window");
+        require(r.sequence.matches && (r.first_goal>=0)==(k!=32) && (r.ceiling.violation>=0)==(k==34) &&
+                r.met(goal)==(k==33),"independent time and overshoot window");
+        const auto fine=solve(p,r.view,{},nullptr,true);
+        const auto v=compare_steps(p,r,fine);
+        require(v.checked && !v.changed && fine.met(goal)==r.met(goal),"half-step counter mismatch");
+        require(v.fine_off_mm==fine.off_mm && v.fine_tail_ms==fine.tail_ms && v.fine_ceiling_mm==fine.ceiling.mm &&
+                v.fine_ordinal==fine.sequence.ordinal && v.fine_action_us==fine.sequence.action*fine.step_us,
+                "review did not keep the individual observations");
+        require(r.tail_start>0 && r.tail_ms==(r.frames.back().us-r.frames.at(r.tail_start).us)*.001,
+                "hold bookmark is not aligned with the final interval");
+        if (k==33) {
+            r.verification=compare_steps(p,r,Run{});
+            require(!r.judged(goal) && !r.met(goal) && r.measured(goal),"failed review left a green verdict");
+            r.verification=compare_steps(p,r,fine);
+            require(r.met(goal),"a new review could not replace an incomplete one");
+            // Place a limit between two independently measured peaks. Both
+            // integration steps keep their actual readings, with no green verdict.
+            auto edge=p;
+            edge.goal.ceiling.mm=(r.ceiling.mm+fine.ceiling.mm)*.5;
+            auto a=check(edge,"boundary");
+            const auto b=solve(edge,a.view,{},nullptr,true);
+            require(a.met(edge.goal)!=b.met(edge.goal),"boundary did not separate the two time steps");
+            a.verification=compare_steps(edge,a,b);
+            require(a.verification.checked && a.verification.changed && !a.judged(edge.goal) && !a.met(edge.goal) &&
+                    a.measured(edge.goal),"conflicting review exposed a verdict");
+        }
+        std::cout<<k<<" N/m: "<<r.ceiling.mm<<" mm, "<<r.tail_ms<<" ms"<<std::endl;
+    }
+    launch.stiffness=24;
+    const auto solo=p;
+    p.find(goal.off.watch)->pos.x+=5;
+    require(check(p,"move candy").first_goal<0,"moving candy alone should miss");
+    p=solo;
+    p.translate(p.groups.front(),{20,0});
+    const auto moved=check(p,"move launcher");
+    require(moved.met(goal) && moved.ceiling.mm<8 && moved.tail_ms>120,"alternative layout");
+    std::stop_source stop;stop.request_stop();
+    const auto cancelled=solve(p,moved.view,stop.get_token());
+    require(!cancelled.off_film && !cancelled.judged(goal),"cancelled run exposed a verdict");
+    reject([&]{cancelled.replay();});
+
+    Plan free;
+    const auto disk=free.add(Shape::disk,{0,0});
+    free.mount(disk,Mount::pivot);free.find(disk)->power=40;
+    const auto spin=check(free,"free rotor");
+    require(spin.spin.id==disk && spin.spin.rpm>370 && spin.farthest<.001 && !spin.judged(free.goal),"free spin reading");
+    const auto movie=spin.replay();
+    require(movie.rotation.size()==spin.frames.size() && movie.rotation.at(spin.spin.frame).rpm==spin.spin.rpm &&
+            movie.rotation.front().rpm==0,"free rotor replay lost measured speed");
+    const auto audit=compare_steps(free,spin,solve(free,spin.view,{},nullptr,true));
+    require(audit.checked && audit.primary_rpm>370 && audit.fine_rpm>370,"free rotor review lost peak speeds");
+}
+
 void open_challenges(const fs::path& out) {
     auto p=Plan::hold_challenge();
     const auto loss=check(p,"hold challenge");
@@ -316,6 +499,11 @@ void open_challenges(const fs::path& out) {
     reject([&]{p.with_power(0,50);});
     reject([&]{p.with_power(driver,-1);});
     reject([&]{p.with_power(driver,100);});
+    require(p.with_power(driver,125).find(driver)->power==50,"raised power");
+    reject([&]{p.with_power(driver,126);});
+    auto excessive=p;
+    excessive.find(driver)->power=295;
+    reject([&]{excessive.with_power(driver,125);});
     reject([&]{p.with_power(p.pieces[2].id,0);});
 }
 }
@@ -330,6 +518,8 @@ int wmain(int argc,wchar_t** argv) {
         together(out);
         physical_contacts(out);
         open_challenges(out);
+        candy(out);
+        count_and_limit(out);
         std::cout<<"maker ok"<<std::endl;
         return 0;
     } catch(const std::exception& e) { std::cerr<<e.what()<<std::endl;return 1; }

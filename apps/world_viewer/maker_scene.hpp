@@ -23,11 +23,7 @@ inline Point rot(Point p,double a) {
     return {std::cos(a)*p.x-std::sin(a)*p.y,std::sin(a)*p.x+std::cos(a)*p.y};
 }
 inline double angle(Point p) {return std::atan2(p.y,p.x)*180/std::numbers::pi;}
-struct Pose {
-    Point pos{};
-    double radians{};
-    Point apply(Point p) const {return pos+rot(p,radians);}
-};
+using Pose=Pose2;
 inline size_t index(const Plan& p,Id id) {
     return id?1+size_t(std::ranges::find(p.pieces,id,&Piece::id)-p.pieces.begin()):0;
 }
@@ -36,10 +32,7 @@ inline size_t index(const Plan& p,Id id) {
 inline Pose pose(const Desk& d,Id id) {
     if (!id) return {};
     if (const auto* f=d.sample()) {
-        const auto& body=f->bodies.at(index(d.plan(),id));
-        const auto& q=body.rotation_wxyz;
-        return {{body.com_m[0]*1000,body.com_m[1]*1000},
-            std::atan2(2*(q[0]*q[3]+q[1]*q[2]),1-2*(q[2]*q[2]+q[3]*q[3]))};
+        return projected(f->bodies.at(index(d.plan(),id)));
     }
     return {d.shown().find(id)->pos,0};
 }

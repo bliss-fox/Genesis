@@ -11,8 +11,13 @@ using ui::space::Workshop;
 
 enum class Tool { select, block, disk, pivot, guide, spring, fixed, goal };
 enum class Grip { none, body, group, pin, guide, spring_a, spring_b, goal, pan, orbit };
+enum class Pair { none, off, previous, drive, saved };
+enum class Pick { none, target, stroke, action, partner, ceiling };
 enum class Control { feed, eject, receiver, pack, name, save_pack, saved, blank, work, inspect_spring, soft,
-    reduced, unpowered, apply_drive, process, challenges, relay_challenge, hold_challenge, wire_value, count };
+    reduced, raised, unpowered, apply_drive, process, challenges, relay_challenge, hold_challenge, wire_value,
+    skip, rules, confirm, sequence, ordinal, choose_stroke, choose_action, ceiling, limit, counter, relax,
+    single, off, difference, match, question, save_named, free_play, order_page, limit_page, dispense, pair_first,
+    window, auto_run, stiffness, prior, count };
 
 struct Layout {
     float w{},h{},em{},bar{},rail{},foot{},side{},x0{},x1{},y0{},y1{};
@@ -20,13 +25,19 @@ struct Layout {
     ImVec2 middle() const { return {(.5f*(x0+x1)),(.5f*(y0+y1))}; }
 };
 struct Desk {
-    explicit Desk(const fs::path& folder,Plan p=Plan::first());
+    explicit Desk(const fs::path& folder,Plan p=Plan::dispenser());
     fs::path root;
     std::unique_ptr<Book> book;
     std::unique_ptr<Trial> trial;
     Run run;
-    struct Previous {Goal goal; double peak{}; int hits{}; std::vector<float> travel;};
-    std::optional<Previous> previous;
+    Film current;
+    std::optional<Film> previous,pinned;
+    Pair pair{};
+    Difference difference;
+    bool revealed{},quick_results{},live_drag{};
+    std::optional<Goal> proposal;
+    Pick picking{};
+    int rule_page{};
     bool cancelling{},playing{},loop{},grid{true},snap{true},back{},fullscreen{};
     double cursor{};
     float speed{.25f};
@@ -48,6 +59,8 @@ struct Desk {
     bool review{}, verifying{};
     struct DriveTrial {Id drive;int percent;double power;world::View expected;};
     std::optional<DriveTrial> comparing;
+    std::optional<world::View> comparing_work;
+    std::optional<Plan> queued_work;
     Id compare_drive{};
     std::vector<fs::path> files;
     bool library{},packing{},group_view{};
@@ -62,7 +75,14 @@ struct Desk {
     Point placement{};
     Id wire_source{};
     double wire_at{};
-    std::string work_name;
+    std::string work_name,work_question;
+    struct Card {
+        std::optional<Plan> work;
+        std::vector<Pose2> illustration;
+        int us{-1};
+        std::string error;
+    };
+    std::vector<Card> cards;
 
     const Plan& plan() const { return book->plan(); }
     const Plan& shown() const { return gesture?*gesture:field?*field:plan(); }
@@ -74,7 +94,20 @@ struct Desk {
     void release_pointer();
     void abort();
     void revoke();
-    void remember(const Goal& goal);
+    void clear_run(bool retain);
+    void show_pair(Pair mode);
+    const Film* reference() const;
+    void compare_work(const fs::path& file);
+    void compare_work(Plan other);
+    void branch();
+    void add_counter(Id latch);
+    void start_rules();
+    void pick_rule(Id id);
+    void rules_panel();
+    void pair_scene();
+    void play_actions();
+    void gallery();
+    void load_card(size_t index);
     bool change(Plan p,Id selection);
     void history(bool forward);
     void remove();
@@ -82,7 +115,7 @@ struct Desk {
     void replace(Plan p);
     void open(const fs::path& path);
     bool open_external(bool component);
-    void save(bool archive=false);
+    void save(bool archive=false,bool named=false);
     void scan();
     void browse();
     void collect(const Group* group=nullptr);
@@ -102,6 +135,8 @@ struct Desk {
     bool comparison_panel();
     bool check_drive(int frame_no);
     bool check_signal(int frame_no);
+    bool check_play(int frame_no,bool album,bool layout);
+    bool check_branch(int frame_no);
     void cancel();
     void tick();
     void replay();
@@ -126,7 +161,6 @@ struct Desk {
     void properties(Plan& p);
     void part_properties(Plan& p,Piece& part);
     void spring_properties(Plan& p,Spring& spring);
-    void goal_properties(Plan& p);
     void run_summary();
     void review_panel();
     void diagnose();

@@ -38,7 +38,7 @@ void Module::validate() const {
     if (layout.pieces.empty()) throw std::invalid_argument("请选择至少一个零件。");
     if ((inlet && !layout.find(inlet)) || (outlet && !layout.find(outlet)))
         throw std::invalid_argument("组件的输入和输出必须在选区内。");
-    if (!layout.groups.empty() || layout.goal!=Goal{} || !layout.title.empty())
+    if (!layout.groups.empty() || layout.goal!=Goal{} || !layout.title.empty() || !layout.question.empty())
         throw std::invalid_argument("组件文件不应携带分组、作品名或试验目标。");
     layout.validate();
 }
@@ -188,6 +188,77 @@ Plan Plan::relay_challenge() {
     latch.source=0;
     latch.trigger=0;
     p.goal.off={p.groups.front().inlet,p.groups[1].outlet,1};
+    return p;
+}
+
+Plan Plan::dispenser() {
+    auto p=first();
+    p.title="一颗橘子糖";
+    p.question="拔掉电机，糖还会跑出来吗？";
+    const Id tab=p.goal.id;
+    // Move the tab, retaining the original spring. No special starting impulse.
+    p.find(tab)->pos.x=18;
+    p.find(tab)->finish=Finish::cherry;
+    const auto launcher=Module::eject().insert(p,{-48,-50.5});
+    const auto tray=Module::catch_slide().insert(p,{65.5,-49.5});
+    auto& candy=*p.find(launcher.outlet);
+    candy.name="橘子糖";candy.finish=Finish::candy;
+    auto& cup=*p.find(tray.outlet);
+    cup.name="接糖杯";cup.finish=Finish::cup;
+    p.wire(tab,launcher.inlet,1);
+    p.goal={tray.outlet,0,6,100};
+    p.goal.off={p.pieces.front().id,candy.id,1};
+    return p;
+}
+
+// A removable rack driven by a diagonal spring. Its release depends on rack
+// travel, never on the player's requested number of strokes.
+Id Plan::insert_counter(Id latch) {
+    const auto* lock=find(latch);
+    const auto* trigger=lock?find(lock->hold.source):nullptr;
+    if (!trigger || trigger->mount!=Mount::guide)
+        throw std::invalid_argument("请选择由滑块触发释放的止动件。");
+    const Id source=trigger->id;
+    const Point hook{0,trigger->height*.5};
+    auto staged=*this;
+    const auto id=staged.add(Shape::block,trigger->pos+Point{-44,32},"计数滑块");
+    staged.mount(id,Mount::guide);
+    auto& rack=*staged.find(id);
+    rack.width=18;rack.height=10;rack.drag=3.4;
+    rack.sample=true;rack.finish=Finish::indigo;
+    rack.hold={Hold::ratchet,1,.2};
+    const Id link=staged.connect({id,{9,0}},{source,hook});
+    staged.spring(link)->stiffness=10;
+    staged.spring(link)->damping=.01;
+    staged.wire(id,latch,.8);
+    staged.duration_ms=std::max(duration_ms,1400);
+    staged.validate();
+    *this=std::move(staged);
+    return id;
+}
+
+Plan Plan::counting() {
+    auto p=dispenser();
+    p.title="数到几才发糖";
+    p.question="电机转慢一点，还会数对吗？";
+    auto& spring=p.springs.at(1);
+    spring.rest=(p.point(spring.a)-p.point(spring.b)).length();
+    const Id latch=p.groups.front().inlet;
+    const Id tab=p.find(latch)->hold.source;
+    p.insert_counter(latch);
+    p.goal.sequence={{tab,0,1},4,Timing::during,Moment::release,{latch}};
+    return p;
+}
+
+Plan Plan::candy_window() {
+    auto p=counting();
+    p.title="最后一颗糖";
+    p.question="电机只有 25 mN·m。怎么按时送到，又不推过红线？";
+    p.find(p.goal.off.drive)->power=25;
+    p.springs.back().stiffness=1;
+    p.springs.back().damping=.45;
+    p.springs.at(2).stiffness=32;
+    p.goal.ceiling={p.goal.id,0,9.5};
     return p;
 }
 } // namespace genesis::maker

@@ -525,6 +525,16 @@ struct Geometry {
             mat.SetReflectance(.12f);
             mat.textures[MaterialComponent::BASECOLORMAP].resource=drawing_grid();
         }
+        if (type==Surface::wrapper || type==Surface::cup_print) {
+            const auto print=maker_print(type);
+            mat.shaderType=MaterialComponent::SHADERTYPE_PBR_CLEARCOAT;
+            mat.SetClearcoatFactor(.55f);
+            mat.SetClearcoatRoughness(.21f);
+            mat.SetRoughness(.43f);
+            mat.textures[MaterialComponent::BASECOLORMAP].resource=print;
+            mat.textures[MaterialComponent::EMISSIVEMAP].resource=print;
+            mat.SetEmissiveColor({1,1,1,.34f});
+        }
         if (type==Surface::tachometer || type==Surface::regulator || type==Surface::stopwatch || type==Surface::watch_bird) {
             mat.SetMetalness(.03f);
             mat.SetRoughness(.69f);
@@ -609,7 +619,8 @@ Workshop::Workshop(const ViewSettings& preferences):settings(preferences) {
                 geo.mesh.vertex_uvset_0[k]={.5f+.5f*p.x,.5f-.5f*p.y};
             }
         }
-        else if (type==Surface::plate || type==Surface::scale_bar || type==Surface::graph || type==Surface::lag_scale) {
+        else if (type==Surface::plate || type==Surface::scale_bar || type==Surface::graph || type==Surface::lag_scale ||
+                 type==Surface::wrapper || type==Surface::cup_print) {
             geo.casting(type==Surface::graph?.004f:.035f);
             const float span=type==Surface::graph?.5f:.499f;
             for (size_t k=0;k<geo.mesh.vertex_positions.size();++k) {

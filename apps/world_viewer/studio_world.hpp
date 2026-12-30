@@ -11,7 +11,9 @@ namespace genesis::maker { struct Desk; }
 namespace genesis::ui::space {
 enum class Surface { paint,steel,glow,glass,pin,bolt,ring,upright,washer,handwheel,wood,leather,
                      jacket,fin,rim,tachometer,regulator,feed_line,trim,bezel,border,paper,
-                     plate,scale_bar,shade,graph,pendulum_arc,rocker_arc,train_board,cabochon,signal,bead,enamel,bed,stopwatch,watch_bird,lag_scale,count };
+                     plate,scale_bar,shade,graph,pendulum_arc,rocker_arc,train_board,cabochon,signal,bead,enamel,bed,stopwatch,watch_bird,lag_scale,
+                     wrapper,cup_print,count };
+wi::Resource maker_print(Surface kind);
 wi::Resource dial_face(Surface kind);
 // Static square maps are filtered once. Data maps stay linear.
 inline constexpr int texture_side=512;

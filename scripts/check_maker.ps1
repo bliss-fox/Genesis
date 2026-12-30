@@ -58,6 +58,45 @@ function Test-MakerCapture {
                 throw "$Mode did not rebuild, save and reopen the assembly"
             }
         }
+        if ($Mode -in 'maker.candy','maker.sweet' -and
+            ($event.physics -ne 'passed' -or !$event.primary_reached -or !$event.off_checked -or
+             $event.off_frames -ne 2401 -or $event.off_mm -lt 54 -or $event.revealed -ne ($Mode -eq 'maker.sweet'))) {
+            throw "$Mode lost the independent power-off film or exposed a premature verdict"
+        }
+        if ($Mode -eq 'maker.remix' -and
+            (!$event.sequence_ok -or $event.stroke -ne 4 -or $event.off_frames -ne 5601 -or
+             $event.drive_primary -ne 'reached' -or $event.drive_goal -ne 'not_checked' -or
+             $event.compared_stroke -ne 3 -or $event.drive_percent -ne 75 -or
+             $event.first_over -ne -1 -or $event.ceiling_mm -lt 7 -or $event.ceiling_mm -gt 9.5 -or $event.cards -ne 3)) {
+            throw 'Saved rule, counter, limit or independent reduced-power comparison is missing'
+        }
+        if ($Mode -eq 'maker.shelf') {
+            $frames=@(Get-ChildItem -LiteralPath (Join-Path $dest 'works\Maker\Frames') -File -Filter '*.frame.json')
+            if ($event.cards -ne 2 -or $frames.Count -ne 2) {throw 'Missing named versions or historical frames'}
+        }
+        if ($Mode -eq 'maker.spin' -and ($event.rpm -lt 370 -or !$event.revealed -or $event.physics -ne 'passed')) {
+            throw 'Free centred rotor did not expose a measured speed'
+        }
+        if ($Mode -eq 'maker.window' -and (!$event.off_checked -or $event.stroke -ne 4 -or !$event.sequence_ok -or
+            $event.first_over -ne -1 -or $event.ceiling_mm -lt 9.1 -or $event.primary_reached)) {
+            throw 'Timed handoff example should miss only the holding time'
+        }
+        if ($Mode -eq 'maker.layout' -and (!$event.off_checked -or $event.stroke -ne 4 -or !$event.sequence_ok -or
+            $event.first_over -ne -1 -or $event.ceiling_mm -gt 8 -or !$event.primary_reached)) {
+            throw 'Alternative layout did not solve the same problem'
+        }
+        if ($Mode -eq 'maker.audit' -and (!$event.verification_complete -or !$event.changed -or $event.verified -or
+            $event.ceiling_mm -le 9.39 -or $event.fine_ceiling_mm -le 9.38 -or $event.fine_ceiling_mm -gt 9.39)) {
+            throw 'A disagreement across time steps must withhold the combined verdict'
+        }
+        if ($Mode -eq 'maker.unchecked' -and
+            ($event.off_checked -or $event.off_frames -ne 0 -or !$event.off_diagnostic -or !$event.revealed)) {
+            throw 'Zero original power must immediately report an unchecked control'
+        }
+        if ($Mode -eq 'maker.branch' -and
+            ($event.physics -ne 'passed' -or $event.cards -ne 1 -or !$event.revealed -or $event.off_checked)) {
+            throw 'Did not preserve the original while remaking the free toy'
+        }
         if ($Mode -eq 'maker.process' -and ($event.changed -or $event.contacts -ne 3)) {
             throw "$Mode lost the second integration or reported different end teeth"
         }
@@ -92,7 +131,9 @@ function Test-MakerCapture {
     Write-Output "$Mode $Width x $Height   $($event.physics)   $($event.goal)"
 }
 
-Test-MakerCapture 'maker' 1400 875 'not_checked' 3
+Test-MakerCapture 'maker' 1400 875 'not_checked' 6
+Test-MakerCapture 'maker.candy' 1280 800 'missed' 6
+Test-MakerCapture 'maker.remix' 1540 970 'reached' 7
 Test-MakerCapture 'maker.tune' 1360 850 'reached' 3 -Fine
 Test-MakerCapture 'maker.walk' 1280 800 'missed' 2
 Test-MakerCapture 'maker.assemble' 1360 850 'not_checked' 5
@@ -103,6 +144,16 @@ Test-MakerCapture 'maker.timer' 1440 900 'missed' 5
 Test-MakerCapture 'maker.relay' 1440 900 'reached' 5
 Test-MakerCapture 'maker.overlap' 1120 700 'not_checked' 3 -Block
 if (!$Quick) {
+    Test-MakerCapture 'maker.sweet' 960 620 'missed' 6
+    Test-MakerCapture 'maker.shelf' 1360 850 'not_checked' 6
+    Test-MakerCapture 'maker.branch' 1280 800 'not_checked' 5
+    Test-MakerCapture 'maker.spin' 1120 700 'not_checked' 1
+    Test-MakerCapture 'maker.unchecked' 1200 750 'not_checked' 6
+    Test-MakerCapture 'maker.rules' 1120 700 'reached' 7
+    Test-MakerCapture 'maker.count' 1360 850 'reached' 7
+    Test-MakerCapture 'maker.window' 1440 900 'missed' 7
+    Test-MakerCapture 'maker.layout' 1440 900 'reached' 7
+    Test-MakerCapture 'maker.audit' 1500 960 'not_checked' 7
     Test-MakerCapture 'maker.problems' 1180 737 'not_checked' 3 -BundledFont
     Test-MakerCapture 'maker.friction' 1366 768 'missed' 2
     Test-MakerCapture 'maker.suspension' 1366 768 'missed' 1

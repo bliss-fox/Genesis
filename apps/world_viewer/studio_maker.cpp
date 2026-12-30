@@ -3,6 +3,44 @@
 #include <numbers>
 
 namespace genesis::ui::space {
+// A confectioner's spiral and a striped cup, printed on the moving front
+// faces. Only the solid underneath each print can take part in a contact.
+wi::Resource maker_print(Surface kind) {
+    constexpr int n=texture_side;
+    std::vector<uint32_t> pixels(size_t(n)*n);
+    constexpr auto rgb=[](unsigned r,unsigned g,unsigned b){return r|(g<<8)|(b<<16)|0xff000000u;};
+    constexpr unsigned cream=rgb(255,245,209),orange=rgb(255,117,30),cherry=rgb(221,42,25),
+        apricot=rgb(255,185,56),jade=rgb(29,185,154),lagoon=rgb(13,104,101);
+    for (int row=0;row<n;++row) for (int col=0;col<n;++col) {
+        const float x=(col+.5f)*2/n-1,y=(row+.5f)*2/n-1,ax=std::abs(x),ay=std::abs(y);
+        unsigned color;
+        if (kind==Surface::wrapper) {
+            color=std::sin(19*x+10*y)>0?orange:rgb(255,147,32);
+            if (ax>.89f) color=std::sin(32*y)>0?cherry:orange;
+            if (ay>.85f) color=cherry;
+            if (ax<.831f && ay<.17f+(ax-.39f)*.75f) color=cream;
+            const float u=x*1.375f,r=std::sqrt(u*u+y*y);
+            if (r<.707f) color=orange;
+            if (r<.647f) color=cream;
+            if (r<.536f) color=std::sin(5*std::atan2(y,u)+7.1f*r)>0?cherry:cream;
+            if (r<.099f) color=apricot;
+        } else {
+            color=lagoon;
+            if (ay>.85f) color=jade;
+            if (ay>.87f && ay<.91f) color=cream;
+            if (ax<.78f-.32f*(y+.25f) && y>-.18f && y<.49f)
+                color=std::abs(x)<.2f?jade:cream;
+            if (ax<.88f && y>-.27f && y<-.18f) color=apricot;
+            for (const float side:{-1.f,1.f}) {
+                const float u=x-.34f*side,v=(y+.49f+side*.08f)*3.75f;
+                if (u*u+v*v<.075f) color=side>0?orange:cream;
+            }
+        }
+        pixels[size_t(row)*n+col]=color;
+    }
+    return workshop_texture(pixels,wi::graphics::Format::R8G8B8A8_UNORM_SRGB);
+}
+
 void Workshop::draw_maker(maker::Desk& desk) {
     using namespace maker::stage;
     using maker::Point;
@@ -56,6 +94,11 @@ void Workshop::draw_maker(maker::Desk& desk) {
         const bool engaged=sample && sample->normal_n.at(i+1)>.001f;
         Vec color=p.id==plan.goal.id?jade:p.mount==Mount::pivot?bronze:p.mount==Mount::guide?steel:
             p.mount==Mount::fixed?blue:coral;
+        if (p.finish!=maker::Finish::normal) {
+            constexpr std::array<Vec,7> palette{{{}, {1.f,.265f,.024f},jade,{.92f,.065f,.07f},
+                                                 {.075f,.935f,.657f},{.32f,.257f,.96f},gold}};
+            color=palette.at(size_t(p.finish));
+        }
         if (desk.run.clash_a==p.id || desk.run.clash_b==p.id) color={.99f,.06f,.028f};
         if (selected || desk.hover==p.id) color=color*1.14f;
         if (engaged) color=color*.68f+gold*.32f;
@@ -69,6 +112,19 @@ void Workshop::draw_maker(maker::Desk& desk) {
         }
         const auto top=float(p.thickness*.5);
         const auto pin=p.pos+p.pin;
+        if ((p.finish==maker::Finish::candy || p.finish==maker::Finish::cup) &&
+            desk.run.clash_a!=p.id && desk.run.clash_b!=p.id) {
+            const auto surface=p.finish==maker::Finish::candy?Surface::wrapper:Surface::cup_print;
+            const float r=scale*(p.shape==maker::Shape::disk?.345f:.49f);
+            box({},{r*float(p.width),r*float(p.height),scale*.06f},{1,1,1},surface);
+            const auto& t=*world.transforms.GetComponent(pieces.at(i+1).id);
+            auto& print=*world.transforms.GetComponent(pool[used-1]);
+            print.rotation_local=t.rotation_local;
+            const auto normal=DirectX::XMVectorSet(0,0,-(top+.075f)*scale,0);
+            const auto offset=DirectX::XMVector3Rotate(normal,DirectX::XMLoadFloat4(&t.rotation_local));
+            DirectX::XMStoreFloat3(&print.translation_local,DirectX::XMVectorAdd(offset,DirectX::XMLoadFloat3(&t.translation_local)));
+            print.SetDirty();
+        }
         if (p.mount==Mount::pivot) {
             const auto radius=float(std::min({p.width,p.height,40.})*.112);
             const float r=scale*radius;

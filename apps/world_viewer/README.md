@@ -13,7 +13,7 @@ Windows x64 原生 DX12 CAD/CAE 客户端（`Genesis.exe`），基于 **Wicked E
 
 ## 从绘图机到机械燕
 
-无参数启动进入[自由造物台](../../docs/MAKER.md)。按 F5 运行，M 管理独立组件，W 建立联动释放。支持 `--maker`、直接传入 `.maker.json` 或 `.module.json` 路径。工程副本可用 `--workbench` 工作台载入。桌面手势验收可运行 `scripts/check_maker.ps1`。
+无参数启动进入[自由造物台](../../docs/MAKER.md)的「一颗橘子糖」。按台面橙色按钮或 F5，从同一起点算出通电和断电两轮。用「我的规矩」指定计次、动作顺序和越界线。M 管理独立组件，W 建立联动释放。支持 `--maker`、直接传入 `.maker.json` 或 `.module.json` 路径。工程副本可用 `--workbench` 工作台载入。桌面手势验收可运行 `scripts/check_maker.ps1`。
 
 在主仓目录用 PowerShell 7 运行下列命令。验收在独立新目录内建立作品和截图，命令不读取用户作品。打包使用编译清单中的 DLL、字体、400 个引擎着色器、两个界面着色器以及指定的材质、示例、许可证和手册。打包后可用 `-Viewer` 指向解压后的程序目录，重跑原生窗口验收。
 

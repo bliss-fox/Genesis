@@ -8,9 +8,13 @@ namespace {
 json xy(Point p) {return json::array({p.x,p.y});}
 Point point2(const json& a) {return {a.at(0).get<double>(),a.at(1).get<double>()};}
 json location(Point p,double z=0) {return json::array({p.x,p.y,z});}
+json marker(Line l) {return {{"part",l.id},{"angle_deg",l.angle},{"mm",l.mm}};}
 int number(const json& v) {
     if (!ui::integer_in(v,0,10000000)) throw std::invalid_argument("编号或整数超出范围。");
     return v.get<int>();
+}
+Line read_line(const json& v) {
+    return {number(v.at("part")),v.at("angle_deg").get<double>(),v.at("mm").get<double>()};
 }
 }
 
@@ -123,11 +127,15 @@ json Plan::document() const {
     validate();
     json rows=json::array(),spr=json::array();
     int version=1;
+    const auto& seq=goal.sequence;
+    const bool v5=!question.empty() || seq.stroke.id || goal.ceiling.id ||
+        std::ranges::any_of(pieces,[](const auto& b){return b.finish!=Finish::normal;});
     for (const auto& p:pieces) {
         rows.push_back({{"id",p.id},{"name",p.name},{"shape",int(p.shape)},{"mount",int(p.mount)},
             {"joint",p.joint},{"center_mm",xy(p.pos)},{"pin_mm",xy(p.pin)},{"size_mm",{p.width,p.height,p.thickness}},
             {"density",p.density},{"axis_deg",p.axis},{"drive",p.power},{"drag",p.drag},{"cutoff_ms",p.cutoff_ms},
             {"stops",p.stops},{"limits_mm",{p.low,p.high}},{"example",p.sample}});
+        if (p.finish!=Finish::normal) rows.back()["finish"]=int(p.finish);
         const auto& h=p.hold;
         if (h.mode!=Hold::none) {
             version=2;
@@ -147,7 +155,7 @@ json Plan::document() const {
     json doc={{"format","genesis.maker"},{"version",version},{"next",next},{"example",sample},{"duration_ms",duration_ms},
         {"friction",friction},{"gravity",gravity},{"pieces",rows},{"springs",spr},
         {"goal",target}};
-    if (!groups.empty() || !title.empty() || goal.off.drive) {
+    if (!groups.empty() || !title.empty() || goal.off.drive || v5) {
         doc["version"]=3;
         doc["title"]=title;
         doc["groups"]=json::array();
@@ -158,11 +166,23 @@ json Plan::document() const {
         doc["version"]=4;
         doc["goal"]["power_off"]={{"drive",goal.off.drive},{"watch",goal.off.watch},{"max_mm",goal.off.limit_mm}};
     }
+    if (v5) {
+        doc["version"]=5;
+        if (!question.empty()) doc["question"]=question;
+        if (goal.ceiling.id) doc["goal"]["ceiling"]=marker(goal.ceiling);
+        if (seq.stroke.id) {
+            auto& row=doc["goal"]["sequence"];
+            row={{"stroke",marker(seq.stroke)},{"ordinal",seq.ordinal},{"timing",int(seq.timing)},
+                 {"moment",int(seq.moment)},{"action",seq.action.id}};
+            if (seq.moment==Moment::crossing) row["action"]=marker(seq.action);
+            if (seq.partner) row["partner"]=seq.partner;
+        }
+    }
     return doc;
 }
 
 Plan Plan::read(const json& doc) {
-    if (doc.at("format")!="genesis.maker" || number(doc.at("version"))>4)
+    if (doc.at("format")!="genesis.maker" || number(doc.at("version"))>5)
         throw std::invalid_argument("这不是受支持的造物台作品。");
     Plan out;
     out.sample=doc.at("example").get<bool>();
@@ -170,6 +190,7 @@ Plan Plan::read(const json& doc) {
     out.duration_ms=number(doc.at("duration_ms"));
     out.friction=doc.at("friction").get<double>();
     out.gravity=doc.at("gravity").get<double>();
+    if (doc.contains("question")) out.question=doc.at("question").get<std::string>();
     if (number(doc.at("version"))>=3) {
         out.title=doc.at("title").get<std::string>();
         if (doc.at("groups").size()>max_parts) throw std::invalid_argument("组件过多。");
@@ -187,6 +208,17 @@ Plan Plan::read(const json& doc) {
         const auto& off=g.at("power_off");
         out.goal.off={number(off.at("drive")),number(off.at("watch")),off.at("max_mm").get<double>()};
     }
+    if (g.contains("ceiling")) out.goal.ceiling=read_line(g.at("ceiling"));
+    if (g.contains("sequence")) {
+        const auto& row=g.at("sequence");
+        auto& s=out.goal.sequence;
+        s.stroke=read_line(row.at("stroke"));
+        s.ordinal=number(row.at("ordinal"));
+        s.timing=Timing(number(row.at("timing")));
+        s.moment=Moment(number(row.at("moment")));
+        s.action=s.moment==Moment::crossing?read_line(row.at("action")):Line{number(row.at("action"))};
+        if (row.contains("partner")) s.partner=number(row.at("partner"));
+    }
     if (doc.at("pieces").size()>max_parts || doc.at("springs").size()>max_springs)
         throw std::invalid_argument("作品超过造物台容量。");
     for (const auto& item:doc.at("pieces")) {
@@ -194,6 +226,7 @@ Plan Plan::read(const json& doc) {
         p.id=number(item.at("id")); p.joint=number(item.at("joint"));
         p.shape=Shape(number(item.at("shape"))); p.mount=Mount(number(item.at("mount")));
         p.name=item.at("name").get<std::string>(); p.sample=item.at("example").get<bool>();
+        if (item.contains("finish")) p.finish=Finish(number(item.at("finish")));
         p.pos=point2(item.at("center_mm")); p.pin=point2(item.at("pin_mm"));
         const auto& size=item.at("size_mm");
         p.width=size.at(0).get<double>(); p.height=size.at(1).get<double>(); p.thickness=size.at(2).get<double>();

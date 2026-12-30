@@ -3,9 +3,13 @@
 #include <chrono>
 #include <format>
 #include <ctime>
+#include <utility>
 
 namespace genesis::maker {
 namespace {
+fs::path illustration_name(const fs::path& recipe) {
+    return recipe.stem().stem().wstring()+L".frame.json";
+}
 std::string stamp() {
     const auto now=std::chrono::system_clock::now();
     const auto t=std::chrono::system_clock::to_time_t(now);
@@ -21,6 +25,7 @@ Desk::Desk(const fs::path& folder,Plan p):root(folder),book(std::make_unique<Boo
     home(true);
     selected=plan().pieces.empty()?0:plan().pieces.front().id;
     for (const auto& piece:plan().pieces) if (piece.hold.mode!=Hold::none) {selected=piece.id;break;}
+    if (!plan().question.empty()) selected=0;
 }
 
 const Sample* Desk::sample() const {
@@ -71,39 +76,82 @@ void Desk::abort() {
     release_pointer();
     field.reset();hook.reset();
     pending.reset();wire_source=0;
+    proposal.reset();picking={};
 }
 void Desk::choose(Tool t) {
     abort(); tool=t;
-    if (t!=Tool::select) {playing=false;cursor=0;}
+    if (t!=Tool::select) {playing=false;cursor=0;show_pair(Pair::none);}
 }
 void Desk::select(Id id) {
     if (selected!=id || settings || review || group_view) focus_panel=true;
     selected=id;
     review=false;settings=false;group_view=false;
 }
-void Desk::remember(const Goal& goal) {
-    if (!goal.id || !run.complete()) return;
-    Previous saved{goal,run.frames.at(run.peak).displacement,int(run.crossings.size()),{}};
-    saved.travel.reserve(run.frames.size());
-    for (const auto& f:run.frames) saved.travel.push_back(float(f.displacement));
-    previous=std::move(saved);
+void Desk::clear_run(bool retain) {
+    if (retain && run.complete() && current.design!=plan()) previous=std::move(current);
+    if (!retain) previous.reset();
+    current={};run={};pair={};difference={};pinned.reset();
+    queued_work.reset();
+    cursor=0;playing=false;revealed=false;compare_drive=0;
 }
 void Desk::revoke() {
-    remember(plan().goal);
-    review=false;
-    compare_drive=0;
-    playing=false;cursor=0;run={};
+    clear_run(true);review=false;
     notice.clear(); error=false;
+}
+const Film* Desk::reference() const {
+    switch (pair) {
+    case Pair::off:return run.off_film?&*run.off_film:nullptr;
+    case Pair::previous:return previous?&*previous:nullptr;
+    case Pair::drive:return run.comparison?&run.comparison->film:nullptr;
+    case Pair::saved:return pinned?&*pinned:nullptr;
+    default:return nullptr;
+    }
+}
+void Desk::show_pair(Pair mode) {
+    pair=mode;
+    const auto* other=reference();
+    if (!run.complete() || !other) {pair=Pair::none;difference={};return;}
+    difference=first_difference(current,*other);
+}
+void Desk::compare_work(const fs::path& file) {
+    if (trial || plan().pieces.empty()) throw std::invalid_argument("请先在台上放好自己的机构。");
+    auto other=Plan::read(open_document(file));
+    if (other.pieces.empty()) throw std::invalid_argument("空白底板没有可对照的动作。");
+    if (!sample()) {
+        launch();
+        queued_work=std::move(other);
+        return;
+    }
+    compare_work(std::move(other));
+}
+void Desk::compare_work(Plan other) {
+    auto expected=other.compile();
+    auto job=std::make_unique<Trial>(std::move(other),expected);
+    choose(Tool::select);playing=false;cancelling=false;
+    comparing_work=std::move(expected);
+    trial=std::move(job);
+    notice.clear();
+}
+void Desk::branch() {
+    auto draft=book->draft();
+    draft.goal={};draft.title.clear();draft.question.clear();
+    save();
+    if (change(std::move(draft),0)) say("原作已保存。这些零件归你了，随时可以定新规矩。");
+}
+void Desk::add_counter(Id latch) {
+    auto p=book->draft();
+    const auto id=p.insert_counter(latch);
+    if (change(std::move(p),id)) {
+        home(true);
+        say("计数滑块已接上 · 原来的规矩保留。按几下才放行？");
+    }
 }
 bool Desk::change(Plan p,Id selection) {
     abort();
     if (trial) {say("先停止试算，再调整零件。",true);return false;}
     try {
-        const auto old_goal=plan().goal;
         if (!book->apply(std::move(p))) return false;
-        if (old_goal!=plan().goal) previous.reset();
-        else remember(old_goal);
-        run={}; playing=false; cursor=0;
+        clear_run(true);
         error=false; notice.clear();
         if (selected!=selection) select(selection);
         else review=false;
@@ -114,7 +162,7 @@ void Desk::history(bool forward) {
     if (trial) return;
     abort();
     if (book->undo(forward)) {
-        previous.reset();run={};cursor=0;playing=false;review=false;
+        clear_run(true);review=false;
         if (!plan().find(selected) && !plan().spring(selected)) select(0);
         say(forward?"已重做 · 等待运行":"已撤销 · 等待运行");
     }
@@ -122,7 +170,8 @@ void Desk::history(bool forward) {
 void Desk::remove() {
     if (!selected || trial) return;
     auto p=book->draft();p.erase(selected);
-    if (change(std::move(p),0)) say("已移除 · Ctrl+Z 可撤销");
+    const bool goal_removed=selected==plan().goal.id;
+    if (change(std::move(p),0)) say(goal_removed?"目标件与规矩已移除 · Ctrl+Z 可撤销":"已移除 · Ctrl+Z 可撤销");
 }
 void Desk::copy() {
     if (trial || !plan().find(selected)) return;
@@ -156,6 +205,7 @@ void Desk::replace(Plan p) {
     book=std::move(next);
     select(plan().pieces.empty()?0:plan().pieces.front().id);
     for (const auto& piece:plan().pieces) if (piece.hold.mode!=Hold::none) {select(piece.id);break;}
+    if (!plan().question.empty()) select(0);
     settings=false;focus_panel=true;group_view=false;
     home(true);
     if (keep) say("上一版已存入「作品」。");
@@ -163,7 +213,21 @@ void Desk::replace(Plan p) {
 void Desk::open(const fs::path& path) {
     replace(Plan::read(open_document(path)));
 }
-void Desk::save(bool archive) {
+void Desk::save(bool archive,bool named) {
+    std::optional<json> picture;
+    if (const auto* f=sample();!archive && f) {
+        json poses=json::array();
+        for (size_t j=1;j<f->bodies.size();++j) {
+            const auto a=projected(f->bodies[j]);
+            poses.push_back({a.pos.x,a.pos.y,a.radians});
+        }
+        picture=json{{"us",f->us},{"poses",std::move(poses)}};
+    }
+    if (named && (plan().title!=work_name || plan().question!=work_question)) {
+        auto p=book->draft();p.title=work_name;p.question=work_question;
+        p.validate();
+        if (!change(std::move(p),selected)) return;
+    }
     const auto folder=archive?root/"Engineering":root;
     fs::create_directories(folder);
     const auto suffix=plan().title.empty()?std::string{}:"  "+plan().title;
@@ -171,16 +235,54 @@ void Desk::save(bool archive) {
     auto file=folder/fs::path(std::u8string(reinterpret_cast<const char8_t*>(name.data()),name.size()));
     if (fs::exists(file)) throw std::runtime_error("文件名已存在，请稍后重试。");
     if (archive) book->export_work(file);
-    else book->save(file);
+    else {
+        book->save(file);
+        if (picture) try {
+            // The gallery alone reads this separate, non-authoritative sketch.
+            const auto dir=root/"Frames";
+            fs::create_directories(dir);
+            (*picture)["recipe"]=plan().document();
+            store_document(dir/illustration_name(file),*picture);
+        } catch (const std::exception& e) {
+            say(std::string("作品已保存，历史小图未保存 · ")+e.what(),true);
+            return;
+        }
+    }
     say(archive?"工程副本已存入 Maker / Engineering，目标读数不随副本导出。":"已保存新版本 · 在「作品」中继续编辑。");
 }
 void Desk::scan() {
-    work_name=plan().title;
+    work_name=plan().title;work_question=plan().question;
+    cards.clear();
     files.clear();
     if (fs::exists(root)) for (const auto& e:fs::directory_iterator(root)) {
         if (e.is_regular_file() && e.path().filename().wstring().ends_with(L".maker.json")) files.push_back(e.path());
     }
     std::ranges::sort(files,std::greater<>{});
+    cards.resize(files.size());
+}
+void Desk::load_card(size_t index) {
+    auto& card=cards.at(index);
+    if (card.work || !card.error.empty()) return;
+    const auto& file=files.at(index);
+    try {
+        const auto doc=open_document(file);
+        card.work=Plan::read(doc);
+        const auto sketch=root/"Frames"/illustration_name(file);
+        if (!fs::exists(sketch)) return;
+        const auto image=open_document(sketch);
+        if (image.at("recipe")!=doc || image.at("poses").size()!=card.work->pieces.size()) return;
+        const auto us=image.at("us").get<int>();
+        if (us<0 || us>card.work->duration_ms*1000) return;
+        std::vector<Pose2> poses;
+        for (const auto& row:image.at("poses")) {
+            const double x=row.at(0).get<double>(),y=row.at(1).get<double>(),a=row.at(2).get<double>();
+            if (!(std::abs(x)<1.e6 && std::abs(y)<1.e6 && std::abs(a)<=3.142)) return;
+            poses.push_back({{x,y},a});
+        }
+        card.illustration=std::move(poses);card.us=us;
+    } catch (const std::exception& e) {
+        if (!card.work) card.error=e.what();
+    }
 }
 
 void Desk::browse() {
@@ -217,7 +319,7 @@ void Desk::save_module() {
 
 void Desk::place(Module module) {
     module.validate();
-    choose(Tool::select);group_view=false;playing=false;cursor=0;
+    choose(Tool::select);show_pair(Pair::none);group_view=false;playing=false;cursor=0;
     pending=std::move(module);
     placement=pending->center();
     settings=false;focus_panel=true;notice.clear();
@@ -234,7 +336,7 @@ void Desk::insert(Point at) {
 void Desk::start_wire(Id id) {
     const auto* p=plan().find(id);
     if (!p || !p->mobile()) throw std::invalid_argument("先选一个有转轴或滑轨的触发件。");
-    choose(Tool::select);group_view=false;playing=false;cursor=0;focus_panel=true;
+    choose(Tool::select);show_pair(Pair::none);group_view=false;playing=false;cursor=0;focus_panel=true;
     wire_source=id;
     wire_at=p->mount==Mount::pivot?90:5;
     settings=false;notice.clear();
@@ -254,7 +356,7 @@ void Desk::launch() {
 void Desk::verify() {
     if (trial || !run.complete() || run.view!=book->view()) return;
     choose(Tool::select);playing=false;verifying=true;cancelling=false;
-    review=true;
+    review=true;revealed=true;
     trial=std::make_unique<Trial>(plan(),book->view(),true);
 }
 void Desk::try_drive(Id driver,int percent) {
@@ -266,6 +368,8 @@ void Desk::try_drive(Id driver,int percent) {
     auto work=std::make_unique<Trial>(std::move(variant),other);
     choose(Tool::select);
     playing=false;verifying=false;cancelling=false;review=true;focus_panel=true;
+    revealed=true;
+    if (pair==Pair::drive) show_pair(Pair::none);
     run.comparison.reset();
     compare_drive=driver;
     comparing=DriveTrial{driver,percent,power,std::move(other)};
@@ -278,6 +382,7 @@ void Desk::seek(int i) {
     if (!run.complete()) return;
     playing=false;
     cursor=std::clamp(i,0,int(run.frames.size())-1);
+    if (size_t(cursor)+1==run.frames.size()) revealed=true;
 }
 void Desk::replay() {
     if (!run.complete()) {launch();return;}
@@ -287,6 +392,20 @@ void Desk::replay() {
 void Desk::tick() {
     if (trial && trial->ready()) {
         auto output=trial->take();trial.reset();
+        if (comparing_work) {
+            const auto expected=std::move(*comparing_work);
+            comparing_work.reset();
+            if (cancelling) {cancelling=false;say("已取消版本对照，台上的试算保留。");return;}
+            if (!run.complete() || run.view!=book->view() || expected!=output.view || !output.complete() ||
+                run.step_us!=output.step_us || !output.off_diagnostic.empty()) {
+                const auto& msg=output.diagnostic.empty()?output.off_diagnostic:output.diagnostic;
+                say(msg.empty()?"输入或时钟不符，未对照。":"版本对照未完成 · "+msg,true);
+                return;
+            }
+            pinned=output.replay();
+            show_pair(Pair::saved);cursor=0;playing=true;
+            return;
+        }
         if (comparing) {
             const auto job=std::move(*comparing);
             comparing.reset();
@@ -300,13 +419,17 @@ void Desk::tick() {
             test.drive=job.drive;test.percent=job.percent;
             test.power=job.power;
             test.reached=output.first_goal>=0;
+            // The manual test omits the automatic power-off control. Only
+            // report an overall decision when every original rule was judged.
+            if (output.judged(plan().goal)) test.combined=output.met(plan().goal);
             test.peak=plan().goal.id?output.frames.at(output.peak).displacement:output.farthest;
             test.tail_ms=output.tail_ms;
             test.hits=int(output.crossings.size());
             test.releases=output.releases;
-            test.travel.reserve(output.frames.size());
-            for (const auto& sample:output.frames) test.travel.push_back(float(sample.displacement));
+            test.film=output.replay();
             run.comparison=std::move(test);
+            show_pair(Pair::drive);
+            if (!quick_results) {cursor=0;playing=true;}
             notice.clear();
             return;
         }
@@ -320,19 +443,29 @@ void Desk::tick() {
             say(v.message,!v.checked || v.changed);
             return;
         }
+        auto queued=std::exchange(queued_work,std::nullopt);
         if (cancelling || output.view!=book->view()) {
             cancelling=false;say("试算已取消 · 未判定目标。");return;
         }
         run=std::move(output);
         if (!run.complete()) {say(run.diagnostic,true);return;}
+        current=run.replay();
         if (auto_fit) home(true);
-        playing=true;cursor=0;
+        revealed=quick_results || !run.off_diagnostic.empty();
+        if (run.off_film) show_pair(Pair::off);
+        if (!run.off_diagnostic.empty()) say("断电未检查 · "+run.off_diagnostic,true);
+        playing=!revealed;cursor=revealed?double(run.frames.size()-1):0;
+        focus_panel=true;
+        if (queued && run.off_diagnostic.empty()) {
+            try {compare_work(std::move(*queued));}
+            catch (const std::exception& e) {say(std::string("版本对照未完成 · ")+e.what(),true);}
+        }
         return;
     }
     if (playing && run.complete()) {
         const auto last=double(run.frames.size()-1);
-        cursor+=std::min(.08f,ImGui::GetIO().DeltaTime)*4000.*speed;
-        if (cursor>=last) {cursor=loop?std::fmod(cursor,last):last; playing=loop;}
+        cursor+=std::min(.08f,ImGui::GetIO().DeltaTime)*1.e6*speed/run.step_us;
+        if (cursor>=last) {revealed=true;cursor=loop?std::fmod(cursor,last):last;playing=loop;focus_panel=true;}
     }
 }
 } // namespace genesis::maker

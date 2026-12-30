@@ -3,8 +3,8 @@
 **以物理规律为基础的工程探索平台 · A physics sandbox for engineering and invention**<br>
 C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0.72.156 (DX12) · Dear ImGui + ImPlot
 
-**如果一台机器没能完成你给它的任务，你愿意再看它运行一次吗？**<br>
-*If a machine failed the task you set it, would you watch it run one more time?*
+**机器已经照你的意思做到了。你还想改哪里？**<br>
+*Your machine just did what you asked. What would you change next?*
 
 我想让人从空白工作台出发，亲手造出引擎开发者从未预设的机器——移动一个支点、改变零件尺寸、增加约束或调整负载，都由真实几何与多体物理给出诚实反馈。
 
@@ -14,14 +14,14 @@ A drawing starts with two clicks. The same experiment can be questioned again by
 
 ## 第一次打开 · First session
 
-Open **Genesis.exe** and press **F5** to see whether the slider reaches the tab.<br>
-直接打开 **Genesis.exe**，按 **F5** 看滑块能不能按到触片。<br>
-Select the lower spring and change its stiffness, or move the bearing, then run again.<br>
-点下面那根弹簧改刚度，或移动轴心，再试一次。<br>
-Press **M** to try the three-stage relay, or choose **New** to build your own mechanism.<br>
-按 **M** 体验「三段接力」，也可以从「新建」进入空白底板，搭自己的机构。<br>
-Choose **New → Wait for the signal** to see whether your machine stays put when power is cut.<br>
-点 **新建 → 等信号再放行**，试试怎样让机构在进给时接住工件，断电时又不误发。
+Open **Genesis.exe** and press the orange button on the board. Will you get a sweet if the motor has no power?<br>
+打开 **Genesis.exe**，按台面上的橙色按钮。电机不通电，你还能拿到糖吗？<br>
+Scrub the two runs together, change a spring or move the cup, then press **F5**.<br>
+拖动时间轴同时看两轮，改一根弹簧或挪一挪杯子，再按 **F5**。<br>
+Save a version, add a counter, or make up a rule for someone else to try.<br>
+用「留一版」保存作品，接一只计数器，或在「我的规矩」里给别人留个挑战。<br>
+Choose **New** to try the counter, the last candy challenge or a blank board, and press **M** to reuse your own mechanism.<br>
+「新建」里可以选「数到几才发糖」「最后一颗糖」或空白底板，按 **M** 复用自己的组件。
 
 ### Drawing workshop · 原创作工坊
 

@@ -104,12 +104,16 @@ bool Desk::comparison_panel() {
             ImGui::EndCombo();
         }
     } else wrap(label,fg);
-    const auto width=split();
-    if (button("降至 75%",false,width)) action(*this,[&]{try_drive(compare_drive,75);});
+    const auto width=split(3);
+    if (button("75%",false,width)) action(*this,[&]{try_drive(compare_drive,75);});
     mark(Control::reduced);
     hint("在副本中把这路力或力矩降到原来的四分之三，其他条件一样");
     line();
-    if (button("从头断电",false,width)) action(*this,[&]{try_drive(compare_drive,0);});
+    if (button("125%",false,width)) action(*this,[&]{try_drive(compare_drive,125);});
+    mark(Control::raised);
+    hint("在副本中把这路力或力矩提高四分之一，仍须满足电机范围");
+    line();
+    if (button("断电",false,width)) action(*this,[&]{try_drive(compare_drive,0);});
     mark(Control::unpowered);
     hint("只将这一路的力或力矩设为零。初始弹力、重力和其他动力都保留");
     if (!run.comparison || run.comparison->drive!=compare_drive) {
@@ -120,11 +124,29 @@ bool Desk::comparison_panel() {
     const ImVec4 lilac{.79f,.74f,1,1};
     const auto peak=p.goal.id?run.frames[run.peak].displacement:run.farthest;
     const auto outcome=[&](bool hit){return p.goal.id?(hit?"行程达标":"行程未达标"):"最大移动";};
-    wrap(std::format("原版    {}    {:.2f} mm",outcome(run.first_goal>=0),peak),accent);
-    wrap(std::format("{:g} {}    {}    {:.2f} mm",test.power,units,outcome(test.reached),test.peak),lilac);
+    if (!p.goal.id && std::max(std::abs(run.spin.rpm),std::abs(test.film.spin.rpm))>=.1) {
+        wrap(std::format("原版    最快 {:.1f} rpm",std::abs(run.spin.rpm)),accent);
+        wrap(std::format("{:g} {}    最快 {:.1f} rpm",test.power,units,std::abs(test.film.spin.rpm)),lilac);
+    } else {
+        wrap(std::format("原版    {}    {:.2f} mm",outcome(run.first_goal>=0),peak),accent);
+        wrap(std::format("{:g} {}    {}    {:.2f} mm",test.power,units,outcome(test.reached),test.peak),lilac);
+    }
     if (p.goal.tail_ms) wrap(std::format("末段保持   {:.2f} / {:.2f} ms",run.tail_ms,test.tail_ms));
     if (p.goal.count>1) wrap(std::format("越线次数   {} / {}",run.crossings.size(),test.hits));
     if (run.releases || test.releases) wrap(std::format("释放次数   {} / {}",run.releases,test.releases));
+    if (p.goal.sequence.stroke.id) {
+        const auto& r=test.film.sequence;
+        const auto result=r.matches?"对照次序满足":"对照次序未达";
+        const auto when=r.action<0?"没有发生指定动作":!r.ordinal?"第一次按压前":std::format("第 {} 下{}",r.ordinal,r.active?"期间":"之后");
+        wrap(std::format("{} · {}",result,when),r.matches?accent:gold);
+        if (r.action>=0 && button("看对照动作",false,-1)) {show_pair(Pair::drive);seek(r.action);}
+    }
+    if (p.goal.ceiling.id) {
+        const auto& cap=test.film.ceiling;
+        wrap(std::format("对照峰值 {:.3f} mm · {}",cap.mm,cap.violation<0?"界内":"越界"),
+             cap.violation<0?accent:gold);
+    }
+    if (p.goal.off.drive) wrap("对照只试一轮，没有重做断电检查，暂不判定全部规矩。");
     if (!test.percent && p.goal.id && run.first_goal>=0)
         wrap(test.reached?"关闭这路动力仍能满足行程要求。检查其他动力或定时释放。":"关闭这路动力后，行程不达标。",gold);
     if (p.goal.id) ImGui::Checkbox("紫线显示本次对照",&test.visible);
@@ -149,16 +171,44 @@ void Desk::review_panel() {
         if (!trial && button("开始试算",true,-1)) launch();
         return;
     }
-    if (comparison_panel()) return;
     const auto& audit=run.verification;
+    const bool inspected=!audit.message.empty();
+    if (!inspected && comparison_panel()) return;
     if (button(audit.checked?"再次复核 · 125 μs":"减半步长复核",false,-1)) verify();
     hint("Shift+F5   用 125 μs 重新求解同一设计，原记录保留");
     if (audit.checked) {
         wrap(audit.message,audit.changed?warm:accent);
-        wrap(std::format("{}峰值    {:.3f} / {:.3f} mm",p.goal.id?"目标":"移动",audit.primary,audit.fine),fg);
-        wrap("依次为 250 和 125 μs。两次结果一致也不能证明收敛。");
+        text("250 μs   /   125 μs",dim);
+        if (!p.goal.id && std::max(audit.primary_rpm,audit.fine_rpm)>=.1)
+            wrap(std::format("最快    {:.2f} / {:.2f} rpm",audit.primary_rpm,audit.fine_rpm),fg);
+        else wrap(std::format("{}峰值    {:.3f} / {:.3f} mm",p.goal.id?"目标":"移动",audit.primary,audit.fine),fg);
+        if (p.goal.tail_ms) wrap(std::format("末段    {:.3f} / {:.3f} ms",run.tail_ms,audit.fine_tail_ms));
+        if (p.goal.count>1 || int(run.crossings.size())!=audit.strokes)
+            wrap(std::format("越线    {} / {} 次",run.crossings.size(),audit.strokes));
+        if (p.goal.off.drive) wrap(std::format("断电最远    {:.6g} / {:.6g} mm",*run.off_mm,*audit.fine_off_mm));
+        if (p.goal.ceiling.id) {
+            wrap(std::format("红线峰值    {:.6g} / {:.6g} mm",run.ceiling.mm,audit.fine_ceiling_mm));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("250 μs   %.17g mm\n125 μs   %.17g mm\n上限   %.17g mm",
+                run.ceiling.mm,audit.fine_ceiling_mm,p.goal.ceiling.mm);
+        }
+        if (p.goal.sequence.stroke.id) {
+            const auto timing=[](int ordinal,bool active,int us) {
+                if (us<0) return std::string("动作未出现");
+                const auto when=ordinal?std::format("第 {} 下{}",ordinal,active?"时":"后"):"首次按压前";
+                return std::format("{}   {:.3f} ms",when,us*.001);
+            };
+            const auto& s=run.sequence;
+            wrap(std::format("按压    {} / {} 下",s.starts.size(),audit.fine_presses));
+            wrap("250 μs    "+timing(s.ordinal,s.active,s.action*run.step_us));
+            wrap("125 μs    "+timing(audit.fine_ordinal,audit.fine_active,audit.fine_action_us));
+        }
+        wrap("两次结果一致也不能证明收敛。");
     } else if (!audit.message.empty()) wrap(audit.message,warm);
     else wrap("当前按 250 μs 采样。用更小的步长另跑一次，检查结果会不会改变。");
+    if (inspected) {
+        rule();
+        if (comparison_panel()) return;
+    }
     if (!run.rests.empty()) {
         rule();title("受力停留",gold,1.06f);
         for (const auto& pause:run.rests) {

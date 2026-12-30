@@ -16,11 +16,39 @@ void Client::open_maker() {
     if (!studio_shot.empty()) {
         auto& d=*maker_panel;
         auto p=maker::Plan::first();
-        if (studio_shot=="maker.tune" || studio_shot=="maker.signal") return;
+        if (studio_shot=="maker" || studio_shot=="maker.remix" || studio_shot=="maker.shelf" ||
+            studio_shot=="maker.branch" || studio_shot=="maker.layout") return;
+        if (studio_shot=="maker.tune" || studio_shot=="maker.signal") {d.replace(p);return;}
+        if (studio_shot=="maker.candy" || studio_shot=="maker.sweet") {d.launch();return;}
+        if (studio_shot=="maker.count" || studio_shot=="maker.rules") {
+            d.replace(maker::Plan::counting());d.launch();return;
+        }
+        if (studio_shot=="maker.spin") {
+            maker::Plan free;
+            const auto id=free.add(maker::Shape::disk,{0,0});
+            free.mount(id,maker::Mount::pivot);
+            free.find(id)->power=40;
+            d.replace(free);d.launch();return;
+        }
+        if (studio_shot=="maker.unchecked") {
+            auto unplugged=maker::Plan::dispenser();
+            unplugged.find(unplugged.goal.off.drive)->power=0;
+            d.replace(unplugged);d.launch();return;
+        }
         if (studio_shot=="maker.hanger") {
             d.replace({});
             d.place(maker::Module::read(maker::open_document(exe_dir/"practice"/"hanger.module.json")));
             return;
+        }
+        if (studio_shot=="maker.window") {
+            d.open(exe_dir/"practice"/"candy-window.maker.json");
+            d.launch();return;
+        }
+        if (studio_shot=="maker.audit") {
+            auto edge=maker::Plan::candy_window();
+            edge.springs.at(2).stiffness=33;
+            edge.goal.ceiling.mm=9.39;
+            d.replace(edge);d.launch();return;
         }
         if (studio_shot=="maker.friction" || studio_shot=="maker.suspension") {
             const bool rough=studio_shot=="maker.friction";
@@ -28,7 +56,7 @@ void Client::open_maker() {
             d.select(d.plan().goal.id);d.launch();d.review=rough;
             return;
         }
-        if (studio_shot=="maker.problems") {d.examples=true;return;}
+        if (studio_shot=="maker.problems") {d.replace(p);d.examples=true;return;}
         if (studio_shot=="maker.overlap") {
             p.pieces[1].pos.x-=3;
             d.replace(p);d.launch();return;
@@ -82,15 +110,27 @@ void Client::draw_maker() {
     const bool tune=studio_shot=="maker.tune";
     const bool drive=studio_shot=="maker.drive";
     const bool signal=studio_shot=="maker.signal";
-    const bool walk=studio_shot=="maker.walk" || assemble || tune || drive || signal;
-    if (studio_shot=="maker.process" && !d.trial && d.run.complete()) {
+    const bool play=studio_shot=="maker.remix" || studio_shot=="maker.shelf" || studio_shot=="maker.layout";
+    const bool branch=studio_shot=="maker.branch";
+    const bool walk=studio_shot=="maker.walk" || assemble || tune || drive || signal || play || branch;
+    if ((studio_shot=="maker.process" || studio_shot=="maker.audit") && !d.trial && d.run.complete()) {
         if (d.run.verification.message.empty()) d.verify();
         else if (!d.run.verification.checked) studio.error=d.run.verification.message;
         else d.notice.clear();
     }
     if (!studio_shot.empty() && !walk && !d.trial) {
         if (d.run.complete()) {
-            if (studio_shot=="maker.rack" || studio_shot=="maker.timer" || studio_shot=="maker.blocked")
+            if (studio_shot!="maker.candy" && studio_shot!="maker.unchecked") d.revealed=true;
+            if (studio_shot=="maker.spin") d.seek(d.run.spin.frame);
+            else if (studio_shot=="maker.candy" || studio_shot=="maker.sweet") d.seek(470);
+            else if (studio_shot=="maker.window" || studio_shot=="maker.audit") {
+                d.seek(d.run.peak);d.show_pair(maker::Pair::none);
+            }
+            else if (studio_shot=="maker.rules" || studio_shot=="maker.count") {
+                d.seek(d.run.sequence.action);d.show_pair(maker::Pair::none);
+                if (studio_shot=="maker.rules" && !d.proposal) {d.start_rules();d.rule_page=1;}
+            }
+            else if (studio_shot=="maker.rack" || studio_shot=="maker.timer" || studio_shot=="maker.blocked")
                 d.seek(int(d.run.frames.size())-1);
             else if (studio_shot=="maker.relay") d.seek(1010);
             else if (studio_shot=="maker.process") d.seek(d.run.touches.empty()?0:d.run.touches.back().peak);
@@ -107,6 +147,8 @@ void Client::draw_maker() {
             else if (tune) take_photo=d.check_tuning(step);
             else if (drive) take_photo=d.check_drive(step);
             else if (signal) take_photo=d.check_signal(step);
+            else if (branch) take_photo=d.check_branch(step);
+            else if (play) take_photo=d.check_play(step,studio_shot=="maker.shelf",studio_shot=="maker.layout");
             else take_photo=d.check_gestures(step);
         }
         catch(const std::exception& e) {studio.error=e.what();record("maker_check_failed",{{"error",e.what()}});}
@@ -146,7 +188,9 @@ void Desk::draw(Workshop& yard) {
     ImGui::PushStyleColor(ImGuiCol_FrameBg,{.106f,.177f,.196f,1});
     ImGui::PushStyleColor(ImGuiCol_SliderGrab,{.184f,.683f,.586f,1});
     key_input();
+    ImGui::BeginDisabled(bool(proposal));
     header();
+    ImGui::EndDisabled();
     tools();
     inspector();
     timeline();
@@ -168,7 +212,7 @@ void Desk::key_input() {
         else {choose(Tool::select);playing=false;notice.clear();settings=false;}
         return;
     }
-    if (trial || field) return;
+    if (trial || field || proposal) return;
     if (pending && hit(ImGuiKey_M)) {pending->mirror();return;}
     if (io.KeyCtrl) {
         if (hit(ImGuiKey_Z)) history(io.KeyShift);
@@ -265,7 +309,7 @@ void Desk::tools() {
     constexpr std::array tips{"V   选中或拖动 · 右键转动视角","R   在底板上放一个自由方块","C   在底板上放一个自由圆盘",
         "点在零件上，把这里变成转轴","拖出一条运动方向，或点一下装水平滑轨","S   点选两个挂点，空处是底板",
         "点击零件将其固定在底板上","从目标零件拖出方向和距离，或点一下设为向右"};
-    ImGui::BeginDisabled(bool(trial));
+    ImGui::BeginDisabled(bool(trial) || bool(proposal));
     for (int i=0;i<int(labels.size());++i) {
         const auto t=Tool(i);
         const float x=std::round(w/2),y=std::round(.22f*u+step*i);
