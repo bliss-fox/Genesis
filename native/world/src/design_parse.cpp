@@ -508,6 +508,19 @@ json connection_to_json(const Connection& c) {
         {"status", c.status == ConnectionStatus::valid ? "valid" : "invalid"}
     };
     if (c.paired_bores) out["axis_reference"] = "paired_bores";
+    if (c.retainer) {
+        const auto& r = *c.retainer;
+        const bool linear = c.type == ConnectionType::prismatic;
+        json spec = {{"mode", r.mode}, {"direction", r.direction}};
+        if (r.mode == "ratchet") spec[linear ? "pitch_mm" : "pitch_deg"] = exact_json_number(r.interval);
+        if (r.mode == "latch") spec[linear ? "catch_mm" : "catch_deg"] = exact_json_number(r.interval);
+        if (r.release_ms) spec["release_ms"] = r.release_ms;
+        if (!r.release_joint.empty()) {
+            spec["release_on"] = {{"connection_id", r.release_joint},
+                                  {r.release_linear ? "at_mm" : "at_deg", exact_json_number(r.release_at)}};
+        }
+        out["retainer"] = std::move(spec);
+    }
     if (c.type == ConnectionType::revolute || c.type == ConnectionType::prismatic ||
         c.type == ConnectionType::cylindrical) {
         out["axis"] = {exact_json_number(c.axis[0]),
@@ -798,7 +811,7 @@ bool assembly_uses_stage2_physics(const std::vector<Part>& parts,
     }
     for (const auto& c : conns) {
         if (c.type != ConnectionType::fixed && c.type != ConnectionType::revolute) return true;
-        if (c.limits_mm.has_value() || c.limits_deg.has_value()) return true;
+        if (c.limits_mm.has_value() || c.limits_deg.has_value() || c.retainer) return true;
         if (c.type == ConnectionType::revolute) {
             if (std::abs(c.axis[0]) > 1e-12 || std::abs(c.axis[1]) > 1e-12) return true;
         }
@@ -806,6 +819,38 @@ bool assembly_uses_stage2_physics(const std::vector<Part>& parts,
     if (drive.has_value() && (drive_is_linear(*drive) || drive_has_speed_curve(*drive))) return true;
     if (load.has_value() && load->damping_n_s_per_m.has_value()) return true;
     return false;
+}
+
+static RetainerSpec parse_retainer(const json& item, bool linear) {
+    RetainerSpec r;
+    r.mode = text(item, "mode");
+    const char* pitch = linear ? "pitch_mm" : "pitch_deg";
+    const char* threshold = linear ? "catch_mm" : "catch_deg";
+    if (r.mode == "one_way") {
+        fields(item, {"mode", "direction", "release_ms", "release_on"});
+    } else if (r.mode == "ratchet" || r.mode == "latch") {
+        const char* key = r.mode == "ratchet" ? pitch : threshold;
+        fields(item, {"mode", "direction", key, "release_ms", "release_on"});
+        r.interval = number(item.at(key), key);
+        if (r.interval < (r.mode == "ratchet" ? 0.1 : 0.0) || r.interval > 360000)
+            throw std::invalid_argument("齿距至少为 0.1，卡扣行程不得为负，最大值为 360000");
+    } else throw std::invalid_argument("未知的 retainer.mode");
+    const double d = number(item.at("direction"), "direction");
+    if (d != 1 && d != -1) throw std::invalid_argument("retainer.direction 必须为 1 或 -1");
+    r.direction = static_cast<int>(d);
+    if (item.contains("release_ms")) r.release_ms = count(item, "release_ms", 100'000'000);
+    if (item.contains("release_on")) {
+        if (r.release_ms) throw std::invalid_argument("请在定时与联动释放中选择一种");
+        const auto& source = item.at("release_on");
+        r.release_joint = text(source, "connection_id");
+        r.release_linear = source.contains("at_mm");
+        const char* key = r.release_linear ? "at_mm" : "at_deg";
+        fields(source, {"connection_id", key});
+        r.release_at = number(source.at(key), key);
+        if (r.release_joint.empty() || std::abs(r.release_at) < 1e-6 || std::abs(r.release_at) > 360000)
+            throw std::invalid_argument("联动释放需要有效的连接与非零触发行程");
+    }
+    return r;
 }
 
 Connection parse_connection_json(
@@ -844,7 +889,7 @@ Connection parse_connection_json(
     try {
         fields(c, {"id", "type", "part_a_id", "part_b_id",
                    "local_anchor_a_mm", "local_anchor_b_mm",
-                   "axis", "axis_reference", "relative_rotation_deg", "limits_mm", "limits_deg",
+                   "axis", "axis_reference", "relative_rotation_deg", "limits_mm", "limits_deg", "retainer",
                    "status", "invalid_reason"});
     } catch (const std::exception& ex) {
         throw std::invalid_argument(loc_early + " 包含非法字段：" + ex.what());
@@ -1030,6 +1075,15 @@ Connection parse_connection_json(
         conn.limits_deg = lim;
     }
 
+    if (c.contains("retainer")) {
+        if (!allow_3d_axis || (conn.type != ConnectionType::prismatic && conn.type != ConnectionType::revolute))
+            throw std::invalid_argument(loc_full + " 机械止动仅支持三维机架上的旋转副或移动副");
+        try {
+            conn.retainer = parse_retainer(c.at("retainer"), conn.type == ConnectionType::prismatic);
+        } catch (const std::exception& ex) {
+            throw std::invalid_argument(loc_full + " retainer " + ex.what());
+        }
+    }
     const std::string geom_reason = check_connection_geometry_reason(conn, pa, pb);
     if (conn.status == ConnectionStatus::valid) {
         if (c.contains("invalid_reason")) {
@@ -1072,6 +1126,17 @@ TopologyReport validate_connections_and_topology(
         if (part_is_nonplanar_3d(p)) is_planar_only = false;
     }
     for (const auto& c : conns) {
+        if (c.retainer) {
+            if (c.part_a_id != frame_part_id)
+                throw std::invalid_argument(c.id + " 机械止动要求连接 A 端为机架");
+            const auto& r = *c.retainer;
+            if (!r.release_joint.empty()) {
+                const auto source = std::ranges::find(conns, r.release_joint, &Connection::id);
+                if (source == conns.end() || source->id == c.id || source->part_a_id != frame_part_id ||
+                    source->type != (r.release_linear ? ConnectionType::prismatic : ConnectionType::revolute))
+                    throw std::invalid_argument(c.id + " 联动释放需要另一个机架运动副，行程单位须与其类型一致");
+            }
+        }
         if (c.type != ConnectionType::fixed && c.type != ConnectionType::revolute) is_planar_only = false;
         if (c.type == ConnectionType::revolute &&
             (std::abs(c.axis[0]) > 1e-12 || std::abs(c.axis[1]) > 1e-12)) {

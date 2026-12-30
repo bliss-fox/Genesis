@@ -116,6 +116,50 @@ View PreparedPartCommit::view() const {
     return impl ? impl->view : View{};
 }
 
+PreparedPartCommit History::prepare_assembly_revision(const View& base, const View& candidate) const {
+    if (!state || !base || base != current()) throw std::invalid_argument("stale design base");
+    if (base->state != DesignState::assembly || !candidate || candidate->state != DesignState::assembly)
+        throw std::invalid_argument("a layout revision requires two compiled assemblies");
+    if (base->input.value("target", json{}) != candidate->input.value("target", json{}))
+        throw std::invalid_argument("a layout edit cannot change the trial requirements");
+    if (base->frame_part_id != candidate->frame_part_id || base->design_mode != candidate->design_mode)
+        throw std::invalid_argument("a layout revision must retain its frame and simulation mode");
+
+    auto impl = std::make_shared<PreparedPartCommit::Impl>();
+    impl->owner = state;
+    impl->base = base;
+    impl->successor = std::make_shared<State>(*state);
+    auto& after = *impl->successor;
+    State::Entry next = State(candidate).current_entry;
+    bool geometry_changed = base->parts.size() != next.parts.size();
+    for (auto& part : next.parts) {
+        const auto& id = part->part.id;
+        const auto old = std::ranges::find_if(base->parts, [&](const auto& cp) { return cp->part.id == id; });
+        if (old == base->parts.end() && after.issued_part_ids.contains(id))
+            throw std::invalid_argument("retired part id: " + id);
+        after.issued_part_ids.insert(id);
+        after.part_serial = std::max(after.part_serial, State::parse_serial(id, "part-"));
+        if (old != base->parts.end() && (*old)->part_json == part->part_json) {
+            part = *old;
+        } else {
+            geometry_changed = true;
+            part = rekey_compiled_part(*part, part->part_json, after.geom_serial + 1);
+        }
+    }
+    for (const auto& joint : next.connections) {
+        if (after.issued_connection_ids.contains(joint.id) &&
+            std::ranges::none_of(base->connections, [&](const auto& c) { return c.id == joint.id; }))
+            throw std::invalid_argument("retired connection id: " + joint.id);
+        after.issued_connection_ids.insert(joint.id);
+        after.conn_serial = std::max(after.conn_serial, State::parse_serial(joint.id, "conn-"));
+    }
+    next.geometry_revision = geometry_changed ? ++after.geom_serial : state->current_entry.geometry_revision;
+    after.future.clear();
+    after.commit_entry(std::move(next), after.past);
+    impl->view = after.current;
+    return PreparedPartCommit{std::move(impl)};
+}
+
 PreparedPartCommit History::prepare_part_commit(const View& base, const View& candidate) const {
     if (!state || !base || base != current())
         throw std::invalid_argument("stale design base");

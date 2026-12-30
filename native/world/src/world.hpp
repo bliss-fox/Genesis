@@ -1,4 +1,5 @@
 #pragma once
+#include "joint_readings.hpp"
 
 #include <array>
 #include <cmath>
@@ -225,6 +226,16 @@ constexpr double max_cutoff_time_s = 1e6;
 enum class ConnectionType { fixed, revolute, prismatic, cylindrical, spherical };
 enum class ConnectionStatus { valid, invalid };
 
+struct RetainerSpec {
+    std::string mode;
+    int direction{1};
+    double interval{}; // tooth pitch or latch threshold in mm or degrees
+    int release_ms{};  // zero if there is no timed release
+    std::string release_joint;
+    bool release_linear{};
+    double release_at{}; // signed excursion, in mm or degrees
+};
+
 struct Connection {
     std::string id;
     ConnectionType type = ConnectionType::revolute;
@@ -240,6 +251,7 @@ struct Connection {
     std::string invalid_reason;
     // An explicit ideal Z-axis through two separated, coaxial plate bores.
     bool paired_bores = false;
+    std::optional<RetainerSpec> retainer;
 };
 
 struct SpringSpec {
@@ -523,6 +535,8 @@ struct AssemblySnapshot {
     std::size_t contact_count = 0;
     double max_penetration_mm = 0.0;
     std::vector<SensorReading> sensors;
+    std::vector<RetainerFrame> retainers;
+    std::vector<ContactPointFrame> contact_points;
     std::string controller_state;
     double controller_state_elapsed_s = 0.0;
     std::size_t controller_scan_count = 0;
@@ -582,6 +596,7 @@ struct Stage2AssemblyOptions {
     std::vector<PlcTransitionEvent> controller_trace;
     std::string solver_used;
     int contact_substeps = 1;
+    bool publish_contact_points = false;
     bool has_contacts_or_limits = false;
     bool has_controller = false;
 };

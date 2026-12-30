@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 import json
 import math
 from pathlib import Path
@@ -241,6 +242,65 @@ def test_linear_and_torsional_springs_harmonic_oscillator() -> None:
         e_tot = snaps_t[idx]["energy"]["kinetic_j"] + snaps_t[idx]["energy"]["spring_j"]
         assert e_tot == pytest.approx(0.5 * k_t * rest_rad * rest_rad, rel=5e-3)
 
+
+def test_fixed_axis_gear_tree_checks_body_speed_and_both_energy_grids() -> None:
+    """Three grounded rotors, leaf-first edge declarations, several full revolutions."""
+    centers = [-80, 0, 80]
+    parts = [centered_box("part-1", 280, 60, 10)]
+    joints = []
+    for i, x in enumerate(centers):
+        part = f"part-{i + 2}"
+        parts.append(centered_box(part, 32, 20, 10, (x, 0, 0)))
+        joints.append({
+            "id": f"conn-{i + 1}", "type": "revolute",
+            "part_a_id": "part-1", "part_b_id": part,
+            "local_anchor_a_mm": [x, 0, 0], "local_anchor_b_mm": [0, 0, 0], "axis": [0, 0, 1],
+        })
+    edges = [
+        {"id": "gear-1", "type": "gear", "connection_a_id": "conn-2", "connection_b_id": "conn-3",
+         "ratio": -44 / 48},
+        {"id": "gear-2", "type": "gear", "connection_a_id": "conn-1", "connection_b_id": "conn-2",
+         "ratio": -18 / 44},
+    ]
+    design = {
+        "parts": parts, "frame_part_id": "part-1", "connections": joints, "couplings": edges,
+        "drive": {"connection_id": "conn-1", "torque_nm": .015, "direction": 1, "enabled": True,
+                  "cutoff_time_s": None},
+    }
+    request = {"design": design, "simulation": {
+        "solver": "chrono_sparse_qr", "gravity_m_s2": [0, 0, 0], "step_us": 250, "steps": 480,
+    }}
+    # Exact rectangular prism integral and one numerical shaft per joint.
+    inertia = Fraction(2700 * 32 * 20 * 10 * (32**2 + 20**2), 12 * 10**15) + Fraction(1, 10**12)
+    speeds = [Fraction(1), Fraction(-18, 44), Fraction(18, 48)]
+    reflected = inertia * sum(g * g for g in speeds)
+    expected = Fraction(15, 1000) * Fraction(120, 1000) / reflected
+    for order in (edges, edges[::-1]):
+        design["couplings"] = order
+        result = run_cli("--assembly", "-", stdin_json=request)
+        assert result["evaluation"]["outcome"] == "passed"
+        tr = result["trajectory"]
+        assert tr["half_step"]["status"] == "passed"
+        assert tr["half_step"]["energy_residual_j"]["status"] == "passed"
+        for audit, count in ((tr["metrics"], 481), (tr["half_step"], 961)):
+            rate = audit["grounded_gear_rate_error_rad_s"]
+            assert rate["edges"] == 2 and rate["samples"] == count
+            assert rate["status"] == "passed" and rate["max_error"] <= rate["limit"] == .0001
+        last = result["records"][0]["snapshots"][-1]
+        omega = [last["bodies"][f"part-{i + 2}"]["omega_body_rad_s"][2] for i in range(3)]
+        assert omega == pytest.approx([float(g * expected) for g in speeds], rel=1e-8)
+        assert last["energy"]["kinetic_j"] == pytest.approx(
+            .5 * float(inertia) * sum(w*w for w in omega), rel=1e-11)
+
+    design["couplings"] = edges
+    unchecked = run_cli("--assembly", "-", stdin_json={**request, "assembly_limits": {"verify_half_step": False}},
+                        expect_ok=False)
+    assert unchecked["evaluation"]["outcome"] == "not_checked"
+    assert unchecked["trajectory"]["half_step"]["status"] == "not_checked"
+    tight = run_cli("--assembly", "-", stdin_json={**request, "assembly_limits": {"energy_fraction": 1e-14}})
+    assert tight["evaluation"]["outcome"] == "tolerance_exceeded"
+    assert "half_step.energy_residual_j" in tight["trajectory"]["violations"]
+    assert tight["trajectory"]["half_step"]["status"] == "failed"
 
 def test_couplings_gear_belt_and_lead_screw() -> None:
     frame = centered_box("part-1", 300.0, 60.0, 10.0, (0.0, 0.0, 0.0))

@@ -176,6 +176,7 @@ int work_archive_format_version(const View& view) {
         if (cp) parts.push_back(cp->part);
     }
     const Simulation sim = parse_simulation(view->input.at("simulation"));
+    if (std::ranges::any_of(view->connections, [](const auto& c) { return c.retainer.has_value(); })) return 11;
     if (std::ranges::any_of(view->connections, &Connection::paired_bores)) return 10;
     if (view->state == DesignState::assembly && view->input.contains("target"))
         return view->input.at("target").contains("handoff") ? 9 : 8;
@@ -528,8 +529,8 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
     if (!doc.contains("format_version"))
         throw std::invalid_argument("缺少或非法的存档格式版本 format_version");
     const auto fmt_ver = strict_int64(doc.at("format_version"), "format_version");
-    if (fmt_ver < 1 || fmt_ver > 10)
-        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（支持 v1–v10）", fmt_ver));
+    if (fmt_ver < 1 || fmt_ver > 11)
+        throw std::invalid_argument(std::format("不支持的存档格式版本：v{}（支持 v1–v11）", fmt_ver));
     const bool has_handoff = doc.contains("target") && doc.at("target").contains("handoff");
     if (fmt_ver < 10 && (fmt_ver == 9) != has_handoff)
         throw std::invalid_argument("v9 存档必须包含 target.handoff 工件交接目标，旧版本不支持");
@@ -783,6 +784,9 @@ LoadedWorkArchive load_work_archive_json(const json& doc, CompileTimings* timing
                                                       "v10 作品须至少声明一个成对通孔转轴");
         if (fmt_ver != 10 && paired)
             throw std::invalid_argument("显式成对通孔转轴需要 v10 作品");
+        const bool retained = std::ranges::any_of(parsed_conns, [](const auto& c){return c.retainer.has_value();});
+        if ((fmt_ver == 11) != retained)
+            throw std::invalid_argument("仅带止逆、棘轮或卡扣的作品使用 v11");
         const auto topology = validate_connections_and_topology(parsed_parts, parsed_props, frame_id, parsed_conns);
 
         std::optional<DriveSpec> parsed_drive;

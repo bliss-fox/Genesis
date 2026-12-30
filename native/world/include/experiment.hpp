@@ -1,4 +1,5 @@
 #pragma once
+#include "joint_readings.hpp"
 
 #include <nlohmann/json_fwd.hpp>
 #include <array>
@@ -196,6 +197,9 @@ public:
     WORLD_API std::string next_hinge_id() const;
     WORLD_API std::string next_connection_id() const;
     WORLD_API PreparedPartCommit prepare_part_commit(const View& base, const View& candidate) const;
+    // Replace a complete assembly layout as one transaction. A module can
+    // introduce several parts, joints, anchors and a BOM at the same time.
+    WORLD_API PreparedPartCommit prepare_assembly_revision(const View& base, const View& candidate) const;
     WORLD_API PreparedPartCommit prepare_add_part(const View& base, const View& candidate) const;
     WORLD_API PreparedPartCommit prepare_add_parts(
         const View& base, const std::vector<nlohmann::json>& part_designs,
@@ -297,6 +301,8 @@ struct BodyFrame {
     std::array<double, 3> com_m;
     std::array<double, 4> rotation_wxyz;
     std::array<double, 3> velocity_m_s{};
+    // Coordinates in the moving body frame, matching the recorded snapshot.
+    std::array<double, 3> omega_body_rad_s{};
 };
 struct JointTelemetry {
     std::string connection_id;
@@ -334,6 +340,9 @@ struct AssemblyFrame {
     std::string plc_state;
     double plc_state_elapsed_s = 0.0;
     std::vector<SensorFrameReading> sensors;
+    std::size_t plc_scan_count = 0;
+    std::vector<RetainerFrame> retainers;
+    std::vector<ContactPointFrame> contact_points;
 };
 using PublishAssembly = std::function<bool(const AssemblyFrame&)>;
 WORLD_API nlohmann::json run_assembly_experiment(

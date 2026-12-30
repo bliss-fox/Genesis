@@ -870,6 +870,73 @@ json check_assembly_trajectory_stage2(
             cgeoms.push_back({ia, ib, wa_m - com0_m[ia], wb_m - com0_m[ib], u, (wb_m - wa_m).dot(u)});
         }
 
+        // Reconstruct the pawl's coordinate from poses independently of the
+        // constraint row. A release at t still has to hold over [t-dt,t].
+        struct StopAudit {
+            std::size_t joint{}, source{};
+            bool engaged{}, released{};
+            double boundary{};
+        };
+        std::vector<StopAudit> stops;
+        std::vector<double> positions(connections.size());
+        AssemblyPeak pawl_mm, pawl_deg;
+        for (std::size_t i=0; i<connections.size(); ++i) {
+            const auto& r = connections[i].retainer;
+            if (!r) continue;
+            const auto it = std::ranges::find(connections, r->release_joint, &Connection::id);
+            if (!r->release_joint.empty() && it == connections.end())
+                throw std::runtime_error("missing release joint " + r->release_joint);
+            stops.push_back({i, static_cast<std::size_t>(it-connections.begin())});
+        }
+
+        // Audit smooth, grounded revolute gears from the bodies themselves.
+        // Auxiliary shaft coordinates and joint-angle unwrapping are not
+        // evidence of the angular velocities in the two integrations.
+        struct GearEdge { std::size_t a, b; double ratio; std::string id; };
+        std::vector<GearEdge> gears;
+        if (!non_smooth && options.solver_used == "chrono_sparse_qr") {
+            const auto joint = [&](const std::string& id) {
+                const auto it = std::ranges::find(connections, id, &Connection::id);
+                if (it == connections.end()) throw std::runtime_error("missing gear joint " + id);
+                return static_cast<std::size_t>(it - connections.begin());
+            };
+            const auto grounded = [&](std::size_t i) {
+                const auto& g = cgeoms[i];
+                return connections[i].type == ConnectionType::revolute && bodies[g.ia].fixed != bodies[g.ib].fixed;
+            };
+            for (const auto& cp : options.couplings) {
+                if (cp.type != "gear") continue;
+                const auto a = joint(cp.connection_a_id), b = joint(cp.connection_b_id);
+                if (grounded(a) && grounded(b)) gears.push_back({a, b, cp.ratio, cp.id});
+            }
+        }
+        const auto gear_metric = [&](const auto& samples, double dt) {
+            AssemblyPeak rate;
+            for (const auto& f : samples) {
+                if (stop.stop_requested()) throw Cancelled{};
+                const auto speed = [&](std::size_t i) {
+                    const auto& g = cgeoms[i];
+                    const auto& a = f.bodies.at(g.ia);
+                    const auto& b = f.bodies.at(g.ib);
+                    const auto rotation = [](const auto& body) {
+                        const auto& q = body.rotation_wxyz;
+                        return Eigen::Quaterniond(q[0], q[1], q[2], q[3]);
+                    };
+                    const auto qa = rotation(a);
+                    const Vector delta = rotation(b) * vector(b.omega_body_rad_s) - qa * vector(a.omega_body_rad_s);
+                    const double w = delta.dot(qa * g.u_a);
+                    if (std::abs(w) * dt >= pi)
+                        throw std::runtime_error(std::format("gear {} undersampled at {} ns", connections[i].id, f.time_ns));
+                    return w;
+                };
+                for (const auto& g : gears) rate.observe(speed(g.b) - g.ratio * speed(g.a), f.time_ns, g.id);
+            }
+            auto report = rate.report(1e-4);
+            report["edges"] = gears.size();
+            report["samples"] = samples.size();
+            return report;
+        };
+
         AssemblyPeak frame_drift_mm;
         AssemblyPeak joint_res_mm;
         AssemblyPeak fixed_ang_deg;
@@ -882,6 +949,10 @@ json check_assembly_trajectory_stage2(
         std::size_t max_contact_count = 0;
         double max_energy_res_j = 0.0;
         double max_energy_scale_j = 0.0;
+        const auto energy_scale = [](const AssemblySnapshot& f) {
+            return std::abs(f.kinetic_energy_j) + std::abs(f.potential_energy_j) + std::abs(f.spring_energy_j) +
+                   std::abs(f.total_input_work_j) + std::abs(f.total_dissipated_work_j);
+        };
         double max_kinetic_j = 0.0;
         double max_spring_j = 0.0;
 
@@ -900,10 +971,7 @@ json check_assembly_trajectory_stage2(
             energy_gain_j.observe(std::max(0.0, f.energy_residual_j), f.time_ns);
             max_kinetic_j = std::max(max_kinetic_j, std::abs(f.kinetic_energy_j));
             max_spring_j = std::max(max_spring_j, std::abs(f.spring_energy_j));
-            max_energy_scale_j = std::max(
-                max_energy_scale_j,
-                std::abs(f.kinetic_energy_j) + std::abs(f.potential_energy_j) + std::abs(f.spring_energy_j) +
-                    std::abs(f.total_input_work_j) + std::abs(f.total_dissipated_work_j));
+            max_energy_scale_j = std::max(max_energy_scale_j, energy_scale(f));
 
             for (std::size_t i = 0; i < bodies.size(); ++i) {
                 const auto& bs = f.bodies[i];
@@ -925,6 +993,15 @@ json check_assembly_trajectory_stage2(
                 const Vector pa = vector(ba.com_m) + qa * cg.ra_m;
                 const Vector pb = vector(bb.com_m) + qb * cg.rb_m;
                 const Vector diff = pb - pa;
+                if (!stops.empty()) {
+                    if (c.type == ConnectionType::prismatic) {
+                        positions[ci] = (diff.dot(qa*cg.u_a)-cg.init_axial_m)*1000.0;
+                    } else if (c.type == ConnectionType::revolute) {
+                        const Eigen::Quaterniond rel = qa.conjugate()*qb;
+                        const double turn = 360.0/pi * std::atan2(rel.vec().dot(cg.u_a), rel.w());
+                        positions[ci] += std::remainder(turn-positions[ci], 360.0);
+                    }
+                }
                 double joint_error_mm = diff.norm() * 1e3;
                 if (c.type == ConnectionType::prismatic || c.type == ConnectionType::cylindrical) {
                     const Vector u_w = (qa * cg.u_a).normalized();
@@ -955,6 +1032,44 @@ json check_assembly_trajectory_stage2(
                     limit_viol_deg.observe(viol, f.time_ns, c.id);
                 }
             }
+            if (stops.size() != f.retainers.size())
+                throw std::runtime_error("missing retainer samples");
+            for (std::size_t i=0; i<stops.size(); ++i) {
+                auto& track = stops[i];
+                const auto& c = connections[track.joint];
+                const auto& r = *c.retainer;
+                const auto& reading = f.retainers[i];
+                const auto linear = c.type == ConnectionType::prismatic;
+                auto& peak = linear ? pawl_mm : pawl_deg;
+                const double q = positions[track.joint];
+                const double advance = r.direction*q;
+                if (reading.connection_id != c.id || linear != reading.linear ||
+                    !std::isfinite(reading.reaction) || !std::isfinite(q))
+                    throw std::runtime_error("invalid retainer sample on " + c.id);
+                peak.observe(q-reading.position, f.time_ns, c.id);
+                if (!track.released && track.engaged) {
+                    const double slip = track.boundary-advance;
+                    peak.observe(r.mode == "latch" ? slip : std::max(0.0, slip), f.time_ns, c.id);
+                }
+                if ((r.release_ms && f.time_ns >= r.release_ms*1'000'000LL) || (!r.release_joint.empty() &&
+                    (r.release_at > 0 ? positions[track.source] >= r.release_at : positions[track.source] <= r.release_at)))
+                    track.released = true;
+                if (!track.released) {
+                    if (r.mode == "latch") {
+                        if (!track.engaged && (r.interval == 0 || advance >= r.interval)) {
+                            track.engaged = true;
+                            track.boundary = advance;
+                        }
+                    } else {
+                        track.engaged = true;
+                        const double edge = r.mode == "one_way" ? advance : r.interval*std::floor(advance/r.interval);
+                        track.boundary = std::max(track.boundary, edge);
+                    }
+                }
+                if (reading.state != (track.released ? "released" : track.engaged ? "engaged" : "waiting"))
+                    throw std::runtime_error("retainer state mismatch on " + c.id);
+                peak.observe(r.direction*track.boundary-reading.stop, f.time_ns, c.id);
+            }
         }
 
         const double lim_frame = limits.at("frame_drift_mm").get<double>();
@@ -964,8 +1079,11 @@ json check_assembly_trajectory_stage2(
         const double lim_travel_mm = 0.5;
         const double lim_travel_deg = 0.5;
         const double energy_frac = limits.value("energy_fraction", 5e-3);
-        const double lim_energy_j = requested_limits.contains("energy_fraction")
-            ? energy_frac * max_energy_scale_j : std::max(1e-5, energy_frac * std::max(1e-3, max_energy_scale_j));
+        const auto energy_limit = [&](double scale) {
+            return requested_limits.contains("energy_fraction")
+                ? energy_frac * scale : std::max(1e-5, energy_frac * std::max(1e-3, scale));
+        };
+        const double lim_energy_j = energy_limit(max_energy_scale_j);
 
         json violations = json::array();
         json metrics{
@@ -988,7 +1106,20 @@ json check_assembly_trajectory_stage2(
         if (options.contacts.enabled && metrics["contact_penetration_mm"]["status"] != "passed") {
             violations.push_back("contact_penetration_mm");
         }
+        for (const bool linear : {false, true}) {
+            if (!std::ranges::any_of(stops, [&](const auto& s) {
+                return (connections[s.joint].type == ConnectionType::prismatic) == linear;
+            })) continue;
+            const char* key = linear ? "retainer_slip_mm" : "retainer_slip_deg";
+            metrics[key] = (linear ? pawl_mm : pawl_deg).report(linear ? 0.01 : 0.05);
+            if (metrics[key]["status"] != "passed") violations.push_back(key);
+        }
 
+        if (!gears.empty()) {
+            auto& rate = metrics["grounded_gear_rate_error_rad_s"];
+            rate = gear_metric(frames, simulation.step_ns * 1e-9);
+            if (rate.at("status") != "passed") violations.push_back("grounded_gear_rate_error_rad_s");
+        }
         const bool check_smooth_energy = !non_smooth;
         const bool energy_ok = !check_smooth_energy || (max_energy_res_j <= lim_energy_j);
         if (!energy_ok) violations.push_back("energy_residual_j");
@@ -1169,6 +1300,14 @@ json check_assembly_trajectory_stage2(
                 result["diagnostic"] = error.what();
                 return result;
             }
+            result["half_step"] = {{"status", "not_checked"}};
+            result["convergence"] = {{"status", "not_checked"}};
+            if (fine.size() != static_cast<std::size_t>(refined.steps) + 1)
+                throw std::runtime_error("3D half-step trajectory length mismatch");
+            for (std::size_t k = 0; k < fine.size(); ++k) {
+                if (fine[k].time_ns != static_cast<std::int64_t>(k) * refined.step_ns || fine[k].bodies.size() != bodies.size())
+                    throw std::runtime_error("3D half-step time or body count mismatch");
+            }
             AssemblyPeak com_diff, ang_diff;
             for (std::size_t k = 0; k < frames.size(); ++k) {
                 if (stop.stop_requested()) throw Cancelled{};
@@ -1202,7 +1341,24 @@ json check_assembly_trajectory_stage2(
                 conv["status"] = "failed";
                 result["violations"].push_back("convergence.angle_diff_deg");
             }
-            result["half_step"] = {{"status", "passed"}, {"steps", refined.steps}, {"step_us", refined.step_ns / 1000.0}};
+            json audit{{"status", "passed"}, {"steps", refined.steps}, {"step_us", refined.step_ns / 1000.0}};
+            if (!gears.empty()) {
+                AssemblyPeak energy;
+                double scale = 0;
+                for (const auto& f : fine) {
+                    energy.observe(f.energy_residual_j, f.time_ns);
+                    scale = std::max(scale, energy_scale(f));
+                }
+                audit["energy_residual_j"] = energy.report(energy_limit(scale));
+                audit["grounded_gear_rate_error_rad_s"] = gear_metric(fine, refined.step_ns * 1e-9);
+                for (const char* metric : {"energy_residual_j", "grounded_gear_rate_error_rad_s"}) {
+                    if (audit.at(metric).at("status") != "passed") {
+                        audit["status"] = "failed";
+                        result["violations"].push_back(std::string("half_step.") + metric);
+                    }
+                }
+            }
+            result["half_step"] = std::move(audit);
             result["convergence"] = std::move(conv);
             result["status"] = result["violations"].empty() ? "passed" : "failed";
         } else {

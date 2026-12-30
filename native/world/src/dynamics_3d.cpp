@@ -1,4 +1,5 @@
 #include "world.hpp"
+#include "retainer_link.hpp"
 
 #include <chrono/collision/ChCollisionInfo.h>
 #include <chrono/collision/ChCollisionModel.h>
@@ -82,6 +83,60 @@ ChQuaterniond pose_rotation_quat(const Pose& pose) {
     return qz * qy * qx;
 }
 
+// The shafts here are auxiliary velocity coordinates. ChShaftBodyRotation
+// does not constrain their absolute angles. The only position equations are
+// r*x_parent - x_child for gears initialized at zero. HHT scales these by
+// 1/(beta*h^2), magnifying cancellation after many revolutions. Move the
+// coordinate origin along the free direction of each grounded gear tree.
+// Never change a body, a speed, a reaction, or even a single gear residual.
+class GearOrigins {
+    struct Node {
+        ChShaft* shaft = nullptr;
+        Node* parent = nullptr;
+        double ratio = 0.0;
+        double next = 0.0;
+        bool visited = false;
+    };
+    std::vector<Node> nodes;
+    std::vector<Node*> order;
+
+  public:
+    explicit GearOrigins(std::size_t count) : nodes(count) {}
+    bool add(std::size_t a, std::size_t b, ChShaft* from, ChShaft* to, double ratio) {
+        if (nodes[b].parent || from->GetPos() != 0 || to->GetPos() != 0) return false;
+        nodes[a].shaft = from;
+        nodes[b].shaft = to;
+        nodes[b].parent = &nodes[a];
+        nodes[b].ratio = ratio;
+        return true;
+    }
+    void prepare() {
+        // Topological order is independent of the coupling declaration order.
+        const auto count = std::ranges::count_if(nodes, [](const Node& n) { return n.shaft != nullptr; });
+        while (order.size() < static_cast<std::size_t>(count)) {
+            const auto before = order.size();
+            for (auto& n : nodes) {
+                if (!n.shaft || n.visited || (n.parent && !n.parent->visited)) continue;
+                order.push_back(&n);
+                n.visited = true;
+            }
+            if (order.size() == before) { order.clear(); return; }  // cycle
+        }
+    }
+    void recenter() {
+        if (std::ranges::none_of(order, [](const Node* n) { return std::abs(n->shaft->GetPos()) > 0.125; })) return;
+        for (auto* n : order) {
+            if (!n->parent) { n->next = 0; continue; }
+            const double residual = n->ratio * n->parent->shaft->GetPos() - n->shaft->GetPos();
+            n->next = n->ratio * n->parent->next - residual;
+            // An optional change of coordinates must be exactly neutral in
+            // the arithmetic Chrono uses. Otherwise leave this step alone.
+            if (!std::isfinite(n->next) || n->ratio * n->parent->next - n->next != residual) return;
+        }
+        for (auto* n : order) n->shaft->SetPos(n->next);
+    }
+};
+
 class CheckedQR3D final : public ChSolverSparseQR {
   public:
     bool Setup(ChSystemDescriptor& system, bool analyze) override {
@@ -143,9 +198,12 @@ class ContactStatsCallback final : public ChContactContainer::ReportContactCallb
     double max_penetration_m = 0.0;
     std::unordered_map<std::string, double> body_normal_force_n;
     std::map<std::pair<std::string, std::string>, double> pair_normal_force_n;
+    const std::unordered_map<std::string,std::size_t>* indices = nullptr;
+    Vec3 origin_mm{};
+    std::vector<ContactPointFrame>* points = nullptr;
 
-    bool OnReportContact(const ChVector3d& /*pA*/,
-                         const ChVector3d& /*pB*/,
+    bool OnReportContact(const ChVector3d& pA,
+                         const ChVector3d& pB,
                          const ChMatrix33<>& /*plane_coord*/,
                          double distance,
                          double /*eff_radius*/,
@@ -168,6 +226,12 @@ class ContactStatsCallback final : public ChContactContainer::ReportContactCallb
                 const auto lo = std::min(ita->second, itb->second);
                 const auto hi = std::max(ita->second, itb->second);
                 pair_normal_force_n[{lo, hi}] += fn;
+                if (points) {
+                    Vec3 mid{};
+                    for (int i=0;i<3;++i) mid[i] = (pA[i]+pB[i])*.5+origin_mm[i]*.001;
+                    const auto shear = std::hypot(react_forces.y(),react_forces.z());
+                    points->push_back({indices->at(lo),indices->at(hi),mid,fn,shear});
+                }
             }
         }
         return true;
@@ -887,6 +951,15 @@ void release_assembly_3d(
             throw std::invalid_argument("cannot simulate assembly with invalid connection: " + connections[k].id);
         }
         conn_index.emplace(connections[k].id, k);
+        if (const auto& r = connections[k].retainer) {
+            if (!options.mode_3d || (simulation.solver != "chrono_bb" && simulation.solver != "chrono_psor"))
+                throw std::invalid_argument("retainer requires a 3D chrono_bb or chrono_psor simulation");
+            if (!options.couplings.empty())
+                throw std::invalid_argument("retainer and auxiliary shaft couplings are not supported together");
+            if ((r->release_ms * 1'000'000LL) % simulation.step_ns)
+                throw std::invalid_argument("retainer release_ms must fall on a simulation step");
+            any_joint_limit = true;
+        }
         if (connections[k].limits_mm.has_value() || connections[k].limits_deg.has_value()) {
             any_joint_limit = true;
         }
@@ -1103,6 +1176,13 @@ void release_assembly_3d(
         double unwrapped_angle_rad = 0.0;
     };
     std::vector<JointRuntime> joint_rt(connections.size());
+    struct Pawl {
+        std::size_t joint;
+        std::size_t trigger;
+        std::shared_ptr<RetainerLink> link;
+    };
+    std::vector<Pawl> pawls;
+    std::vector<double> initial_axial(connections.size());
 
     for (std::size_t k = 0; k < connections.size(); ++k) {
         const auto& conn = connections[k];
@@ -1181,6 +1261,18 @@ void release_assembly_3d(
             system.AddLink(link);
             rt.lock_link = std::move(link);
         }
+        initial_axial[k] = (wb_sim-wa_sim).Dot(u_world);
+        if (conn.retainer) {
+            if (!bodies[ia].fixed || bodies[ib].fixed)
+                throw std::invalid_argument("retainer requires a grounded frame A and moving body B on " + conn.id);
+            const auto& source = conn.retainer->release_joint;
+            const auto trigger = source.empty() ? k : require_conn(source, "retainer.release_on");
+            const double initial = conn.type == ConnectionType::prismatic ? initial_axial[k] : 0.0;
+            auto pawl = chrono_types::make_shared<RetainerLink>(conn, ch_bodies[ia].get(), ch_bodies[ib].get(),
+                                                              u_world, rt.rb_loc, initial);
+            system.AddLink(pawl);
+            pawls.push_back({k, trigger, std::move(pawl)});
+        }
         joint_rt[k] = std::move(rt);
     }
 
@@ -1236,6 +1328,12 @@ void release_assembly_3d(
         return rel_shaft;
     };
 
+    GearOrigins origins(connections.size());
+    const auto grounded = [&](std::size_t i) {
+        const auto& j = joint_rt[i];
+        return connections[i].type == ConnectionType::revolute && (bodies[j.ia].fixed != bodies[j.ib].fixed);
+    };
+    bool gear_forest = use_hht && !options.couplings.empty();
     for (const auto& cp : options.couplings) {
         const auto ca = require_conn(cp.connection_a_id, "coupling.connection_a_id");
         const auto cb = require_conn(cp.connection_b_id, "coupling.connection_b_id");
@@ -1256,6 +1354,8 @@ void release_assembly_3d(
             gear->Initialize(sh_a, sh_b);
             gear->SetTransmissionRatio(ratio);
             system.Add(gear);
+            gear_forest = gear_forest && cp.type == "gear" && grounded(ca) && grounded(cb) &&
+                          origins.add(ca, cb, sh_a.get(), sh_b.get(), ratio);
         } else if (cp.type == "screw") {
             const auto ta = connections[ca].type;
             const auto tb = connections[cb].type;
@@ -1272,10 +1372,13 @@ void release_assembly_3d(
             screw->Initialize(sh_rot, sh_lin);
             screw->SetTransmissionRatio(m_per_rad);
             system.Add(screw);
+            gear_forest = false;
         } else {
             throw std::invalid_argument("unsupported coupling type: " + cp.type);
         }
     }
+
+    if (gear_forest) origins.prepare();
 
     // Create linear (ChLinkTSDA) and torsional (TorsionalSpringLoad3D) spring-dampers.
     auto load_container = chrono_types::make_shared<ChLoadContainer>();
@@ -1537,6 +1640,22 @@ void release_assembly_3d(
     auto observe_all = [&](std::int64_t time_ns) -> AssemblySnapshot {
         AssemblySnapshot snap{};
         snap.time_ns = time_ns;
+        // Switch constraints only at committed boundaries, after all bodies
+        // have advanced. A trigger observes the motion of the other joint.
+        for (const auto& p : pawls) {
+            const auto& joint = connections[p.joint];
+            const auto& spec = *joint.retainer;
+            const auto position = [&](std::size_t idx) {
+                const auto [angle, omega, slide, speed] = compute_joint_kin(idx);
+                if (connections[idx].type == ConnectionType::prismatic) return slide;
+                if (std::abs(omega)*dt >= std::numbers::pi)
+                    throw std::runtime_error("undersampled retainer rotation on " + connections[idx].id);
+                return angle;
+            };
+            const double source = spec.release_joint.empty() ? 0.0 : spec.release_linear
+                ? (position(p.trigger)-initial_axial[p.trigger])*1000.0 : position(p.trigger)*kRadToDeg;
+            snap.retainers.push_back(p.link->sample(joint.id, position(p.joint), time_ns, source));
+        }
         snap.bodies.reserve(bodies.size());
         auto finite = [](double x) { return std::isfinite(x); };
 
@@ -1572,6 +1691,13 @@ void release_assembly_3d(
                 potential_j += -m * g_vec.dot(com - body_com0_m[i]);
             }
             snap.bodies.push_back(std::move(bs));
+        }
+
+        // Include every numerical shaft once, including both sides of a
+        // moving joint. The tiny inertia contributes to the integrated work.
+        for (const auto& shaft : system.GetShafts()) {
+            const double speed = shaft->GetPosDt();
+            kinetic_j += 0.5 * shaft->GetInertia() * speed * speed;
         }
 
         double spring_energy_j = 0.0;
@@ -1635,6 +1761,11 @@ void release_assembly_3d(
         if (options.contacts.enabled && system.GetContactContainer()) {
             contact_cb = std::make_shared<ContactStatsCallback>();
             contact_cb->body_names = &contactable_to_part;
+            if (options.publish_contact_points) {
+                contact_cb->indices = &body_index;
+                contact_cb->points = &snap.contact_points;
+                contact_cb->origin_mm = system_origin_mm;
+            }
             system.GetContactContainer()->ReportAllContacts(contact_cb);
             snap.contact_count = is_smc ? std::max(contact_cb->count, interval_contact_count) : contact_cb->count;
             snap.max_penetration_mm = (is_smc ? std::max(contact_cb->max_penetration_m, interval_penetration_m)
@@ -1808,9 +1939,14 @@ void release_assembly_3d(
         for (int substep = 0; substep < options.contact_substeps; ++substep) {
             if (stop.stop_requested()) throw Cancelled{};
             if (coulomb_contact) coulomb_contact->count = 0;
-            if (!system.DoStepDynamics(dynamics_dt)) {
-                throw std::runtime_error("Chrono 3D multi-body step failed");
+            try {
+                if (!system.DoStepDynamics(dynamics_dt)) throw std::runtime_error("Chrono 3D multi-body step failed");
+            } catch (const std::exception& e) {
+                throw std::runtime_error("Chrono 3D step " + std::to_string(i) + "/" + std::to_string(simulation.steps) +
+                    ", substep " + std::to_string(substep + 1) + ", dt " + std::to_string(dynamics_dt * 1e6) +
+                    " us: " + e.what());
             }
+            if (gear_forest) origins.recenter();
             // Use the scheduled clock for exact alignment at sample and PLC boundaries.
             const double work_time_s = (substep + 1 == options.contact_substeps)
                 ? (i * simulation.step_ns) * 1e-9

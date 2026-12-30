@@ -196,6 +196,16 @@ json serialize_assembly_snapshot(const AssemblySnapshot& s, bool stage2 = false)
             {"max_penetration_mm", s.max_penetration_mm}
         };
     }
+    if (!s.retainers.empty()) {
+        json readings = json::object();
+        for (const auto& r : s.retainers) {
+            readings[r.connection_id] = {{"state", r.state}, {"teeth", r.teeth},
+                {r.linear ? "position_mm" : "angle_deg", r.position},
+                {r.linear ? "stop_mm" : "stop_deg", r.stop},
+                {r.linear ? "reaction_n" : "reaction_nm", r.reaction}};
+        }
+        out["retainers"] = std::move(readings);
+    }
     if (!s.sensors.empty()) {
         json sobj = json::object();
         for (const auto& sr : s.sensors) {
@@ -445,6 +455,7 @@ json run_assembly_impl(
         s2_opts.extra_drives = extra_drives;
         s2_opts.extra_loads = extra_loads;
         s2_opts.sensors = sensors;
+        s2_opts.publish_contact_points = static_cast<bool>(publish);
         s2_opts.controller = controller;
 
         std::vector<AssemblySnapshot> snapshots;
@@ -454,7 +465,7 @@ json run_assembly_impl(
                 frame.time_ns = s.time_ns;
                 frame.bodies.reserve(s.bodies.size());
                 for (const auto& b : s.bodies) {
-                    frame.bodies.push_back({b.part_id, b.com_m, b.rotation_wxyz, b.velocity_m_s});
+                    frame.bodies.push_back({b.part_id, b.com_m, b.rotation_wxyz, b.velocity_m_s, b.omega_body_rad_s});
                 }
                 if (s.drive.has_value()) {
                     frame.has_drive = true;
@@ -479,7 +490,10 @@ json run_assembly_impl(
                 frame.contact_count = s.contact_count;
                 frame.max_penetration_mm = s.max_penetration_mm;
                 frame.plc_state = s.controller_state;
+                frame.plc_scan_count = s.controller_scan_count;
                 frame.plc_state_elapsed_s = s.controller_state_elapsed_s;
+                frame.retainers = s.retainers;
+                frame.contact_points = s.contact_points;
                 frame.sensors.reserve(s.sensors.size());
                 for (const auto& sr : s.sensors) {
                     frame.sensors.push_back({sr.id, sr.type, sr.value, sr.unit, sr.triggered});
