@@ -1,0 +1,83 @@
+{
+  "format": "genesis.imprint",
+  "input": {
+    "brake": 0,
+    "damping_mnms_per_rad": 7,
+    "format": "genesis.gear-train",
+    "is_example": true,
+    "motor": 1,
+    "origin_mm": [
+      -41,
+      4
+    ],
+    "sample": 1448,
+    "step_us": 400,
+    "torque_mnm": 60,
+    "version": 4,
+    "wheels": [
+      {
+        "azimuth_deg": 0,
+        "parent": -1,
+        "teeth": 44
+      },
+      {
+        "azimuth_deg": 211,
+        "parent": 0,
+        "teeth": 24
+      }
+    ],
+    "wing": {
+      "length_mm": 114,
+      "pivot_tenths_mm": [
+        782,
+        231
+      ],
+      "radial_percent": 46,
+      "side": -1,
+      "span_mm": 65,
+      "spoke": 5,
+      "wheel": 0
+    }
+  },
+  "version": 1,
+  "view": {
+    "angle_deg": 0.0,
+    "camera": {
+      "focus": [
+        0.0,
+        1.9600000381469727,
+        0.019999999552965164
+      ],
+      "paper_pan": [
+        0.0,
+        0.0
+      ],
+      "paper_zoom": 1.0,
+      "pitch": 0.07900000363588333,
+      "range": 6.239999771118164,
+      "yaw": 0.15399999916553497
+    },
+    "format": "genesis.studio-view",
+    "imprint": {
+      "axes": "rest_xy_about_com_mm",
+      "nibs": 3,
+      "palette": 0,
+      "paper": "part-04",
+      "pen": "part-05",
+      "print": {
+        "copies": 9,
+        "shift_percent": [
+          11,
+          14
+        ]
+      }
+    },
+    "light": "day",
+    "paper": false,
+    "parameter": 60.0,
+    "recipe_sha256": "61299187d1fdd3cd822e39d7c9b56913330f714e1595290c6c6896a17356c4d7",
+    "sample": 1448,
+    "scene": "train",
+    "version": 4
+  }
+}

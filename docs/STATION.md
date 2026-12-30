@@ -8,7 +8,7 @@
 
 ## 先看一次再自己做
 
-在 [连杆画布](LINKAGE.md)点「工位」，或从工作台「试验 → 我的工位」进入。也可从仓库根目录直接打开。构建见[主说明](../README.md)。
+在[创作画布](STUDIO.md)选「更多 → 我的工位」，或从工作台「试验 → 我的工位」进入。也可从仓库根目录直接打开。构建见[主说明](../README.md)。
 
 ```powershell
 .\build\world_viewer\Genesis.exe --station

@@ -2,6 +2,7 @@
 
 #include <optional>
 #include "trial.hpp"
+#include "view_settings.hpp"
 #include "WickedEngine.h"
 
 namespace genesis {
@@ -158,6 +159,7 @@ class Viewport {
     bool has_part_entity = false;
     bool has_hinge_entity = false;
     bool sample_camera = false;
+    bool fit_dock_pending = false;
     void studio();
     void look();
     Point local(const XYZ& point_mm) const;
@@ -200,6 +202,7 @@ public:
     std::optional<XYZ> part_com_mm(const std::string& pid) const;
     void reset(bool front = false);
     void fit_part();
+    void fit_dock(float x,float y,float width,float height);
     struct CameraBookmark {
         DirectX::XMFLOAT3 focus{};
         float camera_radius = .145f;
@@ -213,6 +216,7 @@ public:
         look();
     }
     void orbit(float dx, float dy);
+    void navigate(const ui::LookMotion& step);
     void pan(float dx, float dy);
     void dolly(float delta);
     void pose(const world::Frame& frame);

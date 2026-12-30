@@ -1,0 +1,117 @@
+{
+  "brake": 3,
+  "damping_mnms_per_rad": 9,
+  "followers": [
+    {
+      "heading_deg": 0,
+      "length_mm": 84,
+      "offset_mm": 0,
+      "radial_percent": 56,
+      "spoke": 4,
+      "wheel": 5
+    },
+    {
+      "heading_deg": 198,
+      "length_mm": 72,
+      "offset_mm": 1,
+      "radial_percent": 50,
+      "spoke": 1,
+      "wheel": 6
+    },
+    {
+      "heading_deg": 18,
+      "length_mm": 74,
+      "offset_mm": 3,
+      "radial_percent": 40,
+      "spoke": 3,
+      "wheel": 7
+    },
+    {
+      "heading_deg": 180,
+      "length_mm": 84,
+      "offset_mm": 0,
+      "radial_percent": 44,
+      "spoke": 5,
+      "wheel": 8
+    },
+    {
+      "heading_deg": 342,
+      "length_mm": 72,
+      "offset_mm": -1,
+      "radial_percent": 55,
+      "spoke": 0,
+      "wheel": 9
+    }
+  ],
+  "format": "genesis.gear-train",
+  "is_example": true,
+  "motor": 0,
+  "origin_mm": [
+    -25,
+    0
+  ],
+  "sample": 2250,
+  "shuttle": {
+    "heading_deg": 162,
+    "length_mm": 74,
+    "offset_mm": -3,
+    "radial_percent": 52,
+    "spoke": 2,
+    "wheel": 4
+  },
+  "step_us": 400,
+  "torque_mnm": 112,
+  "version": 5,
+  "wheels": [
+    {
+      "azimuth_deg": 0,
+      "parent": -1,
+      "teeth": 20
+    },
+    {
+      "azimuth_deg": 0,
+      "parent": 0,
+      "teeth": 20
+    },
+    {
+      "azimuth_deg": 180,
+      "parent": 0,
+      "teeth": 24
+    },
+    {
+      "azimuth_deg": 0,
+      "parent": 1,
+      "teeth": 24
+    },
+    {
+      "azimuth_deg": 70,
+      "parent": 2,
+      "teeth": 18
+    },
+    {
+      "azimuth_deg": 180,
+      "parent": 2,
+      "teeth": 20
+    },
+    {
+      "azimuth_deg": 290,
+      "parent": 2,
+      "teeth": 22
+    },
+    {
+      "azimuth_deg": 110,
+      "parent": 3,
+      "teeth": 18
+    },
+    {
+      "azimuth_deg": 0,
+      "parent": 3,
+      "teeth": 20
+    },
+    {
+      "azimuth_deg": 250,
+      "parent": 3,
+      "teeth": 22
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "format": "genesis.maker-module",
+  "inlet": 1,
+  "layout": {
+    "duration_ms": 600,
+    "example": true,
+    "format": "genesis.maker",
+    "friction": 0.14,
+    "goal": {
+      "angle_deg": 0.0,
+      "part": 0,
+      "travel_mm": 10.0
+    },
+    "gravity": 0.0,
+    "next": 4,
+    "pieces": [
+      {
+        "axis_deg": 90.0,
+        "center_mm": [
+          0.0,
+          0.0
+        ],
+        "cutoff_ms": 0,
+        "density": 2700.0,
+        "drag": 0.0,
+        "drive": 0.0,
+        "example": true,
+        "id": 1,
+        "joint": 2,
+        "limits_mm": [
+          -20.0,
+          20.0
+        ],
+        "mount": 3,
+        "name": "吊块",
+        "pin_mm": [
+          0.0,
+          0.0
+        ],
+        "shape": 0,
+        "size_mm": [
+          24.0,
+          18.0,
+          12.0
+        ],
+        "stops": false
+      }
+    ],
+    "springs": [
+      {
+        "a": [
+          0,
+          [
+            0.0,
+            45.0
+          ]
+        ],
+        "b": [
+          1,
+          [
+            0.0,
+            9.0
+          ]
+        ],
+        "c": 0.8,
+        "id": 3,
+        "k": 20.0,
+        "rest_mm": 36.0
+      }
+    ],
+    "version": 1
+  },
+  "name": "弹簧吊架",
+  "outlet": 1,
+  "version": 1
+}

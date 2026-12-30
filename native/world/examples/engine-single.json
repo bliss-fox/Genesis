@@ -1,0 +1,334 @@
+{
+  "design": {
+    "mode": "3d",
+    "parts": [
+      {
+        "name": "导向机架",
+        "category": "加工件",
+        "part_number": "SC-01",
+        "bom_id": "part-01",
+        "is_example": true,
+        "id": "part-01",
+        "density_source": "示例材料",
+        "density_kg_m3": 2700,
+        "thickness_mm": 218,
+        "pose": {
+          "position_mm": [0, 54, -40],
+          "rotation_xyz_deg": [90, 0, 0]
+        },
+        "outline_mm": [
+          [-54, -6],
+          [54, -6],
+          [54, 6],
+          [-54, 6]
+        ],
+        "cuts_mm": []
+      },
+      {
+        "name": "曲柄飞轮",
+        "category": "加工件",
+        "part_number": "SC-02",
+        "bom_id": "part-02",
+        "is_example": true,
+        "id": "part-02",
+        "density_source": "示例材料",
+        "density_kg_m3": 7850,
+        "thickness_mm": 14,
+        "pose": {
+          "position_mm": [0, 0, -15],
+          "rotation_xyz_deg": [0, 0, 0]
+        },
+        "profile": {
+          "type": "circle",
+          "center_mm": [0, 0],
+          "radius_mm": 51
+        },
+        "features": [
+          {
+            "type": "hole",
+            "center_mm": [-15.5, 26.846788],
+            "radius_mm": 9.8
+          },
+          {
+            "type": "hole",
+            "center_mm": [15.5, 26.846788],
+            "radius_mm": 9.8
+          },
+          {
+            "type": "hole",
+            "center_mm": [31.0, 0.0],
+            "radius_mm": 9.8
+          },
+          {
+            "type": "hole",
+            "center_mm": [15.5, -26.846788],
+            "radius_mm": 9.8
+          },
+          {
+            "type": "hole",
+            "center_mm": [-15.5, -26.846788],
+            "radius_mm": 9.8
+          }
+        ]
+      },
+      {
+        "name": "连杆",
+        "category": "加工件",
+        "part_number": "SC-03",
+        "bom_id": "part-03",
+        "is_example": true,
+        "id": "part-03",
+        "density_source": "示例材料",
+        "density_kg_m3": 7850,
+        "thickness_mm": 10,
+        "pose": {
+          "position_mm": [0, 0, 0],
+          "rotation_xyz_deg": [0, 0, 0]
+        },
+        "profile": {
+          "type": "slot",
+          "start_mm": [-30, 0],
+          "end_mm": [0, 104],
+          "width_mm": 17
+        },
+        "features": [
+          {
+            "type": "hole",
+            "center_mm": [-30, 0],
+            "radius_mm": 4.7
+          },
+          {
+            "type": "hole",
+            "center_mm": [0, 104],
+            "radius_mm": 4
+          },
+          {
+            "type": "slot_cut",
+            "start_mm": [-24, 20.8],
+            "end_mm": [-6, 83.2],
+            "width_mm": 6.5
+          }
+        ]
+      },
+      {
+        "name": "活塞",
+        "category": "加工件",
+        "part_number": "SC-04",
+        "bom_id": "part-04",
+        "is_example": true,
+        "id": "part-04",
+        "density_source": "示例材料",
+        "density_kg_m3": 2700,
+        "thickness_mm": 41,
+        "pose": {
+          "position_mm": [0, 112, 0],
+          "rotation_xyz_deg": [-90, 0, 0]
+        },
+        "profile": {
+          "type": "circle",
+          "center_mm": [0, 0],
+          "radius_mm": 25
+        },
+        "features": [
+          {
+            "type": "hole",
+            "center_mm": [0, 0],
+            "radius_mm": 21.5,
+            "depth_mm": 33,
+            "face": "bottom"
+          }
+        ]
+      }
+    ],
+    "frame_part_id": "part-01",
+    "connections": [
+      {
+        "id": "conn-01",
+        "type": "revolute",
+        "part_a_id": "part-01",
+        "part_b_id": "part-02",
+        "local_anchor_a_mm": [0, 25, 54],
+        "local_anchor_b_mm": [0, 0, 0],
+        "axis": [0, 0, 1]
+      },
+      {
+        "id": "conn-02",
+        "type": "cylindrical",
+        "part_a_id": "part-02",
+        "part_b_id": "part-03",
+        "local_anchor_a_mm": [-30, 0, 15],
+        "local_anchor_b_mm": [-30, 0, 0],
+        "axis": [0, 0, 1]
+      },
+      {
+        "id": "conn-03",
+        "type": "spherical",
+        "part_a_id": "part-03",
+        "part_b_id": "part-04",
+        "local_anchor_a_mm": [0, 104, 0],
+        "local_anchor_b_mm": [0, 0, -8]
+      },
+      {
+        "id": "conn-04",
+        "type": "prismatic",
+        "part_a_id": "part-01",
+        "part_b_id": "part-04",
+        "local_anchor_a_mm": [0, 40, -58],
+        "local_anchor_b_mm": [0, 0, 0],
+        "axis": [0, 1, 0]
+      }
+    ],
+    "bom": {
+      "version": "SC01-A",
+      "items": [
+        {
+          "name": "导向机架",
+          "category": "加工件",
+          "part_number": "SC-01",
+          "bom_id": "part-01",
+          "is_example": true,
+          "planned_qty": 1
+        },
+        {
+          "name": "曲柄飞轮",
+          "category": "加工件",
+          "part_number": "SC-02",
+          "bom_id": "part-02",
+          "is_example": true,
+          "planned_qty": 1
+        },
+        {
+          "name": "连杆",
+          "category": "加工件",
+          "part_number": "SC-03",
+          "bom_id": "part-03",
+          "is_example": true,
+          "planned_qty": 1
+        },
+        {
+          "name": "活塞",
+          "category": "加工件",
+          "part_number": "SC-04",
+          "bom_id": "part-04",
+          "is_example": true,
+          "planned_qty": 1
+        }
+      ]
+    },
+    "drive": {
+      "connection_id": "conn-04",
+      "force_n": 90,
+      "direction": -1,
+      "enabled": true
+    },
+    "load": {
+      "connection_id": "conn-01",
+      "damping_nm_s_per_rad": 0.013,
+      "enabled": true
+    },
+    "sensors": [
+      {
+        "id": "near-bottom",
+        "type": "limit_switch",
+        "connection_id": "conn-04",
+        "threshold": -24,
+        "trigger": "lte"
+      },
+      {
+        "id": "near-top",
+        "type": "limit_switch",
+        "connection_id": "conn-04",
+        "threshold": 32,
+        "trigger": "gte"
+      },
+      {
+        "id": "open",
+        "type": "limit_switch",
+        "connection_id": "conn-04",
+        "threshold": 31.75,
+        "trigger": "lte"
+      }
+    ],
+    "controller": {
+      "scan_period_us": 1000,
+      "initial_state": "PUSH",
+      "states": [
+        {
+          "name": "PUSH",
+          "outputs": [
+            {
+              "connection_id": "conn-04",
+              "enabled": true,
+              "direction": -1,
+              "scale": 1.0
+            }
+          ],
+          "transitions": [
+            {
+              "to": "RETURN",
+              "all": [
+                {
+                  "sensor_id": "near-bottom",
+                  "op": "eq",
+                  "value": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "RETURN",
+          "outputs": [
+            {
+              "connection_id": "conn-04",
+              "enabled": false,
+              "direction": -1,
+              "scale": 1.0
+            }
+          ],
+          "transitions": [
+            {
+              "to": "TOP",
+              "all": [
+                {
+                  "sensor_id": "near-top",
+                  "op": "eq",
+                  "value": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "TOP",
+          "outputs": [
+            {
+              "connection_id": "conn-04",
+              "enabled": false,
+              "direction": -1,
+              "scale": 1.0
+            }
+          ],
+          "transitions": [
+            {
+              "to": "PUSH",
+              "all": [
+                {
+                  "sensor_id": "open",
+                  "op": "eq",
+                  "value": true
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "simulation": {
+    "solver": "chrono_sparse_qr",
+    "gravity_m_s2": [0, -9.81, 0],
+    "step_us": 200,
+    "steps": 5000
+  }
+}

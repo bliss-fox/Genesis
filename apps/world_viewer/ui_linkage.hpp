@@ -17,6 +17,14 @@ struct LinkageSketch {
         std::vector<int> layers{0}; // frame, then one entry per bar
         bool operator==(const Stack&) const = default;
     };
+    struct Marker {
+        int bar=0;
+        double fraction=1,normal=0;
+        bool operator==(const Marker&) const = default;
+    };
+    // The marker belongs only to the local drawing and its edit history.
+    // document() is the unchanged, marker-free input to the physics kernel.
+    std::optional<Marker> marker;
     std::optional<Stack> stack;
     std::vector<Point> points;
     std::vector<Edge> bars;
@@ -31,11 +39,14 @@ struct LinkageSketch {
     bool operator==(const LinkageSketch&) const = default;
     nlohmann::json document() const;
     static LinkageSketch read(const nlohmann::json& doc);
+    nlohmann::json drawing_document() const;
+    static LinkageSketch read_drawing(const nlohmann::json& doc);
+    Marker tip() const;
     bool grounded(int i) const;
     bool unique_axis(int i) const;
     void support(int i);
     void assign_layers();
-    int layer_for_edge(int i) const;
+    int free_layer(Edge edge) const;
     void erase_bar(int i);
     void remove(int i);
     void choose_axes();
@@ -44,12 +55,20 @@ struct LinkageSketch {
 std::vector<int> observation_frames(const nlohmann::json& request);
 
 struct LinkageJob {
-    enum class Purpose { solve, compare, sensitivity, recheck, revisit, observe, route, supplement, interference };
+    enum class Purpose { solve, studio, excerpt, compare, sensitivity, recheck, revisit, observe, route, supplement, interference };
     std::atomic_size_t progress{}, total{};
     std::atomic_bool done{};
     Purpose purpose = Purpose::solve;
     std::string error;
     world::LinkageReview result;
+    std::vector<nlohmann::json> refinement_failures;
+    std::atomic_int retry_step_us{};
+    struct Clock {
+        int step_us,steps;
+        bool operator==(const Clock&) const = default;
+        double seconds() const {return step_us*steps*1.e-6;}
+    };
+    std::optional<Clock> excerpt;
     nlohmann::json comparisons;
     std::optional<nlohmann::json> window;
     bool verify_only{};
@@ -89,14 +108,21 @@ struct LinkagePanel {
     using Task = LinkageJob::Purpose;
     enum class Page { draw, trace, stroke, compare, parts };
     bool open{}, drawing = true, snap = true;
-    int selected = -1, chain = -1, drag = -1;
-    Point drag_to{}, center{};
+    int selected = -1, chain = -1, drag = -1, selected_bar = -1;
+    Point drag_to{}, center{}, grab_offset{};
     std::optional<Point> first_click;
     bool fit = true, pen_drag{};
     double scale = 1, grid = 5;
     Page page = Page::draw;
     LinkageSketch sketch, saved;
-    std::vector<LinkageSketch> undo, redo;
+    // Belongs to the drawing, never to its physical input or saved fingerprint.
+    std::string album_parent;
+    struct Edit {
+        LinkageSketch value;
+        std::optional<LinkageJob::Clock> longer_input;
+        bool operator==(const Edit&) const = default;
+    };
+    std::vector<Edit> undo, redo;
     unsigned editing{};
     std::string notice, problem;
     PlateView solid;
@@ -104,6 +130,8 @@ struct LinkagePanel {
     nlohmann::json bom, interference;
     std::unique_ptr<LinkageJob> job;
     world::LinkageRun run;
+    std::vector<nlohmann::json> refinement_failures; // session only, outside the original study
+    std::optional<LinkageJob::Clock> longer_input;
     int cursor{};
     std::vector<int> requested_frames; // local bookmarks for an observation request
     bool reveal_readings{}; // one frame after a successful import
@@ -162,12 +190,15 @@ struct LinkagePanel {
     void erase_selected();
     void finish_chain();
     void refresh();
+    std::optional<LinkageJob::Clock> shorter_clock() const;
     void start(Task task = Task::solve);
     void cancel();
     void collect();
     void seek(int i);
     void tick(double seconds);
     void retrace();
+    void restore_marker();
+    void set_marker(LinkageSketch::Marker marker);
     void measure();
     void split_swing(int width_us, std::optional<int> start_us = {});
     void suggest_band();
@@ -188,5 +219,6 @@ void draw_window_pair(const LinkagePanel& source);
 void draw_stroke_preview(LinkagePanel& source);
 void draw_linkage_experiment(LinkagePanel& panel);
 void draw_linkage_bom(const LinkagePanel& panel);
+void draw_linkage_bom(const nlohmann::json& doc, const world::View& view);
 void draw_linkage_interference(LinkagePanel& panel);
 } // namespace genesis::ui

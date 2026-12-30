@@ -26,6 +26,9 @@ class Stage4UiState {
 
     void init();
     void shutdown();
+    const ai::AISettings& model_settings() const { return settings_; }
+    bool model_ready() const;
+    void draw_model_settings(bool advisor, const world::View& design = {});
 
     void draw_automation_plc_tab(
         const world::View& design,
@@ -41,6 +44,9 @@ class Stage4UiState {
   private:
     void start_isolated_comparison(const world::View& design, const nlohmann::json& proposals);
     void start_llm_connection_test();
+    void save_connection();
+    void remove_key(const std::string& ref);
+    void fill_connection(const ai::ModelConnection& entry);
     void start_llm_semantic_advice(const world::View& design, const nlohmann::json& analysis);
 
     bool initialized_ = false;
@@ -49,7 +55,7 @@ class Stage4UiState {
     ai::AISettings settings_{};
     char url_buf_[256]{};
     char model_buf_[128]{};
-    char key_buf_[256]{};
+    char key_buf_[1024]{};
     int protocol_idx_ = 0;
     int timeout_ms_ = ai::kDefaultTimeoutMs;
     bool has_saved_key_ = false;

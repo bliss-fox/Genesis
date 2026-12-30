@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "runtime.hpp"
 #include <cad_io.hpp>
 #include <document.hpp>
 #include <commdlg.h>
@@ -80,6 +81,10 @@ void Client::update_window_title() {
         title = L"Genesis    /    我的工位";
     } else if (linkage.open) {
         title = L"Genesis    /    连杆草图";
+    } else if (studio.open && maker_open) {
+        title = L"Genesis    /    自由造物台";
+    } else if (studio.open) {
+        title = L"Genesis    /    创作画布";
     } else if (sample_mode) {
         title = L"Genesis    /    重力试验台     ·     示例     |     Wicked Engine    DX12";
     } else if (work_origin == "sample_derived" && current_work_path.empty()) {
@@ -265,6 +270,8 @@ void Client::open_handoff_copy(ui::HandoffCopy choice) {
 
 bool Client::open_work_from_path(const fs::path& file_path, bool startup, bool isolated_copy, world::View generated) {
     const bool bundled = isolated_copy && !generated && pending_copy.bundled;
+    const bool from_station = generated && station.book && station.trial().view == generated;
+    const bool from_studio = generated && pending_studio_copy.view == generated;
     world::LoadedWorkArchive loaded;
     try {
         if (isolated_copy) {
@@ -280,8 +287,9 @@ bool Client::open_work_from_path(const fs::path& file_path, bool startup, bool i
             if (bundled && (bom.at("project").at("total_kind_count") != 0 ||
                             bom.at("example").at("total_instance_count") != world::view_part_count(loaded.view)))
                 throw std::invalid_argument("示例须在同版 BOM 中单独标记全部实例");
-            const bool from_station = generated && station.book && station.trial().view == generated;
-            const auto prefix = from_station ? "station-" : generated ? "linkage-" : "handoff-";
+            const auto prefix = from_station ? "station-" : from_studio ?
+                (pending_studio_copy.scene==ui::Scene::engine ? "engine-" :
+                  pending_studio_copy.scene==ui::Scene::train ? "gears-" : "studio-") : generated ? "linkage-" : "handoff-";
             loaded.meta.work_id = prefix + make_fresh_session_id();
             loaded.meta.origin = bundled ? "sample_derived" : world::view_work_origin(loaded.view);
             loaded.meta.issued_part_ids = world::view_issued_part_ids(loaded.view);
@@ -464,7 +472,8 @@ bool Client::open_work_from_path(const fs::path& file_path, bool startup, bool i
         viewport.fit_part();
         update_window_title();
         if (bundled) show_notice("已打开交接示例副本。运行试算后可在同一轨迹上改换问题。", 3200);
-        else if (generated) show_notice("已从连杆草图生成独立装配。按 F5 重新试算，Ctrl+S 另存为作品。", 4600);
+        else if (generated) show_notice(std::format("已从{}生成独立装配。按 F5 重新试算，Ctrl+S 另存为作品。",
+            from_studio ? ui::scene_name(pending_studio_copy.scene) : from_station ? "试验台" : "连杆草图"), 4600);
         else if (isolated_copy) show_notice("已打开独立的对照副本。请另存为新作品。", 3200);
         else show_notice("已打开作品（新会话，旧试算与授权已清零）：" + wide_to_utf8(file_path.filename().wstring()), 3200);
     }
@@ -696,6 +705,15 @@ void Client::request_guarded_action(HWND h, GuardAction action, const char* trig
             {"action", guard_action_name(action)},
             {"trigger", trigger}
         });
+        // While the studio is in front the CAD overlay cannot accept input.
+        // Keep its unsaved state machine, including the post-save recheck,
+        // and leave all the canvases in place on cancel or failed saving.
+        if ((studio.open || linkage.open || station.open) &&
+            (action==GuardAction::close_window || action==GuardAction::open_studio_copy)) {
+            const auto answer=MessageBoxW(h,L"三维工作台还有正式修改。要先保存工作台作品吗？\n选择“否”将放弃这部分修改。",
+                L"Genesis · 三维工作台",MB_YESNOCANCEL|MB_ICONQUESTION);
+            guard_resolve(h,answer==IDYES?"save":answer==IDNO?"discard":"cancel");
+        }
         return;
     }
     if (action == GuardAction::close_window) {
@@ -713,18 +731,64 @@ void Client::request_new_part(HWND h) {
     request_guarded_action(h, GuardAction::new_part, "new_part");
 }
 
-void Client::request_close_window(HWND h, const char* reason) {
-    if (!unsaved_prompt_active() && !unsaved_guard.saving) {
-        if (!confirm_station_replace()) return;
-        if (!confirm_linkage_replace()) return;
-        station.cancel();
-        station.open = false;
-        linkage.cancel();
-        if (linkage.open) {
-            linkage.open = false;
-            update_window_title();
-        }
+std::string Client::studio_stamp() {
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    return std::format("{:04}{:02}{:02}-{:02}{:02}{:02}-{:03}",
+        now.wYear,now.wMonth,now.wDay,now.wHour,now.wMinute,now.wSecond,now.wMilliseconds);
+}
+
+void Client::store_draft(ui::Scene scene,const std::string& stamp,bool preview) {
+    auto& page=preview?studio_draft->mechanism:linkage;
+    const auto root=studio_shot.empty()?exe_dir/"works"/"Drafts":out/"Drafts";
+    const auto draft_page=studio.draft(scene,page,preview);
+    draft_page.publish(root,stamp);
+    studio.mark_saved(scene,page);
+    if (preview) studio_draft->seed=page.sketch;
+}
+
+void Client::save_draft() {
+    try {
+        const bool preview=studio_draft.has_value();
+        const auto& page=preview?studio_draft->mechanism:linkage;
+        if (page.pen_drag || page.drag>=0 || (!preview && (studio.hand.ghost || studio.dragging_pen ||
+            studio.adjusting || studio.lifting || studio.sliding || studio.grip!=ui::Studio::MarkerGrip::none)))
+            throw std::invalid_argument("先完成手上的摆放，或按 Esc 取消。");
+        store_draft(preview?ui::Scene::sketch:studio.scene(),studio_stamp(),preview);
+        save_notice(preview?"预览副本已放入本机草稿    原作未变":"已放入本机草稿    U 继续创作");
+    } catch (const std::exception& e) {save_notice(e.what(),true);}
+}
+
+bool Client::confirm_studio_inputs(std::optional<ui::Scene> target) {
+    std::vector<ui::Scene> changes;
+    std::wstring names;
+    for (const auto scene:ui::studio_scenes) {
+        if ((target && *target!=scene) || !studio.dirty(scene,linkage)) continue;
+        changes.push_back(scene);
+        names+=L"\n    "+utf8_to_wide(ui::scene_name(scene));
     }
+    const bool preview=!target && studio_draft && studio_draft->mechanism.sketch!=studio_draft->seed;
+    if (preview) names+=L"\n    预览里的机构";
+    if (names.empty()) return true;
+    std::wstring prompt=target?L"打开另一版之前，要把改动留在本机草稿吗？":L"退出前，要把这些改动留在本机草稿吗？";
+    prompt+=names+L"\n\n保留布局和设置，按 U 可继续创作。\n选择“否”将放弃这些未保存的改动。";
+    const auto answer=MessageBoxW(main_hwnd,prompt.c_str(),L"Genesis · 本机草稿",MB_YESNOCANCEL|MB_ICONQUESTION);
+    if (answer==IDNO) return true;
+    if (answer!=IDYES) return false;
+    try {
+        const auto stamp=studio_stamp();
+        for (const auto scene:changes) store_draft(scene,stamp);
+        if (preview) store_draft(ui::Scene::sketch,stamp,true);
+        return true;
+    } catch (const std::exception& e) {
+        show_error_box(e.what(),L"未能保留全部草稿，已返回当前作品");
+        return false;
+    }
+}
+
+void Client::request_close_window(HWND h, const char* reason) {
+    if (!unsaved_prompt_active() && !unsaved_guard.saving &&
+        (!confirm_maker_inputs() || !confirm_station_replace() || !confirm_studio_inputs())) return;
     request_guarded_action(h, GuardAction::close_window, reason);
 }
 
@@ -741,6 +805,17 @@ void Client::execute_guard_action(HWND h, GuardAction action) {
         break;
     case GuardAction::open_station_copy:
         if (station.book) open_work_from_path({}, false, true, station.trial().view);
+        break;
+    case GuardAction::open_studio_copy:
+        if (pending_studio_copy.view && open_work_from_path({},false,true,pending_studio_copy.view)) {
+            if (studio_placement) PostMessageW(main_hwnd,WM_APP+23,0,0);
+            park_studio();
+            studio.stop();
+            studio.open=studio.tools_open=linkage.playing=quick_drawing=false;
+            studio_queue.clear();
+            update_window_title();
+        }
+        pending_studio_copy={};
         break;
     case GuardAction::open_handoff_copy: {
         const bool replay = bool(pending_copy.plan);
@@ -762,6 +837,7 @@ bool Client::guard_resolve(HWND h, const char* choice) {
     if (std::string_view(choice) == "cancel") {
         if (auto act = unsaved_guard.cancel()) {
             if (*act == GuardAction::open_handoff_copy) pending_copy = {};
+            if (*act == GuardAction::open_studio_copy) pending_studio_copy = {};
             record("unsaved_guard_choice", {{"action", guard_action_name(*act)}, {"choice", "cancel"}});
         }
         return true;
@@ -779,6 +855,9 @@ bool Client::guard_resolve(HWND h, const char* choice) {
         const bool ok = save_work(h, false);
         if (auto act = unsaved_guard.finish_save(ok, has_unsaved_changes())) {
             execute_guard_action(h, *act);
+        } else {
+            if (pending_action == GuardAction::open_handoff_copy) pending_copy = {};
+            if (pending_action == GuardAction::open_studio_copy) pending_studio_copy = {};
         }
         return true;
     }

@@ -140,7 +140,11 @@ void Client::clear_interactive_hovers() {
 }
 
 void Client::handle_pointer_move(POINT pos, Clock::time_point input) {
-    if (ready && orbiting) { clear_interactive_hovers(); viewport.orbit(float(pos.x - mouse.x), float(pos.y - mouse.y)); }
+    if (ready && orbiting) {
+        clear_interactive_hovers();
+        const auto [dx,dy]=view_settings.drag.scale(float(pos.x-mouse.x),float(pos.y-mouse.y));
+        viewport.orbit(dx,dy);
+    }
     else if (ready && panning) { clear_interactive_hovers(); viewport.pan(float(pos.x - mouse.x), float(pos.y - mouse.y)); }
     else if (grabbed) {
         ++draft->received_moves;

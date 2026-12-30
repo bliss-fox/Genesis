@@ -1,0 +1,104 @@
+{
+  "format": "genesis.imprint",
+  "input": {
+    "brake": 0,
+    "damping_mnms_per_rad": 7,
+    "format": "genesis.gear-train",
+    "is_example": true,
+    "motor": 1,
+    "origin_mm": [
+      -41,
+      4
+    ],
+    "sample": 760,
+    "shuttle": {
+      "heading_deg": 14,
+      "length_mm": 104,
+      "offset_mm": 3,
+      "radial_percent": 46,
+      "spoke": 5,
+      "wheel": 0
+    },
+    "step_us": 400,
+    "torque_mnm": 60,
+    "version": 2,
+    "wheels": [
+      {
+        "azimuth_deg": 0,
+        "parent": -1,
+        "teeth": 44
+      },
+      {
+        "azimuth_deg": 211,
+        "parent": 0,
+        "teeth": 24
+      }
+    ]
+  },
+  "version": 3,
+  "view": {
+    "angle_deg": 0.0,
+    "camera": {
+      "focus": [
+        0.0,
+        1.9600000381469727,
+        0.019999999552965164
+      ],
+      "paper_pan": [
+        0.0,
+        0.0
+      ],
+      "paper_zoom": 1.0,
+      "pitch": 0.07900000363588333,
+      "range": 6.239999771118164,
+      "yaw": 0.15399999916553497
+    },
+    "format": "genesis.studio-view",
+    "imprint": {
+      "axes": "rest_xy_about_com_mm",
+      "nibs": 3,
+      "offset_mm": [
+        -44.550000000000004,
+        0.0
+      ],
+      "ordinate": {
+        "gear": "part-03",
+        "offset_mm": [
+          20.09406214929942,
+          -13.783443645490816
+        ]
+      },
+      "palette": 2,
+      "paper": "part-01",
+      "pen": "part-02",
+      "print": {
+        "copies": 12,
+        "shift_percent": [
+          2,
+          16
+        ]
+      },
+      "trail_us": 304000
+    },
+    "light": "day",
+    "paper": true,
+    "parameter": 60.0,
+    "pencil": {
+      "example": false,
+      "uv": [
+        [
+          0.15959005057811737,
+          0.2503660321235657
+        ],
+        [
+          0.8257686495780945,
+          0.803806722164154
+        ]
+      ]
+    },
+    "recipe_sha256": "7e638f6c48a9908d68dbb1cb242e8711e35ab2cff4ab1b37828894f22d543502",
+    "sample": 760,
+    "scene": "train",
+    "version": 6
+  }
+}

@@ -100,6 +100,36 @@ void write_file_atomic(const fs::path& dir, const fs::path& target, const fs::pa
     }
 }
 
+void read_connection(const Json& ext, ModelConnection& s, std::string& warning) {
+    if (!ext.is_object()) return;
+    s.external_enabled = ext.value("enabled",false);
+    if (auto protocol = protocol_from_id(ext.value("protocol","openai_chat_completions"))) {
+        s.protocol = *protocol;
+    } else {
+        warning = "未识别的外部模型协议，已停用此连接";
+        s.external_enabled = false;
+    }
+    const auto read = [&](const char* name) {
+        return ext.contains(name) && ext[name].is_string() ? trim_ascii(ext[name].get<std::string>()) : std::string{};
+    };
+    s.base_url = read("base_url");
+    s.model = read("model");
+    if (ext.contains("timeout_ms") && ext["timeout_ms"].is_number_integer())
+        s.timeout_ms = std::clamp(ext["timeout_ms"].get<int>(), kMinTimeoutMs, kMaxTimeoutMs);
+    s.secret_ref = read("secret_ref");
+    s.secret_endpoint = read("secret_endpoint");
+    const auto backend = read("secret_backend");
+    if (backend=="wincred" || backend=="dpapi") s.secret_backend = backend;
+}
+
+Json connection_json(const ModelConnection& s) {
+    return {{"enabled",s.external_enabled},{"protocol",std::string(protocol_id(s.protocol))},
+        {"base_url",trim_ascii(s.base_url)},{"model",trim_ascii(s.model)},
+        {"timeout_ms",std::clamp(s.timeout_ms,kMinTimeoutMs,kMaxTimeoutMs)},
+        {"secret_ref",trim_ascii(s.secret_ref)},{"secret_endpoint",trim_ascii(s.secret_endpoint)},
+        {"secret_backend",trim_ascii(s.secret_backend)}};
+}
+
 AISettings parse_settings_json(const Json& root, std::string& warning) {
     if (!root.is_object()) {
         throw std::runtime_error("AI config root is not a JSON object");
@@ -117,39 +147,12 @@ AISettings parse_settings_json(const Json& root, std::string& warning) {
             s.local_assist_enabled = local["enabled"].get<bool>();
         }
     }
-    if (root.contains("external_model") && root["external_model"].is_object()) {
-        const auto& ext = root["external_model"];
-        if (ext.contains("enabled") && ext["enabled"].is_boolean()) {
-            s.external_enabled = ext["enabled"].get<bool>();
-        }
-        if (ext.contains("protocol") && ext["protocol"].is_string()) {
-            if (auto p = protocol_from_id(ext["protocol"].get<std::string>())) {
-                s.protocol = *p;
-            } else {
-                warning = "未识别的外部模型协议，已回退为 OpenAI Compatible (Chat Completions)";
-                s.protocol = ExternalProtocol::openai_chat_completions;
-            }
-        }
-        if (ext.contains("base_url") && ext["base_url"].is_string()) {
-            s.base_url = trim_ascii(ext["base_url"].get<std::string>());
-        }
-        if (ext.contains("model") && ext["model"].is_string()) {
-            s.model = trim_ascii(ext["model"].get<std::string>());
-        }
-        if (ext.contains("timeout_ms") && ext["timeout_ms"].is_number_integer()) {
-            s.timeout_ms = std::clamp(ext["timeout_ms"].get<int>(), kMinTimeoutMs, kMaxTimeoutMs);
-        }
-        if (ext.contains("secret_ref") && ext["secret_ref"].is_string()) {
-            s.secret_ref = trim_ascii(ext["secret_ref"].get<std::string>());
-        }
-        if (ext.contains("secret_endpoint") && ext["secret_endpoint"].is_string()) {
-            s.secret_endpoint = trim_ascii(ext["secret_endpoint"].get<std::string>());
-        }
-        if (ext.contains("secret_backend") && ext["secret_backend"].is_string()) {
-            const std::string b = trim_ascii(ext["secret_backend"].get<std::string>());
-            if (b == "wincred" || b == "dpapi" || b.empty()) {
-                s.secret_backend = b;
-            }
+    if (root.contains("external_model")) read_connection(root["external_model"],s,warning);
+    if (root.contains("other_connections") && root["other_connections"].is_array()) {
+        for (const auto& ext : root["other_connections"]) {
+            ModelConnection entry;
+            read_connection(ext,entry,warning);
+            if (!canonical_endpoint_binding(entry.base_url).empty()) s.other_connections.push_back(std::move(entry));
         }
     }
     return s;
@@ -190,6 +193,7 @@ std::string_view protocol_id(ExternalProtocol protocol) {
     switch (protocol) {
     case ExternalProtocol::openai_chat_completions: return "openai_chat_completions";
     case ExternalProtocol::openai_responses: return "openai_responses";
+    case ExternalProtocol::anthropic_messages: return "anthropic_messages";
     }
     return "openai_chat_completions";
 }
@@ -197,6 +201,7 @@ std::string_view protocol_id(ExternalProtocol protocol) {
 std::optional<ExternalProtocol> protocol_from_id(std::string_view id) {
     if (id == "openai_chat_completions") return ExternalProtocol::openai_chat_completions;
     if (id == "openai_responses") return ExternalProtocol::openai_responses;
+    if (id == "anthropic_messages") return ExternalProtocol::anthropic_messages;
     return std::nullopt;
 }
 
@@ -204,6 +209,7 @@ std::wstring protocol_display_name(ExternalProtocol protocol) {
     switch (protocol) {
     case ExternalProtocol::openai_chat_completions: return L"OpenAI Compatible (Chat Completions)";
     case ExternalProtocol::openai_responses: return L"OpenAI Compatible (Responses API)";
+    case ExternalProtocol::anthropic_messages: return L"Anthropic Messages";
     }
     return L"OpenAI Compatible (Chat Completions)";
 }
@@ -343,6 +349,8 @@ std::string canonical_endpoint_binding(std::string_view raw_url) {
         path.erase(path.size() - std::string_view("/chat/completions").size());
     } else if (ends_with_ci(path, "/responses")) {
         path.erase(path.size() - std::string_view("/responses").size());
+    } else if (ends_with_ci(path, "/messages")) {
+        path.erase(path.size() - std::string_view("/messages").size());
     }
     while (!path.empty() && path.back() == '/') path.pop_back();
 
@@ -415,36 +423,50 @@ ConfigLoadResult AIConfigStore::load() const {
     return result;
 }
 
+ModelConnection AISettings::for_endpoint(std::string_view url) const {
+    const auto key = canonical_endpoint_binding(url);
+    if (key.empty()) return {};
+    if (canonical_endpoint_binding(base_url)==key) return *this;
+    for (const auto& entry : other_connections)
+        if (canonical_endpoint_binding(entry.base_url)==key) return entry;
+    return {};
+}
+
+void AISettings::activate(ModelConnection next) {
+    const auto key = canonical_endpoint_binding(next.base_url);
+    if (key.empty() || (!next.secret_ref.empty() && next.secret_endpoint != key))
+        throw std::invalid_argument("密钥与服务地址不匹配");
+    const auto old = canonical_endpoint_binding(base_url);
+    std::erase_if(other_connections,[&](const auto& c) {
+        const auto id = canonical_endpoint_binding(c.base_url);
+        return id==key || id==old;
+    });
+    if (!old.empty() && old!=key) other_connections.push_back(*this);
+    static_cast<ModelConnection&>(*this) = std::move(next);
+}
+
 void AIConfigStore::save(const AISettings& settings) const {
-    const int clamped_timeout = std::clamp(settings.timeout_ms, kMinTimeoutMs, kMaxTimeoutMs);
-    const Json doc = {
-        {"schema_version", kAISettingsSchemaVersion},
-        {"local_assist", {
-            {"enabled", settings.local_assist_enabled},
-        }},
-        {"external_model", {
-            {"enabled", settings.external_enabled},
-            {"protocol", std::string(protocol_id(settings.protocol))},
-            {"base_url", trim_ascii(settings.base_url)},
-            {"model", trim_ascii(settings.model)},
-            {"timeout_ms", clamped_timeout},
-            {"secret_ref", trim_ascii(settings.secret_ref)},
-            {"secret_endpoint", trim_ascii(settings.secret_endpoint)},
-            {"secret_backend", trim_ascii(settings.secret_backend)},
-        }},
-    };
+    Json doc = {{"schema_version",kAISettingsSchemaVersion},
+        {"local_assist",{{"enabled",settings.local_assist_enabled}}},
+        {"external_model",connection_json(settings)}};
+    for (const auto& entry : settings.other_connections)
+        doc["other_connections"].push_back(connection_json(entry));
     write_file_atomic(dir_, file_path(), backup_path(), doc.dump(2) + "\n");
 }
 
-void AIConfigStore::scrub_backup_secret_ref() const {
+void AIConfigStore::scrub_backup_secret_ref(std::string_view ref) const {
     const fs::path bak = backup_path();
     if (!fs::exists(bak)) return;
     try {
         auto doc = Json::parse(read_file_bytes(bak));
         if (doc.is_object() && doc.contains("external_model") && doc["external_model"].is_object()) {
-            doc["external_model"]["secret_ref"] = "";
-            doc["external_model"]["secret_endpoint"] = "";
-            doc["external_model"]["secret_backend"] = "";
+            const auto clear = [ref](Json& item) {
+                if (!ref.empty() && item.value("secret_ref","")!=ref) return;
+                for (const auto* key : {"secret_ref","secret_endpoint","secret_backend"}) item[key] = "";
+            };
+            clear(doc["external_model"]);
+            if (doc.contains("other_connections") && doc["other_connections"].is_array())
+                for (auto& entry : doc["other_connections"]) clear(entry);
             const fs::path tmp = dir_ / std::format("ai.json.bak.tmp.{}", GetCurrentProcessId());
             HANDLE h = CreateFileW(
                 tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,

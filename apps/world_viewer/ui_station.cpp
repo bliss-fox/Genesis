@@ -55,22 +55,38 @@ void history_list(ui::StationPanel& p) {
 }
 } // namespace
 
+std::string ui::StationPanel::outcome() const {
+    const auto& data=current();
+    std::string text=verdict(data);
+    if (disputed(data)) text+="，步长分歧";
+    return text+(data.at("installation")=="overlap"?"，安装相交":"，安装待验证");
+}
+
 void Client::open_station() {
     if (any_trial_active() || draft || creation || part_edit || active_build ||
         connection_editing_active() || power_load_ui_active() || unsaved_prompt_active() || linkage.job) {
         show_notice("请先结束当前编辑或试算");
         return;
     }
+    // Snapshot the visible editor. A blank or unsolved Studio input must
+    // never fall through to the unrelated work parked behind the workshop.
+    station_origin={};
+    try {
+        if (linkage.open) {
+            if (linkage.prepared && !linkage.preview)
+                station_origin={linkage.prepared,linkage.sketch.document(),"连杆草图"};
+        } else if (studio.open) {
+            studio.playing=false;
+            studio_queue.clear();
+            station_origin=studio.station_source(linkage);
+        } else if (design && world::view_is_assembly(design)) {
+            station_origin={design,world::serialize_work_archive(design,work_id,session),"工作台装配"};
+        }
+    } catch (const std::exception& e) { station.notice=e.what(); }
+    if (!station.book) station.image={};
     linkage.playing = false;
     station.open = true;
     update_window_title();
-}
-
-json Client::station_source() const {
-    if (linkage.open && linkage.prepared) return linkage.sketch.document();
-    if (!linkage.open && design && world::view_is_assembly(design))
-        return world::serialize_work_archive(design,work_id,session);
-    throw std::invalid_argument("需要当前装配或可试算的连杆草图");
 }
 
 bool Client::station_export(const json& doc, const wchar_t* name) {
@@ -123,7 +139,8 @@ void Client::draw_station() {
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
 
-    const bool live = linkage.open ? bool(linkage.prepared) : design && world::view_is_assembly(design);
+    const bool live=bool(station_origin.view);
+    const bool from_studio=studio.open && !linkage.open;
     const bool keys = !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId);
     const auto example = exe_dir/"examples"/"station";
     auto choose_example = [&](int i) {
@@ -132,7 +149,8 @@ void Client::draw_station() {
         catch (const std::exception& e) { p.notice = e.what(); }
     };
     ImGui::BeginDisabled(bool(p.job));
-    if (ImGui::Button(linkage.open?"回画布":"返回")) {
+    if (ImGui::Button(from_studio?"回工坊":linkage.open?"回画布":"返回")) {
+        station_origin={};
         p.playing = false;
         p.open = false;
         update_window_title();
@@ -167,10 +185,11 @@ void Client::draw_station() {
                 if (ImGui::MenuItem("三人改同一台机器  /  每次都能拍到吗")) choose_example(3);
                 ImGui::EndPopup();
             }
-            if (live) {
-                ImGui::SameLine();
-                if (ImGui::Button(linkage.open?"用草图新建":"用装配新建") && confirm_station_replace())
-                    p.start(world::make_station(station_source(),json::array()));
+            if (live && p.open) {
+                if (remaining_on_line()>8*unit) ImGui::SameLine();
+                if (ImGui::Button(from_studio?"从工坊新建":linkage.open?"用草图新建":"用装配新建") && confirm_station_replace())
+                    p.start(world::make_station(station_origin.input,json::array()));
+                help((station_origin.title+"   带入机构和试验输入，独立试算。画笔、镜头和原有读数留在原处。").c_str());
             }
             if (p.book) {
                 if (remaining_on_line()>5*unit) ImGui::SameLine();
@@ -181,6 +200,8 @@ void Client::draw_station() {
                 if (ImGui::Button("转装配")) {
                     p.playing = false;
                     p.open = linkage.open = false;
+                    station_origin={};
+                    studio.open = false;
                     update_window_title();
                     request_guarded_action(main_hwnd,GuardAction::open_station_copy,"station_copy");
                 }
@@ -201,17 +222,21 @@ void Client::draw_station() {
             const auto avail = ImGui::GetContentRegionAvail();
             ImGui::BeginChild("##start_model",{narrow ? 0.f : avail.x*.54f,narrow ? 9*h : 0.f});
             try {
-                if (!p.image.source) p.image.prepare(world::prepare_linkage(from_file(example/"source-a.json")),nullptr);
-                ImGui::TextColored(mint,"示例   /   带孔连杆的初始装配");
+                if (!p.image.source) p.image.prepare(live && p.open?station_origin.view:
+                    world::prepare_linkage(from_file(example/"source-a.json")),nullptr);
+                if (live && p.open) ImGui::TextColored(mint,"%s   /   %s",
+                    world::view_work_origin(station_origin.view)=="sample_derived"?"示例":"当前",station_origin.title.c_str());
+                else ImGui::TextColored(mint,"示例   /   带孔连杆的初始装配");
                 explain("拖动旋转，滚轮缩放。图中尚未挂入设备。");
                 ui::draw_station_image(p.image,nullptr,ImGui::GetCursorScreenPos(),
                     {std::max(1.f,ImGui::GetContentRegionAvail().x),narrow?5*h:std::max(h*6,avail.y*.55f)});
-                if (ImGui::CollapsingHeader("查看示例清单")) ui::station_bom(world::view_assembly_bom(p.image.source));
+                if (ImGui::CollapsingHeader(live?"查看清单":"查看示例清单")) ui::station_bom(world::view_assembly_bom(p.image.source));
             } catch (const std::exception& e) { explain(e.what(),warm); }
             ImGui::EndChild();
             if (!narrow) ImGui::SameLine();
             ImGui::BeginChild("##start_choices",{0,narrow ? h*17 : 0.f});
-            ImGui::TextColored(mint,"把别人的机构装到自己的工位上");
+            if (from_studio && !live) explain("当前机构尚未准备好。回工坊完成装配或试算后再带入。",warm);
+            ImGui::TextColored(mint,live?"在工位上另做一次试验":"把别人的机构装到自己的工位上");
             explain("打开图纸，或用当前作品新建工位。在「设备」页装入接收器。选任意一行继续试，原来的结果会保留。");
             ImGui::Spacing();
             ImGui::SeparatorText("在本机试一组示例");

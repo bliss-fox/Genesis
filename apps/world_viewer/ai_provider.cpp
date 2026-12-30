@@ -274,30 +274,17 @@ ResolvedUrl validate_and_resolve_url(std::string_view raw_base_url, ExternalProt
 
     while (!base_path.empty() && base_path.back() == '/') base_path.pop_back();
 
-    std::string resolved_path = base_path;
-    if (protocol == ExternalProtocol::openai_chat_completions) {
-        if (ends_with_ci(resolved_path, "/chat/completions")) {
-            // Already complete
-        } else if (ends_with_ci(resolved_path, "/responses")) {
-            resolved_path.erase(resolved_path.size() - std::string_view("/responses").size());
-            resolved_path += "/chat/completions";
-        } else if (resolved_path.empty()) {
-            resolved_path = "/v1/chat/completions";
-        } else {
-            resolved_path += "/chat/completions";
-        }
-    } else {
-        if (ends_with_ci(resolved_path, "/responses")) {
-            // Already complete
-        } else if (ends_with_ci(resolved_path, "/chat/completions")) {
-            resolved_path.erase(resolved_path.size() - std::string_view("/chat/completions").size());
-            resolved_path += "/responses";
-        } else if (resolved_path.empty()) {
-            resolved_path = "/v1/responses";
-        } else {
-            resolved_path += "/responses";
+    res.protocol = protocol;
+    const auto suffix = protocol==ExternalProtocol::anthropic_messages ? "/messages" :
+        protocol==ExternalProtocol::openai_responses ? "/responses" : "/chat/completions";
+    std::string resolved_path = base_path.empty() ? "/v1" : base_path;
+    for (const std::string_view endpoint : {"/chat/completions","/responses","/messages"}) {
+        if (ends_with_ci(resolved_path,endpoint)) {
+            resolved_path.resize(resolved_path.size()-endpoint.size());
+            break;
         }
     }
+    resolved_path += suffix;
 
     const bool default_port = (res.is_https && port == 443) || (!res.is_https && port == 80);
     std::string origin = res.scheme + "://" + res.host;
@@ -310,33 +297,56 @@ ResolvedUrl validate_and_resolve_url(std::string_view raw_base_url, ExternalProt
     return res;
 }
 
+Json text_request(const ResolvedUrl& url, const std::string& model, const std::string& instructions,
+                  const std::string& input, const Json& schema) {
+    Json body{{"model",model}};
+    const bool structured = !schema.is_null();
+    const auto user = Json{{"role","user"},{"content",input}};
+    if (url.protocol==ExternalProtocol::openai_responses) {
+        body["instructions"]=instructions;
+        body["input"]=input;
+        body["max_output_tokens"]=2048;
+        body["store"]=false;
+        if (structured && url.host=="api.openai.com")
+            body["text"]["format"]={{"type","json_schema"},{"name","genesis_plan"},{"strict",true},{"schema",schema}};
+    } else if (url.protocol==ExternalProtocol::anthropic_messages) {
+        body["system"]=instructions;
+        body["messages"]=Json::array({user});
+        body["max_tokens"]=2048;
+        if (structured && url.host=="api.anthropic.com")
+            body["output_config"]["format"]={{"type","json_schema"},{"schema",schema}};
+    } else {
+        body["messages"]=Json::array({{{"role","system"},{"content",instructions}},user});
+        const bool modern = url.host=="api.openai.com" || model.starts_with("gpt-") ||
+            model.starts_with("o1") || model.starts_with("o3") || model.starts_with("o4");
+        body[modern ? "max_completion_tokens" : "max_tokens"]=2048;
+        if (structured && (url.host=="api.openai.com" || url.host=="generativelanguage.googleapis.com")) {
+            body["response_format"]={{"type","json_schema"},
+                {"json_schema",{{"name","genesis_plan"},{"strict",true},{"schema",schema}}}};
+        } else if (structured && url.host=="api.deepseek.com") {
+            body["response_format"]={{"type","json_object"}};
+        }
+    }
+    return body;
+}
+
 ProviderHttpPayload OpenAICompatibleProvider::build_connection_test_request(
     ExternalProtocol protocol,
     std::string_view model,
     bool use_max_completion_tokens) const {
-    ProviderHttpPayload payload;
-    if (protocol == ExternalProtocol::openai_chat_completions) {
-        Json body = {
-            {"model", std::string(model)},
-            {"messages", Json::array({
-                {{"role", "user"}, {"content", "Reply with OK."}},
-            })},
-        };
-        if (use_max_completion_tokens) {
-            body["max_completion_tokens"] = 32;
-        } else {
-            body["max_tokens"] = 32;
-        }
-        payload.body = body.dump();
+    Json body{{"model",model}};
+    if (protocol==ExternalProtocol::openai_responses) {
+        body["input"]="Reply with OK.";
+        body["max_output_tokens"]=1024;
+        body["store"]=false;
     } else {
-        Json body = {
-            {"model", std::string(model)},
-            {"input", "Reply with OK."},
-            {"max_output_tokens", 32},
-        };
-        payload.body = body.dump();
+        body["messages"]=Json::array({{{"role","user"},{"content","Reply with OK."}}});
+        const bool modern = protocol==ExternalProtocol::openai_chat_completions &&
+            (use_max_completion_tokens || model.starts_with("gpt-") || model.starts_with("o1") ||
+             model.starts_with("o3") || model.starts_with("o4"));
+        body[modern ? "max_completion_tokens" : "max_tokens"]=1024;
     }
-    return payload;
+    return {"application/json",body.dump()};
 }
 
 ProviderParseResult OpenAICompatibleProvider::parse_connection_test_response(
@@ -404,6 +414,41 @@ ProviderParseResult OpenAICompatibleProvider::parse_connection_test_response(
         }
     }
 
+    if (protocol == ExternalProtocol::anthropic_messages) {
+        if (!doc.contains("content") || !doc["content"].is_array() ||
+            !doc.contains("stop_reason") || doc["stop_reason"]!="end_turn" ||
+            (doc.contains("role") && doc["role"]!="assistant")) {
+            out.error_code="incomplete_reply";
+            out.user_message="Claude 未返回完整的助手消息。";
+            return out;
+        }
+        for (const auto& block : doc["content"]) {
+            if (!block.is_object() || !block.contains("type")) {
+                out.error_code="protocol_mismatch";
+                out.user_message="Claude 内容块格式错误。";
+                return out;
+            }
+            if (block["type"]=="thinking" || block["type"]=="redacted_thinking") continue;
+            if (block["type"]!="text" || !block.contains("text") || !block["text"].is_string()) {
+                out.error_code="protocol_mismatch";
+                out.user_message="Claude 未返回可用的文字结果。";
+                return out;
+            }
+            out.reply_text += block["text"].get<std::string>();
+        }
+        out.reply_text = trim_ascii(out.reply_text);
+        if (out.reply_text.empty()) {
+            out.error_code="empty_reply";
+            out.user_message="Claude 未返回文字。";
+            return out;
+        }
+        if (doc.contains("usage") && doc["usage"].is_object()) {
+            out.prompt_tokens=read_nonneg_int(doc["usage"],"input_tokens");
+            out.completion_tokens=read_nonneg_int(doc["usage"],"output_tokens");
+        }
+        out.ok=true;
+        return out;
+    }
     if (protocol == ExternalProtocol::openai_chat_completions) {
         if (!doc.contains("choices") || !doc["choices"].is_array()) {
             out.error_code = "protocol_mismatch";
@@ -431,6 +476,11 @@ ProviderParseResult OpenAICompatibleProvider::parse_connection_test_response(
         }
 
         const auto& choice0 = doc["choices"][0];
+        if (choice0.contains("finish_reason") && choice0["finish_reason"]!="stop") {
+            out.error_code="incomplete_reply";
+            out.user_message="模型未正常结束，已舍弃不完整的结果。";
+            return out;
+        }
         ContentExtract extracted;
         if (choice0.contains("message")) {
             if (!choice0["message"].is_object()) {
@@ -440,6 +490,12 @@ ProviderParseResult OpenAICompatibleProvider::parse_connection_test_response(
                 return out;
             }
             const auto& msg = choice0["message"];
+            if ((msg.contains("refusal") && !msg["refusal"].is_null()) ||
+                (msg.contains("tool_calls") && !msg["tool_calls"].empty())) {
+                out.error_code="unsupported_reply";
+                out.user_message="模型拒绝或返回了未请求的工具调用。";
+                return out;
+            }
             if (msg.contains("content")) {
                 extracted = extract_content_text_strict(msg["content"]);
             }
@@ -494,7 +550,7 @@ ProviderParseResult OpenAICompatibleProvider::parse_connection_test_response(
         }
         if (doc["status"].is_string()) {
             const std::string st = to_lower_ascii(trim_ascii(doc["status"].get<std::string>()));
-            if (st == "failed" || st == "cancelled" || st == "expired" || st == "incomplete") {
+            if (st != "completed") {
                 out.error_code = "provider_error";
                 out.user_message = "模型推理未完成（状态：" + st + "）";
                 out.diagnostic = "Responses API status=" + st;
@@ -528,6 +584,24 @@ ProviderParseResult OpenAICompatibleProvider::parse_connection_test_response(
         return out;
     }
 
+    if (has_output_arr) {
+        for (const auto& item : doc["output"]) {
+            if (!item.is_object()) continue;
+            if ((item.contains("status") && item["status"]!="completed") ||
+                (item.contains("type") && item["type"]=="function_call")) {
+                out.error_code="unsupported_reply";
+                out.user_message="模型未正常结束或返回了未请求的工具调用。";
+                return out;
+            }
+            if (item.contains("content") && item["content"].is_array())
+                for (const auto& part : item["content"])
+                    if (part.is_object() && part.contains("type") && part["type"]=="refusal") {
+                        out.error_code="refused";
+                        out.user_message="模型拒绝了这次请求。";
+                        return out;
+                    }
+        }
+    }
     std::string text;
     if (has_output_text) {
         text = doc["output_text"].get<std::string>();

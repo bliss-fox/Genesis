@@ -341,7 +341,19 @@ void describe_rule(const json& binding) {
 } // namespace
 
 std::optional<fs::path> Client::choose_handoff_file(bool save_file, const wchar_t* filename, const wchar_t* title) {
-    return choose_file(main_hwnd, handoff, save_file, filename, title);
+    const auto file=choose_file(main_hwnd, handoff, save_file, filename, title);
+    if (file && save_file) {
+        const auto parent=fs::canonical(file->parent_path());
+        for (const auto* name:{"Gallery","Drafts"}) {
+            const auto root=exe_dir/"works"/name;
+            if (!fs::is_directory(root)) continue;
+            for (auto dir=parent; !dir.empty(); dir=dir.parent_path()) {
+                if (fs::equivalent(dir,root)) throw std::invalid_argument("请另选目录，留影和草稿按版本单独保留。");
+                if (dir==dir.root_path()) break;
+            }
+        }
+    }
+    return file;
 }
 
 void Client::draw_handoff_toolbar() {

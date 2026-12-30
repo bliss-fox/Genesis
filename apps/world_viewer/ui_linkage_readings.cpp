@@ -280,7 +280,8 @@ void pen_controls(LinkagePanel& p) {
     if (changed) {
         p.fraction = std::clamp(p.fraction,-10.,10.);
         p.normal = std::clamp(p.normal,-10000.,10000.);
-        p.retrace();
+        if (p.sketch.marker) p.set_marker({p.bar,p.fraction,p.normal});
+        else p.retrace();
     }
     if (ImGui::Button("留下这条笔迹",{-1,0})) p.kept_ink = p.ink;
     explain(p.showing_solids() ? "当前回放真实样本的实体姿态。回到平面可拖动笔尖。未求解销轴或孔壁接触。" :
@@ -501,8 +502,11 @@ void draw_linkage_interference(LinkagePanel& p) {
 
 void draw_linkage_bom(const LinkagePanel& p) {
     if (!p.prepared) { explain("机构准备好后，按这份草图生成同版零件清单。"); return; }
-    const auto& doc = p.bom;
-    ImGui::Text("BOM   %s",doc.at("bom_version").get_ref<const std::string&>().c_str());
+    draw_linkage_bom(p.bom,p.prepared);
+}
+
+void draw_linkage_bom(const nlohmann::json& doc, const world::View& view) {
+    ImGui::TextWrapped("BOM   %s",doc.at("bom_version").get_ref<const std::string&>().c_str());
     for (bool example : {false,true}) {
         const auto& section = doc.at(example?"example":"project");
         if (example && section.at("total_kind_count") == 0) continue;
@@ -532,9 +536,10 @@ void draw_linkage_bom(const LinkagePanel& p) {
             }
         }
     }
-    explain("每根杆和底板均为独立加工件。转轴为理想约束，未添加实体销轴和其他标准件。");
+    if (world::view_data(view).at("design").value("mode","planar") == "planar")
+        explain("每根杆和底板均为独立加工件。转轴为理想约束，未添加实体销轴和其他标准件。");
     ImGui::SeparatorText("OCCT 实体读数");
-    for (const auto& part : world::view_data(p.prepared).at("parts_geometry")) {
+    for (const auto& part : world::view_data(view).at("parts_geometry")) {
         ImGui::Text("%s    %.3f g    %.2f mm³",part.at("part_id").get_ref<const std::string&>().c_str(),
             part.at("mass_kg").get<double>() * 1000,part.at("volume_mm3").get<double>());
     }

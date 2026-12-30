@@ -865,6 +865,7 @@ void Viewport::studio() {
 }
 
 void Viewport::reset(bool front) {
+    fit_dock_pending = false;
     yaw = front ? 0 : .38f;
     pitch = front ? 0 : .32f;
     zoom = 1;
@@ -879,6 +880,7 @@ void Viewport::reset(bool front) {
 }
 
 void Viewport::fit_part() {
+    fit_dock_pending = false;
     if (parts.empty()) { reset(false); return; }
     auto& scene = GetScene();
     if (parts.size() == 1) {
@@ -922,12 +924,41 @@ void Viewport::fit_part() {
     focus = center;
     camera_radius = max_r;
     zoom = 1.0f;
+    fit_dock_pending = !sample_camera;
     look();
+}
+
+// The DX12 scene spans the window. On assembly fit, frame its bounding
+// sphere inside the central dock, clear of the inspector and telemetry.
+// Use the live dock rectangle once, leaving later manual pan/zoom alone.
+void Viewport::fit_dock(float x,float y,float width,float height) {
+    if (!fit_dock_pending || width<40 || height<40) return;
+    const auto& camera=GetCamera();
+    if (camera.width<40 || camera.height<40) return;
+    fit_dock_pending=false;
+    const float span=.91f*std::min(width,height);
+    const float lens=camera.height/tanf(camera.fov*.5f);
+    zoom=std::clamp(std::hypot(1.f,lens/span)/distance_in_radii,1.f,6.f);
+    look();
+    pan(x+.5f*(width-camera.width),y+.5f*(height-camera.height));
 }
 
 void Viewport::orbit(float dx, float dy) {
     yaw -= .005f * dx;
     pitch = std::clamp(pitch + .005f * dy, -1.55f, 1.55f);
+    look();
+}
+
+void Viewport::navigate(const ui::LookMotion& step) {
+    if (!step.x && !step.y && !step.right && !step.ahead && !step.lift) return;
+    const auto eye=GetCamera().Eye;
+    yaw=std::remainder(yaw-.005f*step.x,XM_2PI);
+    pitch=std::clamp(pitch+.005f*step.y,-1.55f,1.55f);
+    const auto d=camera_radius*distance_in_radii*zoom;
+    const float x=sinf(yaw),z=cosf(yaw),travel=camera_radius*1.5f;
+    focus={eye.x+(step.right*z-step.ahead*x)*travel-d*x*cosf(pitch),
+           eye.y+step.lift*travel-d*sinf(pitch),
+           eye.z+(step.right*x+step.ahead*z)*travel+d*z*cosf(pitch)};
     look();
 }
 

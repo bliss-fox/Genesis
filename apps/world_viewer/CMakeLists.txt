@@ -26,7 +26,7 @@ target_compile_definitions(genesis_imgui PUBLIC UNICODE _UNICODE NOMINMAX)
 target_include_directories(genesis_imgui SYSTEM PUBLIC "${imgui_dir}" "${implot_dir}")
 
 file(GLOB sources CONFIGURE_DEPENDS "*.cpp")
-add_executable(Genesis WIN32 ${sources})
+add_executable(Genesis WIN32 ${sources} tests/maker_gestures.cpp)
 target_compile_features(Genesis PRIVATE cxx_std_20)
 target_compile_options(Genesis PRIVATE /utf-8 /W4 /bigobj /arch:AVX /permissive- /external:anglebrackets /external:W0)
 target_compile_definitions(Genesis PRIVATE UNICODE _UNICODE NOMINMAX WICKED_CMAKE_BUILD)
@@ -36,7 +36,7 @@ target_include_directories(Genesis SYSTEM PRIVATE
 target_link_libraries(Genesis PRIVATE
     genesis_imgui
     "${wicked}/BUILD/x64/Release/WickedEngine_Windows.lib"
-    "${world}/world.lib" delayimp winmm shell32 dxgi imm32 bcrypt comdlg32 winhttp advapi32 crypt32 ole32)
+    "${world}/world.lib" delayimp winmm shell32 dxgi imm32 bcrypt comdlg32 winhttp advapi32 crypt32 ole32 sapi uuid)
 target_link_options(Genesis PRIVATE /DELAYLOAD:world.dll)
 
 # Run the same wrapping, hit testing and label placement without a GPU or a window.
@@ -53,6 +53,13 @@ target_include_directories(viewer_handoff_contract PRIVATE "${CMAKE_CURRENT_SOUR
 target_include_directories(viewer_handoff_contract SYSTEM PRIVATE "${repo}/build/world-deps/Library/include")
 target_link_libraries(viewer_handoff_contract PRIVATE "${world}/world.lib")
 
+add_executable(viewer_maker_contract tests/maker_contract.cpp maker.cpp maker_io.cpp maker_trial.cpp maker_module.cpp)
+target_compile_features(viewer_maker_contract PRIVATE cxx_std_20)
+target_compile_options(viewer_maker_contract PRIVATE /utf-8 /W4 /bigobj /permissive- /external:anglebrackets /external:W0)
+target_include_directories(viewer_maker_contract PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${repo}/native/world/include")
+target_include_directories(viewer_maker_contract SYSTEM PRIVATE "${repo}/build/world-deps/Library/include")
+target_link_libraries(viewer_maker_contract PRIVATE "${world}/world.lib")
+
 # Exercise native input, undo, measurement, cancellation and isolated comparisons.
 add_executable(viewer_linkage_contract tests/linkage_panel_contract.cpp linkage_panel.cpp linkage_revisit.cpp
     ui_linkage_canvas.cpp linkage_solids.cpp ui_linkage_solids.cpp ui_linkage_window.cpp)
@@ -61,6 +68,19 @@ target_compile_options(viewer_linkage_contract PRIVATE /utf-8 /W4 /permissive- /
 target_include_directories(viewer_linkage_contract PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${repo}/native/world/include")
 target_include_directories(viewer_linkage_contract SYSTEM PRIVATE "${repo}/build/world-deps/Library/include")
 target_link_libraries(viewer_linkage_contract PRIVATE genesis_imgui "${world}/world.lib")
+
+add_executable(viewer_studio_contract tests/studio_contract.cpp studio.cpp studio_engine.cpp studio_flywheel.cpp studio_reference.cpp studio_machine_actions.cpp studio_rose.cpp studio_space.cpp studio_turntable.cpp studio_pen_tray.cpp studio_tracing.cpp studio_match.cpp studio_enamel.cpp studio_actions.cpp studio_planner.cpp studio_draft.cpp
+    studio_bird.cpp studio_bird_edit.cpp studio_bird_run.cpp tests/bird_contract.cpp
+    studio_imprint.cpp studio_ink_actions.cpp studio_shuttle.cpp studio_rocker.cpp studio_slide_actions.cpp studio_rail_events.cpp tests/shuttle_contract.cpp tests/rocker_contract.cpp tests/imprint_contract.cpp tests/flywheel_contract.cpp tests/tracing_contract.cpp
+    studio_gallery.cpp studio_notebook.cpp studio_train.cpp studio_train_edit.cpp studio_train_run.cpp studio_pen_pair.cpp tests/pen_pair_contract.cpp tests/train_contract.cpp studio_voice.cpp tests/voice_contract.cpp linkage_panel.cpp linkage_revisit.cpp linkage_solids.cpp
+    studio_beat.cpp studio_chronograph.cpp tests/beat_contract.cpp tests/enamel_contract.cpp view_settings.cpp
+    tests/multicrank_contract.cpp studio_companion.cpp tests/companion_contract.cpp
+    ai_config.cpp ai_provider.cpp ai_http.cpp ai_secret.cpp)
+target_compile_features(viewer_studio_contract PRIVATE cxx_std_20)
+target_compile_options(viewer_studio_contract PRIVATE /utf-8 /W4 /permissive- /external:anglebrackets /external:W0)
+target_include_directories(viewer_studio_contract PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${repo}/native/world/include" "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(viewer_studio_contract SYSTEM PRIVATE "${repo}/build/world-deps/Library/include" "${wicked}/WickedEngine/Utility")
+target_link_libraries(viewer_studio_contract PRIVATE genesis_imgui "${world}/world.lib" bcrypt advapi32 crypt32 winhttp winmm ole32 sapi uuid)
 
 # Same station worker, question form, sample navigation and branch controls as the desktop.
 add_executable(viewer_station_contract tests/station_panel_contract.cpp station_panel.cpp
@@ -120,12 +140,26 @@ foreach(shader IN LISTS shaders)
     configure_file("${src}" "${out}/${shader}" COPYONLY)
     string(APPEND manifest "{\"${shader}\", ${size}},\n")
 endforeach()
+# build_viewer.ps1 compiles these in the output tree, separate from the
+# engine shaders. Include both in the native and portable runtime inventory.
+foreach(ui_shader IN ITEMS imgui_vs imgui_ps)
+    set(shader "shaders/hlsl6/${ui_shader}.cso")
+    file(SIZE "${out}/${shader}" size)
+    if(size EQUAL 0)
+        message(FATAL_ERROR "Empty UI shader ${shader}. Run scripts/build_viewer.ps1.")
+    endif()
+    string(APPEND manifest "{\"${shader}\", ${size}},\n")
+endforeach()
 set(cjk_font "NotoSansCJKsc-Regular.otf")
 file(SIZE "${deps}/${cjk_font}" cjk_font_size)
 configure_file("${deps}/${cjk_font}" "${out}/fonts/${cjk_font}" COPYONLY)
 string(APPEND manifest "{\"fonts/${cjk_font}\", ${cjk_font_size}},\n")
 file(CONFIGURE OUTPUT runtime_files.inc CONTENT "${manifest}")
 configure_file(cases/start.json "${out}/start.json" COPYONLY)
+foreach(practice IN ITEMS suspension.maker.json friction.maker.json hanger.module.json)
+    configure_file("cases/maker/${practice}" "${out}/practice/${practice}" COPYONLY)
+endforeach()
+configure_file(cases/train-twin-fan.json "${out}/examples/train-twin-fan.json" COPYONLY)
 foreach(device IN ITEMS source-a source-b source-k target target-relative card changes
         creators/Amber creators/Fern creators/Iris creators/Pearl creators/Elm creators/Jade
         creators/Mica creators/Opal creators/Noon creators/Noon-clock creators/Dusk
@@ -139,12 +173,32 @@ foreach(device IN ITEMS source-a source-b source-k target target-relative card c
 endforeach()
 foreach(example IN ITEMS linkage-ink linkage-start linkage-branch linkage-measure linkage-probe linkage-stroke linkage-slide
         linkage-relay linkage-route linkage-quick linkage-echo linkage-window linkage-next linkage-bored
-        linkage-swing linkage-swing-revised linkage-swing-window ask-swing-picked
+        linkage-swing linkage-swing-revised linkage-swing-window ask-swing-picked ask-pendulum ask-double-pen engine-single
         handoff-gripper handoff-pusher handoff-spring handoff-carriage handoff-gate handoff-trim
         handoff-short handoff-short-tolerance handoff-catch handoff-catch-early handoff-catch-questions handoff-catch-plan
         handoff-questions handoff-release-questions handoff-beams handoff-instrument handoff-plan handoff-stress handoff-release
         handoff-tolerance handoff-pusher-tolerance handoff-trim-tolerance handoff-carriage-tolerance handoff-gate-tolerance)
     configure_file("${repo}/native/world/examples/${example}.json" "${out}/examples/${example}.json" COPYONLY)
+endforeach()
+# The workshop fixtures match this exact assembly. Its editable CLI input
+# remains the sole source of the geometry, controller and load.
+file(READ "${repo}/native/world/examples/engine-single.json" engine_json)
+file(CONFIGURE OUTPUT engine_single.inc CONTENT "R\"engine(${engine_json})engine\"")
+set(rose_spec "${repo}/native/world/examples/rose-planet.json")
+file(READ "${rose_spec}" rose_json)
+file(CONFIGURE OUTPUT rose_planet.inc CONTENT "R\"rose(${rose_json})rose\"")
+configure_file("${rose_spec}" "${out}/examples/rose-planet.json" COPYONLY)
+foreach(asset IN ITEMS machine_shop_02_2k.hdr wood_table_worn_diff_2k.jpg
+        wood_table_worn_arm_2k.jpg wood_table_worn_nor_gl_2k.jpg link_click.wav valve.wav CREDITS.md)
+    configure_file("materials/${asset}" "${out}/materials/${asset}" COPYONLY)
+endforeach()
+foreach(piece IN ITEMS quill wreath)
+    foreach(file IN ITEMS Folio.json Enamel.png)
+        configure_file("materials/enamel/${piece}/${file}" "${out}/materials/enamel/${piece}/${file}" COPYONLY)
+    endforeach()
+endforeach()
+foreach(scene IN ITEMS wiper pen pendulum sketch engine rose train bird)
+    configure_file("materials/scenes/${scene}.jpg" "${out}/materials/scenes/${scene}.jpg" COPYONLY)
 endforeach()
 configure_file("${wicked}/LICENSE.txt" "${out}/licenses/WickedEngine.txt" COPYONLY)
 configure_file("${wicked}/third_party_software.txt" "${out}/licenses/third_party_software.txt" COPYONLY)

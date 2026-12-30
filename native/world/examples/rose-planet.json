@@ -1,0 +1,289 @@
+{
+  "design": {
+    "mode": "3d",
+    "parts": [
+      {
+        "name": "定盘",
+        "category": "加工件",
+        "part_number": "RP-01",
+        "bom_id": "part-01",
+        "is_example": true,
+        "id": "part-01",
+        "density_source": "示例材料",
+        "density_kg_m3": 2700,
+        "thickness_mm": 22,
+        "pose": {
+          "position_mm": [
+            0,
+            0,
+            -1
+          ],
+          "rotation_xyz_deg": [
+            0,
+            0,
+            0
+          ]
+        },
+        "profile": {
+          "type": "circle",
+          "center_mm": [
+            0,
+            0
+          ],
+          "radius_mm": 118
+        },
+        "features": [
+          {
+            "type": "hole",
+            "center_mm": [
+              0,
+              0
+            ],
+            "radius_mm": 107.25,
+            "face": "top",
+            "depth_mm": 17
+          },
+          {
+            "type": "fillet",
+            "edges": "top",
+            "radius_mm": 0.6
+          }
+        ]
+      },
+      {
+        "name": "回转臂",
+        "category": "加工件",
+        "part_number": "RP-02",
+        "bom_id": "part-02",
+        "is_example": true,
+        "id": "part-02",
+        "density_source": "示例材料",
+        "density_kg_m3": 2700,
+        "thickness_mm": 14,
+        "pose": {
+          "position_mm": [
+            0,
+            0,
+            0
+          ],
+          "rotation_xyz_deg": [
+            0,
+            0,
+            0
+          ]
+        },
+        "profile": {
+          "type": "slot",
+          "start_mm": [
+            0,
+            0
+          ],
+          "end_mm": [
+            64.61538461538461,
+            0
+          ],
+          "width_mm": 6
+        },
+        "workplane": {
+          "preset": "xz",
+          "origin_mm": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      {
+        "name": "行星画轮",
+        "category": "加工件",
+        "part_number": "RP-03",
+        "bom_id": "part-03",
+        "is_example": true,
+        "id": "part-03",
+        "density_source": "示例材料",
+        "density_kg_m3": 2700,
+        "thickness_mm": 4,
+        "pose": {
+          "position_mm": [
+            64.61538461538461,
+            0,
+            7
+          ],
+          "rotation_xyz_deg": [
+            0,
+            0,
+            0
+          ]
+        },
+        "profile": {
+          "type": "circle",
+          "center_mm": [
+            0,
+            0
+          ],
+          "radius_mm": 38.38461538461539
+        },
+        "features": [
+          {
+            "type": "hole",
+            "center_mm": [
+              22.009615384615387,
+              0
+            ],
+            "radius_mm": 7.753846153846155
+          },
+          {
+            "type": "hole",
+            "center_mm": [
+              11.004807692307693,
+              19.06088605060173
+            ],
+            "radius_mm": 7.753846153846155
+          },
+          {
+            "type": "hole",
+            "center_mm": [
+              -11.004807692307693,
+              19.06088605060173
+            ],
+            "radius_mm": 7.753846153846155
+          },
+          {
+            "type": "hole",
+            "center_mm": [
+              -22.009615384615387,
+              0
+            ],
+            "radius_mm": 7.753846153846155
+          },
+          {
+            "type": "hole",
+            "center_mm": [
+              -11.004807692307693,
+              -19.06088605060173
+            ],
+            "radius_mm": 7.753846153846155
+          },
+          {
+            "type": "hole",
+            "center_mm": [
+              11.004807692307693,
+              -19.06088605060173
+            ],
+            "radius_mm": 7.753846153846155
+          },
+          {
+            "type": "chamfer",
+            "edges": "top",
+            "distance_mm": 0.5
+          }
+        ]
+      }
+    ],
+    "frame_part_id": "part-01",
+    "connections": [
+      {
+        "id": "conn-01",
+        "type": "revolute",
+        "part_a_id": "part-01",
+        "part_b_id": "part-02",
+        "local_anchor_a_mm": [
+          0,
+          0,
+          -4
+        ],
+        "local_anchor_b_mm": [
+          0,
+          0,
+          -5
+        ],
+        "axis": [
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "id": "conn-02",
+        "type": "revolute",
+        "part_a_id": "part-02",
+        "part_b_id": "part-03",
+        "local_anchor_a_mm": [
+          64.61538461538461,
+          0,
+          3.5
+        ],
+        "local_anchor_b_mm": [
+          0,
+          0,
+          -3.5
+        ],
+        "axis": [
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "bom": {
+      "version": "RP78-30-A",
+      "items": [
+        {
+          "name": "定盘",
+          "category": "加工件",
+          "part_number": "RP-01",
+          "bom_id": "part-01",
+          "is_example": true,
+          "planned_qty": 1
+        },
+        {
+          "name": "回转臂",
+          "category": "加工件",
+          "part_number": "RP-02",
+          "bom_id": "part-02",
+          "is_example": true,
+          "planned_qty": 1
+        },
+        {
+          "name": "行星画轮",
+          "category": "加工件",
+          "part_number": "RP-03",
+          "bom_id": "part-03",
+          "is_example": true,
+          "planned_qty": 1
+        }
+      ]
+    },
+    "couplings": [
+      {
+        "id": "planet-01",
+        "type": "gear",
+        "connection_a_id": "conn-01",
+        "connection_b_id": "conn-02",
+        "ratio": -2.6
+      }
+    ],
+    "drive": {
+      "connection_id": "conn-01",
+      "torque_nm": 0.16,
+      "direction": 1,
+      "enabled": true,
+      "cutoff_time_s": null
+    },
+    "load": {
+      "connection_id": "conn-02",
+      "damping_nm_s_per_rad": 0.0011834319526627217,
+      "enabled": true
+    }
+  },
+  "simulation": {
+    "solver": "chrono_sparse_qr",
+    "gravity_m_s2": [
+      0,
+      -9.81,
+      0
+    ],
+    "step_us": 500,
+    "steps": 3560
+  }
+}

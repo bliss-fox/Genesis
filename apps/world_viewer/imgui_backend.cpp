@@ -1,5 +1,6 @@
 #include "imgui_backend.hpp"
 #include "ui_input.hpp"
+#include "studio.hpp"
 
 #include <backends/imgui_impl_win32.h>
 #include <algorithm>
@@ -71,8 +72,16 @@ bool ImGuiWickedBackend::init(HWND hwnd, wi::graphics::GraphicsDevice* device,
     ImFontGlyphRangesBuilder ranges;
     ranges.AddRanges(io.Fonts->GetGlyphRangesChineseFull());
     ranges.AddChar(0x2192); // Right arrow used in PLC transition diagnostics.
+    ranges.AddChar(0x03BC); // μs in sample clocks
+    ranges.AddChar(0x2212); // minus on the canvas controls
     glyph_ranges_.clear();
     ranges.BuildRanges(&glyph_ranges_);
+    ImFontGlyphRangesBuilder headings;
+    headings.AddRanges(io.Fonts->GetGlyphRangesDefault());
+    for (const auto scene:studio_scenes) headings.AddText(scene_name(scene));
+    headings.AddText("选择场景我的作品留影工作台本机草稿直列六联机对置星形路动小齿");
+    heading_ranges_.clear();
+    headings.BuildRanges(&heading_ranges_);
 
     const auto load_font = [&](const std::filesystem::path& path, int oversample) {
         if (path.empty()) return false;
@@ -83,6 +92,16 @@ bool ImGuiWickedBackend::init(HWND hwnd, wi::graphics::GraphicsDevice* device,
         config.OversampleV = oversample;
         config.PixelSnapH = true;
         ImFont* font = io.Fonts->AddFontFromFileTTF(utf8_path.c_str(), font_px, &config, glyph_ranges_.Data);
+        // A small, separately rasterized display face keeps enlarged titles
+        // crisp without allocating a second complete CJK atlas.
+        auto face=path.parent_path()/L"msyhbd.ttc";
+        if (!std::filesystem::is_regular_file(face)) face=path;
+        const auto title_path=face.u8string();
+        ImFontConfig display{};
+        display.OversampleH=3;
+        display.OversampleV=2;
+        io.Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(title_path.c_str()),
+            std::round(font_px*1.46f),&display,heading_ranges_.Data);
         if (font && io.Fonts->Build() && font->FindGlyphNoFallback(u'删') && font->FindGlyphNoFallback(0x2192))
             return true;
         io.Fonts->Clear();
@@ -138,11 +157,18 @@ void ImGuiWickedBackend::shutdown() {
 
 LRESULT ImGuiWickedBackend::wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     if (!initialized_) return 0;
+    // A modal dialog can swallow the key-up and return focus before the
+    // next NewFrame. In that case ImGui only sees the final focus state.
+    if (msg==WM_KILLFOCUS) clear_keys_before_frame_=true;
     return ImGui_ImplWin32_WndProcHandler(hwnd, msg, wparam, lparam);
 }
 
 void ImGuiWickedBackend::new_frame(float physical_w, float physical_h) {
     if (!initialized_) return;
+    if (clear_keys_before_frame_) {
+        ImGui::GetIO().ClearInputKeys();
+        clear_keys_before_frame_=false;
+    }
     ImGui_ImplWin32_NewFrame();
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(std::max(1.0f, physical_w), std::max(1.0f, physical_h));
@@ -200,7 +226,8 @@ void ImGuiWickedBackend::render(wi::graphics::CommandList cmd) {
     device_->BindPipelineState(&pso_, cmd);
     device_->BindDynamicConstantBuffer(cb, 0, cmd);
     device_->BindSampler(&sampler_, 0, cmd);
-    device_->BindResource(&font_texture_, 0, cmd);
+    const auto* bound_texture=&font_texture_;
+    device_->BindResource(bound_texture, 0, cmd);
 
     const wi::graphics::GPUBuffer* vbs[] = {&vb_alloc.buffer};
     const uint32_t strides[] = {sizeof(ImDrawVert)};
@@ -231,6 +258,12 @@ void ImGuiWickedBackend::render(wi::graphics::CommandList cmd) {
                 const float x2 = std::min(fb_w, (pcmd->ClipRect.z - clip_off.x) * clip_scale.x);
                 const float y2 = std::min(fb_h, (pcmd->ClipRect.w - clip_off.y) * clip_scale.y);
                 if (x2 <= x1 || y2 <= y1) continue;
+                const auto* texture=reinterpret_cast<const wi::graphics::Texture*>(pcmd->GetTexID());
+                if (!texture) texture=&font_texture_;
+                if (texture!=bound_texture) {
+                    device_->BindResource(texture,0,cmd);
+                    bound_texture=texture;
+                }
 
                 wi::graphics::Rect scissor{};
                 scissor.left = static_cast<int32_t>(x1);
@@ -274,6 +307,7 @@ bool ImGuiWickedBackend::want_capture_keyboard(WPARAM key, bool editing) const {
     if (editing && key == VK_ESCAPE) return false;
     if (key == VK_F5 || key == VK_F6 || key == VK_F7 || key == VK_F9) return false;
     const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (!ctrl && key=='F' && !ImGui::GetIO().WantTextInput) return false;
     return !(ctrl && (key == 'S' || key == 'O' || key == 'Z' || key == 'Y'));
 }
 

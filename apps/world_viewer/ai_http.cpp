@@ -320,6 +320,8 @@ HttpPostResponse winhttp_post_json(
     };
 
     std::wstring headers = L"Content-Type: " + utf8_to_wide(request.content_type) + L"\r\nAccept: application/json\r\n";
+    if (request.url.protocol == ExternalProtocol::anthropic_messages)
+        headers += L"anthropic-version: 2026-10-21\r\n";
     if (!request.bearer_token.empty()) {
         headers += L"Authorization: Bearer " + utf8_to_wide(request.bearer_token) + L"\r\n";
     }

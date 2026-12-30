@@ -9,6 +9,44 @@
 namespace genesis::ui {
 using nlohmann::json;
 
+namespace {
+// Only a completed run whose sole failed checks are the two-resolution
+// comparisons warrants a smaller step. Never relax a limit or change the load.
+bool convergence_only(const json& report) {
+    const auto& ev = report.at("original_evaluation");
+    if (!report.contains("backend") || ev.at("physics_status") != "tolerance_exceeded" ||
+        ev.at("insufficient_power").get<bool>()) return false;
+    const auto& trajectory = report.at("trajectory");
+    if (!trajectory.contains("violations")) return false;
+    const auto& violations = trajectory.at("violations");
+    return violations.is_array() && !violations.empty() && std::ranges::all_of(violations, [](const json& v) {
+        return v.is_string() && v.get_ref<const std::string&>().starts_with("convergence.");
+    });
+}
+
+void refine_studio_run(LinkageJob& task, json doc, std::stop_token stop) {
+    auto& original = task.result.run;
+    if (!original.frames.empty() || !convergence_only(original.report)) return;
+    int step = doc.at("step_us"), count = doc.at("steps");
+    const int bars = static_cast<int>(doc.at("bars").size());
+    while (!stop.stop_requested() && step >= 2 && step % 2 == 0 && count <= 10000 && count*bars <= 60000) {
+        if (task.refinement_failures.empty()) task.refinement_failures.push_back(original.report);
+        step /= 2;
+        count *= 2;
+        doc["step_us"] = step;
+        doc["steps"] = count;
+        task.retry_step_us = step;
+        auto attempt = world::run_linkage(doc, stop);
+        if (!attempt.frames.empty()) {
+            original = std::move(attempt);
+            return;
+        }
+        task.refinement_failures.push_back(std::move(attempt.report));
+        if (!convergence_only(task.refinement_failures.back())) return;
+    }
+}
+} // namespace
+
 json LinkageSketch::document() const {
     json doc{{"format", "genesis.linkage"}, {"format_version", 1}, {"example", example},
         {"pins_mm", points}, {"bars", bars}, {"fixed", fixed}, {"input", input}, {"output", output},
@@ -87,6 +125,53 @@ LinkageSketch LinkageSketch::read(const json& doc) {
     return s;
 }
 
+LinkageSketch::Marker LinkageSketch::tip() const {
+    if (marker) return *marker;
+    for (int i=int(bars.size())-1;i>=0;--i)
+        for (int end:{1,0}) if (!grounded(bars[i][end])) return {i,double(end),0};
+    return {};
+}
+
+json LinkageSketch::drawing_document() const {
+    if (!marker) return document();
+    const auto [bar,fraction,normal]=*marker;
+    if (bar<0 || bar>=int(bars.size()) || !std::isfinite(fraction) || std::abs(fraction)>10 ||
+        !std::isfinite(normal) || std::abs(normal)>10000)
+        throw std::invalid_argument("笔位超出了草图允许的范围。");
+    return {{"format","genesis.linkage-drawing"},{"format_version",1},{"sketch",document()},
+        {"tracer",{{"bar",bar},{"fraction",fraction},{"normal_mm",normal}}}};
+}
+
+LinkageSketch LinkageSketch::read_drawing(const json& doc) {
+    if (doc.value("format","")!="genesis.linkage-drawing") return read(doc);
+    auto s=read(doc.at("sketch"));
+    const auto& t=doc.at("tracer");
+    const auto& rod=t.at("bar");
+    if (!doc.at("format_version").is_number_integer() || !rod.is_number_integer() ||
+        rod<0 || rod>=s.bars.size() || !t.at("fraction").is_number() || !t.at("normal_mm").is_number())
+        throw std::invalid_argument("请检查绘图笔位的杆号、比例和法向偏移。");
+    s.marker=Marker{rod.get<int>(),t.at("fraction").get<double>(),t.at("normal_mm").get<double>()};
+    if (s.drawing_document()!=doc) throw std::invalid_argument("请使用原始连杆绘图配方 v1。");
+    return s;
+}
+
+void LinkagePanel::restore_marker() {
+    const auto t=sketch.tip();
+    bar=t.bar;
+    fraction=t.fraction;
+    normal=t.normal;
+    if (!run.frames.empty()) retrace();
+}
+
+void LinkagePanel::set_marker(LinkageSketch::Marker marker) {
+    if (job || preview) return;
+    auto next=sketch;
+    next.marker=marker;
+    (void)next.drawing_document();
+    if (next!=sketch) change(std::move(next));
+    else restore_marker();
+}
+
 bool LinkageSketch::grounded(int i) const {
     return std::ranges::find(fixed, i) != fixed.end();
 }
@@ -110,6 +195,7 @@ void LinkageSketch::choose_axes() {
 }
 
 void LinkageSketch::support(int i) {
+    if (i==input) torque=0;
     if (grounded(i)) std::erase(fixed, i);
     else {
         fixed.push_back(i);
@@ -118,12 +204,13 @@ void LinkageSketch::support(int i) {
     choose_axes();
 }
 
-int LinkageSketch::layer_for_edge(int i) const {
+int LinkageSketch::free_layer(Edge edge) const {
     // A starting arrangement only. Nonadjacent bars can still intersect.
+    if (!stack) return 0;
+    const auto [c,d] = edge;
     std::array<bool,33> used{};
-    for (int j = 0; j < i; ++j) {
+    for (size_t j = 0; j+1 < stack->layers.size(); ++j) {
         const auto [a,b] = bars[j];
-        const auto [c,d] = bars[i];
         if (a == c || a == d || b == c || b == d) used[stack->layers[j+1]] = true;
     }
     return static_cast<int>(std::find(used.begin()+1,used.end(),false)-used.begin());
@@ -132,16 +219,21 @@ int LinkageSketch::layer_for_edge(int i) const {
 void LinkageSketch::assign_layers() {
     if (!stack) stack.emplace();
     stack->layers = {0};
-    for (int j = 0; j < static_cast<int>(bars.size()); ++j)
-        stack->layers.push_back(layer_for_edge(j));
+    for (const auto& edge:bars) stack->layers.push_back(free_layer(edge));
 }
 
 void LinkageSketch::erase_bar(int i) {
+    if (bars[i][0]==input || bars[i][1]==input) torque=0;
+    if (marker) {
+        if (marker->bar==i) marker.reset();
+        else if (marker->bar>i) --marker->bar;
+    }
     bars.erase(bars.begin()+i);
     if (stack) stack->layers.erase(stack->layers.begin()+i+1);
 }
 
 void LinkageSketch::remove(int i) {
+    if (i==input) torque=0;
     points.erase(points.begin() + i);
     std::erase(fixed, i);
     for (int j = static_cast<int>(bars.size())-1; j >= 0; --j)
@@ -172,13 +264,14 @@ void LinkagePanel::load(json doc) {
         revisit(std::move(doc));
         return;
     }
-    auto next = LinkageSketch::read(doc);
+    auto next = LinkageSketch::read_drawing(doc);
     undo.clear();
     redo.clear();
     kept_ink.clear();
     stroke = {};
     editing = 0;
     sketch = saved = std::move(next);
+    album_parent.clear();
     solid = {};
     finish_chain();
     selected = sketch.points.empty() ? -1 : sketch.output;
@@ -192,32 +285,48 @@ void LinkagePanel::load(json doc) {
     drawing = sketch.points.empty();
     page = Page::draw;
     refresh();
+    if (sketch.marker) restore_marker();
 }
 
 void LinkagePanel::change(LinkageSketch next, unsigned control) {
     if (job || next == sketch) return;
     if (!control || control != editing) {
         if (undo.size() == 100) undo.erase(undo.begin());
-        undo.push_back(sketch);
+        undo.push_back({sketch,longer_input});
     }
     editing = control;
     redo.clear();
+    const bool lost_drive=sketch.torque!=0 && next.torque==0 &&
+        (sketch.bars!=next.bars || sketch.fixed!=next.fixed);
+    const bool only_ink=sketch.marker!=next.marker && sketch.document()==next.document();
+    const bool reset_marker=sketch.marker || next.marker ||
+        sketch.tip()==LinkageSketch::Marker{bar,fraction,normal};
     sketch = std::move(next);
-    refresh();
+    if (!only_ink) refresh();
+    if (reset_marker) restore_marker();
+    if (lost_drive) notice="驱动轴已改变，电机已取下。";
 }
 
 void LinkagePanel::step_history(bool back) {
     auto& src = back ? undo : redo;
     if (job || src.empty()) return;
-    finish_chain();
-    (back ? redo : undo).push_back(std::move(sketch));
-    sketch = std::move(src.back());
+    auto change=std::move(src.back());
     src.pop_back();
+    const bool only_ink=sketch.marker!=change.value.marker && sketch.document()==change.value.document();
+    const bool reset_marker=sketch.marker || change.value.marker ||
+        sketch.tip()==LinkageSketch::Marker{bar,fraction,normal};
+    finish_chain();
+    (back ? redo : undo).push_back({std::move(sketch),longer_input});
+    sketch = std::move(change.value);
     editing = 0;
-    selected = sketch.points.empty() ? -1 : sketch.output;
-    page = Page::draw;
-    drawing = sketch.points.empty();
-    refresh();
+    if (!only_ink) {
+        selected = sketch.points.empty() ? -1 : sketch.output;
+        page = Page::draw;
+        drawing = sketch.points.empty();
+        refresh();
+    }
+    longer_input=change.longer_input;
+    if (reset_marker) restore_marker();
 }
 
 void LinkagePanel::finish_chain() {
@@ -227,6 +336,7 @@ void LinkagePanel::finish_chain() {
 
 void LinkagePanel::connect(Point point, int hit) {
     if (job) return;
+    selected_bar=-1;
     auto next = sketch;
     if (hit < 0) {
         if (next.points.size() >= 26) { notice = "最多可画 26 个点"; return; }
@@ -241,9 +351,10 @@ void LinkagePanel::connect(Point point, int hit) {
         if (std::ranges::any_of(next.bars, [&](const auto& e) {
             return e == LinkageSketch::Edge{chain, hit} || e == LinkageSketch::Edge{hit, chain};
         })) { notice = "这两个点之间已有杆"; return; }
+        if (chain==next.input || hit==next.input) next.torque=0;
         next.bars.push_back({chain, hit});
         if (next.stack)
-            next.stack->layers.push_back(next.layer_for_edge(static_cast<int>(next.bars.size())-1));
+            next.stack->layers.push_back(next.free_layer(next.bars.back()));
         if (next.bars.size() == 2) bar = 1;
         next.choose_axes();
     }
@@ -267,11 +378,14 @@ void LinkagePanel::clear_comparison() {
 }
 
 void LinkagePanel::refresh() {
+    selected_bar=-1;
     preview.reset();
     first_click.reset();
     requested_frames.clear();
     reveal_readings=false;
     run = {};
+    refinement_failures.clear();
+    longer_input.reset();
     prepared = {};
     solid.source.reset();
     solid.isolate();
@@ -323,6 +437,18 @@ void LinkagePanel::accept_route(json route) {
     notice = "已收到通道。原图和动力不变，选一根杆试试看。";
 }
 
+std::optional<LinkageJob::Clock> LinkagePanel::shorter_clock() const {
+    // Only offer a separate, shorter experiment after the original interval
+    // failed *solely* on convergence. Keep every other input and limit fixed.
+    if (job || !prepared || !run.frames.empty() || run.report.empty()) return {};
+    const auto& last=refinement_failures.empty()?run.report:refinement_failures.back();
+    if (!last.contains("original_evaluation") || !convergence_only(last)) return {};
+    const auto& doc=last.at("sketch");
+    const int step=doc.at("step_us"),steps=doc.at("steps");
+    if (step<=1 && steps<=1) return {};
+    return LinkageJob::Clock{std::max(1,step/2),step>1?steps:steps/2};
+}
+
 void LinkagePanel::start(Task purpose) {
     if (job || !prepared) return;
     if (purpose==Task::solve && timing_active()) {
@@ -339,7 +465,7 @@ void LinkagePanel::start(Task purpose) {
     // JSON number types and therefore the document fingerprint in a probe.
     const bool supplement=purpose==Task::supplement;
     const bool challenge=purpose==Task::sensitivity || supplement;
-    const auto doc = (challenge || purpose==Task::route) && !run.frames.empty() ?
+    auto doc = (challenge || purpose==Task::route) && !run.frames.empty() ?
         run.report.at("sketch") : sketch.document();
     json probe{{"pin", probe_pin}, {"offsets_mm", json::array({offset})},
         {"test_damping_nm_s_per_rad", test_damping}, {"double_duration", extend}};
@@ -371,6 +497,12 @@ void LinkagePanel::start(Task purpose) {
     auto pending = std::make_unique<LinkageJob>();
     auto* task = pending.get();
     task->purpose = purpose;
+    if (purpose==Task::excerpt) {
+        task->excerpt=shorter_clock();
+        if (!task->excerpt) throw std::invalid_argument("当前没有可单独复算的前段。");
+        doc["step_us"]=task->excerpt->step_us;
+        doc["steps"]=task->excerpt->steps;
+    }
     task->window=std::move(question_for_trial);
     // Reuse an immutable snapshot when only the observation changed.
     if (purpose==Task::route && !run.frames.empty()) task->result.run=run;
@@ -389,6 +521,7 @@ void LinkagePanel::start(Task purpose) {
                 task->result.measurement=world::measure_linkage_stroke(task->result.run,probe,stop);
             } else {
                 task->result.run = world::run_linkage(doc, stop);
+                if (task->purpose == Task::studio) refine_studio_run(*task, doc, stop);
             }
         } catch (const std::exception& e) {
             task->error = e.what();
@@ -399,7 +532,10 @@ void LinkagePanel::start(Task purpose) {
     playing = false;
     notice.clear();
     // The original comparison stays visible while collecting missing data.
-    if (purpose == Task::interference) {
+    if (purpose == Task::excerpt) {
+        // Do not change the document, trial or failure list during a retry.
+        finish_chain();
+    } else if (purpose == Task::interference) {
         interference = {};
     } else if (supplement || purpose == Task::route) {
         select_page(Page::stroke);
@@ -415,6 +551,7 @@ void LinkagePanel::start(Task purpose) {
         select_page(Page::compare);
     } else {
         run = {};
+        refinement_failures.clear();
         requested_frames.clear();
         ink.clear();
         stroke.clear();
@@ -439,6 +576,7 @@ void LinkagePanel::collect() {
     if (cancelled) {
         notice = "已取消，未采用这次试验";
     } else if (!task->error.empty()) {
+        if (task->purpose == Task::studio) refinement_failures = std::move(task->refinement_failures);
         notice = task->verify_only ? "复核失败，仍展示原读数。"+task->error : task->error;
     } else if (task->purpose == Task::interference) {
         if (!prepared || task->comparisons.at("bom") != bom)
@@ -457,7 +595,10 @@ void LinkagePanel::collect() {
             }
             LinkagePanel checked;
             checked.open = open;
+            const bool has_pen=task->purpose==Task::observe && task->result.measurement.contains("tracer");
             checked.restore(std::move(task->result));
+            if (has_pen) checked.saved.marker=checked.sketch.marker=
+                LinkageSketch::Marker{checked.bar,checked.fraction,checked.normal};
             if (task->window) checked.accept_window(*task->window);
             if (task->purpose==Task::observe) {
                 checked.requested_frames=std::move(task->requested_frames);
@@ -506,9 +647,51 @@ void LinkagePanel::collect() {
         static constexpr const char* ideas[]{"unspecified", "larger_both", "smaller_both", "reversal"};
         comparisons["prediction"] = ideas[prediction];
     } else {
+        if (task->purpose==Task::excerpt) {
+            auto& attempt=task->result.run;
+            const auto clock=task->excerpt.value();
+            auto next=sketch;
+            next.step_us=clock.step_us;
+            next.steps=clock.steps;
+            if (next.document()!=attempt.report.at("sketch")) {
+                notice="草图已变动，未采用这次试算。";
+                return;
+            }
+            if (refinement_failures.empty()) refinement_failures.push_back(run.report);
+            if (attempt.frames.empty()) {
+                notice=std::format("前 {:g} s 仍未通过，已保留原图。",clock.seconds());
+                refinement_failures.push_back(std::move(attempt.report));
+                return;
+            }
+            const auto original=longer_input.value_or(LinkageJob::Clock{sketch.step_us,sketch.steps});
+            const double duration=sketch.step_us*sketch.steps*1.e-6;
+            auto failed=std::move(refinement_failures);
+            change(std::move(next));
+            refinement_failures=std::move(failed);
+            longer_input=original;
+            select_page(Page::trace);
+            solid.enabled=false;
+            notice=std::format("仅回放前 {:g} s，原 {:g} s 未收敛。",clock.seconds(),duration);
+        } else if (task->purpose == Task::studio && !task->refinement_failures.empty()) {
+            if (!task->result.run.frames.empty()) {
+                const auto& sampled = task->result.run.report.at("sketch");
+                auto next = sketch;
+                next.step_us = sampled.at("step_us");
+                next.steps = sampled.at("steps");
+                if (next.document() != sampled) {
+                    notice = "草图已变动，未采用这次试算";
+                    return;
+                }
+                const auto old_step = sketch.step_us;
+                change(std::move(next));
+                notice = std::format("已自动细化 {} → {} μs，时长不变。",old_step,sketch.step_us);
+            }
+            refinement_failures = std::move(task->refinement_failures);
+        }
         run = std::move(task->result.run);
         if (run.frames.empty()) {
-            notice = run.report.value("diagnostic", "本次没有可回放的读数");
+            notice = refinement_failures.empty() ? run.report.value("diagnostic", "本次没有可回放的读数") :
+                "减小步长后仍未通过，已保留原设置。";
             return;
         }
         playing = true;
@@ -721,7 +904,7 @@ void LinkagePanel::inspect_move(int index) {
     auto copy = sketch;
     copy.points.at(stroke.pin) = row.at("position_mm").get<Point>();
     auto other = std::make_unique<LinkagePanel>();
-    other->load(copy.document());
+    other->load(copy.drawing_document());
     other->stroke.retained = stroke.result.at("frozen");
     other->select_page(Page::stroke);
     other->start(Task::recheck);
@@ -761,7 +944,7 @@ void LinkagePanel::inspect_pen(int position, bool switch_step) {
         copy.steps*=2;
     }
     auto other = std::make_unique<LinkagePanel>();
-    other->load(copy.document());
+    other->load(copy.drawing_document());
     other->stroke.retained = option.at("frozen");
     other->inspect_after_us = plan.at("through_us").get<int>();
     other->inspect_pass = pass;

@@ -10,20 +10,71 @@ C++20 · Open CASCADE Technology 7.9.3 · Project Chrono 10.0 · Wicked Engine 0
 
 A drawing starts with two clicks. The same experiment can be questioned again by another person or a local agent. The original goal stays visible when a new observation changes what you want to build.
 
-[构建并启动 / Build and run](#run) · [第一次动手 / First drawing](docs/LINKAGE.md) · [产品方向 / Product decisions](docs/ROADMAP.md#first-user)
+[自由造物台 / Maker](docs/MAKER.md) · [构建并启动 / Build and run](#run) · [创作画布 / Creative canvas](docs/STUDIO.md) · [画自己的机构 / Draw a mechanism](docs/LINKAGE.md) · [产品方向 / Product decisions](docs/ROADMAP.md#first-user)
 
 ## 第一次打开 · First session
 
-| 想做什么 | 在 Windows 桌面试一试 |
+Open **Genesis.exe** and press **F5** to see whether the slider reaches the tab.<br>
+直接打开 **Genesis.exe**，按 **F5** 看滑块能不能按到触片。<br>
+Select the lower spring and change its stiffness, or move the bearing, then run again.<br>
+点下面那根弹簧改刚度，或移动轴心，再试一次。<br>
+Press **M** to try the three-stage relay, or choose **New** to build your own mechanism.<br>
+按 **M** 体验「三段接力」，也可以从「新建」进入空白底板，搭自己的机构。<br>
+Choose **New → Wait for the signal** to see whether your machine stays put when power is cut.<br>
+点 **新建 → 等信号再放行**，试试怎样让机构在进给时接住工件，断电时又不误发。
+
+### Drawing workshop · 原创作工坊
+
+Press **F9** or launch with `--studio` to return to the drawing wheel.<br>
+按 **F9** 或用 `--studio` 启动，回到行星绘图机。<br>
+Press **F3** for [小齿, your workshop companion](docs/STUDIO.md#companion). Select the ten-gear example or press **9**, **0** or **Shift+9** to compare six sliders driven by one motor.<br>
+按 **F3** 叫出创作伙伴小齿。点「十轮双分流」或按 **9**、**0**、**Shift+9** 试试[四种六联机](docs/STUDIO.md#multicrank)，比较同一台电机带动的六路滑块。<br>
+Use **F1** to reverse the drag axes, or press **F2** to look around without dragging. Click or press **Esc** to release the mouse.<br>
+按 **F1** 设置拖拽反转，或按 **F2** 直接移动鼠标转头。单击或按 **Esc** 释放鼠标。<br>
+Drag the pen inward, press **G** to see the full drawing and **E** to lift the paper.<br>
+把笔尖向轮心拖动，按 **G** 看完整图案，按 **E** 取下画纸。<br>
+Click the small gold pendant on the left, then take the wingtip example out of its case and drag the pen toward the hinge.<br>
+点左手边的金边饰章，从[珐琅匣](docs/STUDIO.md#enamel)取出「翠羽」示例，把笔从羽尖拖向翼轴。<br>
+Click the spare gears under the lamp or press **Y**. Put a wheel on the board and press **G** to see the first full cycle.<br>
+点灯下的备用轮或按 [**Y** 借笔换轮](docs/STUDIO.md#paper-gear)。将一只轮拖到底板上，按 **G** 看两轴的首个周期。<br>
+Press **F6** on the gear bench. Hold the red button for one beat, then release to try a different torque. Press **Enter** to keep an improvement.<br>
+在齿轮台按 [**F6** 拿起秒表](docs/STUDIO.md#chronograph)。按住红钮定一拍，松手试算。更接近目标时按 **Enter** 采用。<br>
+Or press **Shift+P**, draw one stroke and try the three machines below the paper. Press **R** to see the actual direction and **Enter** to adopt a design.<br>
+也可以按 **Shift+P** 画一笔，点纸下的三张样稿试机器。按 **R** 看实际落笔方向，按 **Enter** 采用。<br>
+Move a probe, then open **Shift+P** again to compare your new trace against the pencil original.<br>
+移动探针，再按 **Shift+P**，对照原稿看看自己改出的线。<br>
+Press **F10** to keep a version. Change the drawing, save again and compare the two with **O** and **C**.<br>
+按 **F10** 留一版。改完再留一版，按 **O** 打开「我的作品」，按 **C** 对照。<br>
+Turn the measured line into an enamel pendant with **F8**. Drag to tilt, double-click for detail and press **F10** to keep it.<br>
+按 [**F8** 打开珐琅匣](docs/STUDIO.md#enamel)，让实测笔迹成为饰章。拖动翻看，双击凑近，按 **F10** 收藏。<br>
+Press **Ctrl+D** to save an unfinished idea locally, then **U** to pick it up again.<br>
+按 **Ctrl+D** 把还没做完的想法存到本机，按 **U** 继续创作。<br>
+Press **H** to spin the [turntable](docs/STUDIO.md#turntable), then click the machine in front to try it.<br>
+按 **H** 转动陈列台，点面前的模型，取出机器试一试。
+
+
+| 想做什么 | 试一试 |
 | --- | --- |
-| 画自己的机构 | 空白画布上点一个支点，再点一个端点。按 **F5**。改变力矩或阻尼，再看同一根杆。[怎么接下一根杆](docs/LINKAGE.md#画自己的机构) |
-| 找出改变结论的起点 | 选「换个起点，还摆得到 90° 吗？」。三个固定时段都满足，启动后 1722.8 ms 开始的一段只摆了 64.67°。拖动时间窗，再看「试试示例 → 改稿」。[核对条件](docs/LINKAGE.md#swing) |
-| 交给别人重试 | 在「试读」底部另存所选摆幅问题。对方在连杆画布按 **Ctrl+O** 打开[小问题文件](native/world/examples/ask-swing-picked.json)即可重新求解。若要逐帧核对先前结果，另存[完整读数](docs/LINKAGE.md#revisit)。 |
-| 把另一套机构装到同一个工位 | 从画布点「工位 → 02」。两套传动都摆过 90°，第二套却漏掉一次共读。看第 5、6 行，把同一张光卡右移 0.2 mm，再看第 8、9 行的步长分歧。[试用与复算](docs/STATION.md) |
+| 降低力矩 | **1** 进入雨刷摇杆，按 **E** 搜索预设，再按 **E** 试中间值。0.042 N·m 是最低达标预设，0.041 N·m 也能通过两种步长的采样检查。[摆幅的反例](docs/STUDIO.md#wiper) |
+| 画出另一条曲线 | **2** 回到双摆画笔，按 **Enter** 输入 `125%`，看同一次运动在杆的延长线上留下什么。 |
+| 比较长短 | **3** 进入重力摆，按 **E** 比较三种杆长，点击过线时间定位到对应样本。也可拖动杆端或输入 `杆长 240 mm`。 |
+| 自己画 | **4** 进入我的草图。点两下连出一根杆，右键收笔试算。也可按 **Enter** 输入 `画个三连摆`。[继续画](docs/LINKAGE.md#画自己的机构) |
+| 试单缸发动机 | **5** 回到[单缸机试验](docs/STUDIO.md#engine)。**G** 定位峰值，**M** 开关阀门拟音。在 **Q** 中可以将装配复制到工程工作台。 |
+| 改飞轮，接输出轮 | 在单缸机按 **T** 拖动减重孔，**Shift+G** 装一只输出轮，拖左轮中心调制动。**C** 看首次换阀分歧，**Y** 带这只轮去齿轮台。试试[两台能从同一零件继续生长的机器](docs/STUDIO.md#flywheel)。 |
+| 用齿轮画画 | **6** 回到[行星绘图机](docs/STUDIO.md#rose)。**C** 换墨色，**N** 换笔数。F10 同时保存图片、输入配方和已画出的 SVG 墨迹。 |
+| 自己搭传动 | **7** 打开[齿轮工作台](docs/STUDIO.md#train)。N 新底板，G 接轮，拖轮轴、换齿数，E 试算，C 比较起转。 |
+| 把转动变成往复 | 在齿轮台点一只轮，按 **Shift+G** [摆放滑块](docs/STUDIO.md#shuttle)。拖红销改变偏心，拖滑块改变杆长，按 **E** 试转，**P** 让滑块画画。 |
+| 让自己装的轮挥动翅膀 | 从滑块上拖玉色提钮，或在齿轮台按 **X** [装单翼](docs/STUDIO.md#hinge)。拖金轴移支点，拉红宝石改翼长，点一下让翼尖执笔。 |
+| 让滑块够到一盏灯 | 在「曲柄滑块」按 **Shift + .** [把灯夹到最远刻度](docs/STUDIO.md#rail-lamp)，看差距，按 **E** 试算建议的改动。灯位不动，**Ctrl+Z** 回到原设计。 |
+| 给齿轮装上双翼 | **8** 进入[机械燕](docs/STUDIO.md#swallow)，拖翼尖或红销，**C** 看起转，**K** 拆开看。用 **Y** 往返齿轮台与燕翼支架。 |
+| 用运动件画画 | 在 **5、7、8** 试算完成后按 [**P** 装观察笔](docs/STUDIO.md#imprint)，拖笔和纸夹，按 **T** 套印，**E** 展开，Shift 拖动时间轴截取，**F10** 保存原笔迹与画稿。 |
+| 不想打字 | 按住 **V** 说“画九瓣花”，松开后查看预览。确认后执行。需要 Windows 本机中文语音引擎。 |
+| 请 AI 帮忙 | 按 **Enter** 选「接入 AI」，可选 OpenAI、Claude、Gemini、DeepSeek 或自定义网关。模型建议先预览。按 **Q** 继续写待探索的想法。[连接与隐私](docs/STUDIO.md#models) |
+| 查看依据与复算 | **B** 查看本次试算和同版零件清单。**Ctrl+S** 保存行星绘图、轮系或机械燕配方、单缸机输入、连杆示例问题或个人草图，**Ctrl+O** 重开。要逐帧核对先前结果，从「更多 → 完整连杆工具」导出[完整读数](docs/LINKAGE.md#revisit)。 |
+| 专注看运动 | **F11** 全屏，**Tab** 隐藏操作和量测辅助线，**F** 镜头归位。右上角「…」可进入[我的工位](docs/STATION.md)和三维工作台。 |
 
-**Try the timing experiment.** Click twice on the empty canvas and press F5. The second example on the right asks whether a 90° swing survives a change of start time. A saved question can be opened in the drawing canvas or passed to the [local observation tool](docs/LINKAGE_AGENT.md#swing).
+The workshop renders the local geometry and recorded poses. The engine is a spatial closed loop. The three linkage exercises use planar mechanisms with ideal joints. The HDR panorama, fixtures, fasteners and tracer lights are visual aids. [Try the wiper experiment](docs/LINKAGE_AGENT.md#swing) to see why a passing sample check cannot establish real-world wiping performance.
 
-这里的摆幅是离散输出角的最大值减最小值。例子中的恒力矩和理想关节尚未经过实物验证。原始驱动不足以维持三段摆幅。改稿同时改变了输入力矩与支点，不能把两者的影响混在一起。
 
 <details>
 <summary>从一段笔迹走到开孔实体 · From a pen trace to drilled parts</summary>
@@ -32,7 +83,7 @@ A drawing starts with two clicks. The same experiment can be questioned again by
 
 **Can the pen travel straight for 30 mm?** Pick a pen position using the first half of the recording. Check it on later samples and replay what happens when support D moves by 0.05 mm.
 
-**把试验交给另一个人。** 导出全部读数，对方从空白工作台点「草图 / 试验记录」。应用核对原题和每一帧，再让对方换笔、换角区、量一段你没打算量的运动。[重开一份记录](docs/LINKAGE.md#revisit)
+**把试验交给另一个人。** 导出全部读数，对方按 Ctrl+O 打开记录。应用核对原题和每一帧，再让对方换笔、换角区、量一段你没打算量的运动。[重开一份记录](docs/LINKAGE.md#revisit)
 
 **只给一道题，换一台机器。** 打开「试试示例 → 接力」，选择 BC。两台机器各自选笔，在同一条通道比一比。改稿用了原稿的笔位会怎样？[接手通道](docs/LINKAGE.md#route) · [生成双机对照](docs/LINKAGE_AGENT.md#notebook)
 
@@ -55,7 +106,7 @@ A drawing starts with two clicks. The same experiment can be questioned again by
 
 [只够做一次样机试验，我该先试什么？ · Which prototype would you test first?](docs/ROADMAP.md#prototype)
 
-**现在可以自己做这次试验。** 打开 `Genesis.exe`，在空白工作台右侧依次试 **C5、E、L**，切换时用“试验 → 缓冲停放 · 快速来料”。三次来料相同，看看哪一次既能完成运动观察，又能在下一站停稳。[桌面复现](apps/world_viewer/README.md#handoff) · [无窗复算](native/world/README.md#handoff) · [下一次试制](docs/ROADMAP.md#next-build)
+**现在可以自己做这次试验。** 打开 `Genesis.exe`，按 **F9** 进入原工坊，选「更多 → 更多示例与工具」，依次试 **C5、E、L**，切换时用“试验 → 缓冲停放 · 快速来料”。三次来料相同，看看哪一次既能完成运动观察，又能在下一站停稳。[桌面复现](apps/world_viewer/README.md#handoff) · [无窗复算](native/world/README.md#handoff) · [下一次试制](docs/ROADMAP.md#next-build)
 
 **Try the handoff.** Open C5 on the right of the empty workbench, then use the Trial menu to try E and L with the same incoming part. Can it keep moving through inspection and still stop in the next station?
 
@@ -82,7 +133,7 @@ flowchart LR
     W --> E["独立物理评价<br/>Energy & Trajectory"]
 ```
 
-- **世界内核 (`native/world/`)**：C++20 共享库 `world.dll` + 无窗口 CLI `world_release.exe`。管理不可变版本设计、原子事务历史、永久零件/连接编号、同版 BOM、严格 JSON 校验、`genesis.work` v1–v10 可编辑存档、快照传感器与确定性 ZOH 软 PLC，以及独立交接判定、方案对照和外部读数复核。
+- **世界内核 (`native/world/`)**：C++20 共享库 `world.dll` + 无窗口 CLI `world_release.exe`。管理不可变版本设计、原子事务历史、永久零件/连接编号、同版 BOM、严格 JSON 校验、`genesis.work` v1–v11 可编辑存档、快照传感器与确定性 ZOH 软 PLC，以及独立交接判定、方案对照和外部读数复核。
 - **几何与 CAD 互通 (OCCT 7.9.3, LGPL-2.1 动态链接)**：确定性 B-Rep 拉伸/解析曲线/孔·槽·盲腔/边圆角·倒角/自定义工作平面/6-DOF 位姿、精确质量/质心/惯量张量积分，以及 STEP AP242 导入导出、glTF 2.0（`.glb`/`.gltf`）与 STL 导出。
 - **正向多体动力学 (Project Chrono 10.0, BSD-3)**：双精度 Bullet（`CH_USE_BULLET_DOUBLE=ON`）接触与库仑干摩擦（NSC + SMC）、五类空间运动副与行程硬限位、线性/扭转弹簧、齿轮/皮带/丝杠耦合、正向电机速度-转矩包络曲线、独立半步校核与能量收支核算。
 - **原生现代客户端 (`apps/world_viewer/`)**：Windows x64 DX12 原生客户端 `Genesis.exe`（Wicked Engine DX12 + MIT Dear ImGui Docking + ImPlot），内置停靠工作区、3D 平移/旋转 Gizmo、同版 BOM、实时遥测曲线、自动化·PLC 面板与 WinHTTP/DPAPI 加密多零件 AI 辅助对照。

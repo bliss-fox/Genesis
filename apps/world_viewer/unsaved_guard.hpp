@@ -31,6 +31,7 @@ enum class GuardAction {
     open_handoff_copy,
     open_linkage_copy,
     open_station_copy,
+    open_studio_copy,
     new_part
 };
 
@@ -41,6 +42,7 @@ inline constexpr const char* guard_action_name(GuardAction a) noexcept {
     case GuardAction::open_handoff_copy: return "open_handoff_copy";
     case GuardAction::open_linkage_copy: return "open_linkage_copy";
     case GuardAction::open_station_copy: return "open_station_copy";
+    case GuardAction::open_studio_copy: return "open_studio_copy";
     case GuardAction::new_part: return "new_part";
     }
     return "unknown";

@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace genesis::ai {
 
@@ -17,6 +18,7 @@ inline constexpr int kMaxTimeoutMs = 120000;
 enum class ExternalProtocol {
     openai_chat_completions,
     openai_responses,
+    anthropic_messages,
 };
 
 std::string_view protocol_id(ExternalProtocol protocol);
@@ -38,9 +40,7 @@ std::string clip_utf8(std::string_view s, size_t max_bytes);
 // Returns lowercase hex SHA-256 digest (first `hex_chars` characters, up to 64).
 std::string sha256_hex(std::string_view data, size_t hex_chars = 64);
 
-struct AISettings {
-    int schema_version = kAISettingsSchemaVersion;
-    bool local_assist_enabled = true;
+struct ModelConnection {
     bool external_enabled = false;
     ExternalProtocol protocol = ExternalProtocol::openai_chat_completions;
     std::string base_url;
@@ -52,6 +52,16 @@ struct AISettings {
     std::string secret_endpoint;
     // Actual storage backend that holds secret_ref: "wincred", "dpapi", or "".
     std::string secret_backend;
+};
+
+struct AISettings : ModelConnection {
+    int schema_version = kAISettingsSchemaVersion;
+    bool local_assist_enabled = true;
+    // Inactive connections are keyed by canonical base URL, never by a
+    // model nickname. Switching providers keeps credentials independent.
+    std::vector<ModelConnection> other_connections;
+    ModelConnection for_endpoint(std::string_view url) const;
+    void activate(ModelConnection connection);
 };
 
 struct ConfigLoadResult {
@@ -81,7 +91,7 @@ public:
 
     // Scrubs any stale secret_ref/secret_endpoint/secret_backend from ai.json.bak
     // after permanent secret deletion so backup recovery can never resurrect a cleared ref.
-    void scrub_backup_secret_ref() const;
+    void scrub_backup_secret_ref(std::string_view ref = {}) const;
 };
 
 } // namespace genesis::ai

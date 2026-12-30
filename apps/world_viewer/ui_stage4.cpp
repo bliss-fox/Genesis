@@ -35,21 +35,25 @@ void Stage4UiState::init() {
         secret_store_ = ai::create_secret_store(config_store_->directory(), "genesis_stage4");
         const auto loaded = config_store_->load();
         settings_ = loaded.settings;
-        copy_to_buf(settings_.base_url, url_buf_, sizeof(url_buf_));
-        copy_to_buf(settings_.model, model_buf_, sizeof(model_buf_));
-        protocol_idx_ = (settings_.protocol == ai::ExternalProtocol::openai_responses) ? 1 : 0;
-        timeout_ms_ = std::clamp(settings_.timeout_ms, ai::kMinTimeoutMs, ai::kMaxTimeoutMs);
+        fill_connection(settings_);
         has_saved_key_ = secret_store_ && !settings_.secret_ref.empty() &&
                          secret_store_->has_valid_secret(settings_.secret_ref, settings_.base_url);
         if (has_saved_key_) {
             secret_status_msg_ = "已绑定加密密钥 (" + settings_.secret_backend + ")";
-        } else {
-            secret_status_msg_ = "未配置外部 API 密钥（离线确定性分析与 Chrono 对照完全可用）";
-        }
+        } else if (!settings_.secret_ref.empty()) {
+            secret_status_msg_ = "当前地址的密钥不可用，请重新绑定。";
+        } else if (model_ready()) secret_status_msg_ = "本机服务可以免密钥使用。";
+        else secret_status_msg_ = "选择服务后填入自己的 API 密钥。本地指令无需密钥。";
     } catch (const std::exception& ex) {
         secret_status_msg_ = std::string("密钥存储初始化提示：") + ex.what();
     }
     initialized_ = true;
+}
+
+bool Stage4UiState::model_ready() const {
+    if (!settings_.external_enabled || settings_.model.empty() || !secret_store_) return false;
+    const auto endpoint=ai::validate_and_resolve_url(settings_.base_url,settings_.protocol);
+    return endpoint.ok && (has_saved_key_ || (endpoint.is_loopback && settings_.secret_ref.empty()));
 }
 
 void Stage4UiState::shutdown() {
@@ -95,9 +99,7 @@ void Stage4UiState::start_llm_connection_test() {
 
     const std::string raw_url = ai::trim_ascii(url_buf_);
     const std::string model = ai::trim_ascii(model_buf_);
-    const auto proto = (protocol_idx_ == 1)
-        ? ai::ExternalProtocol::openai_responses
-        : ai::ExternalProtocol::openai_chat_completions;
+    const auto proto = static_cast<ai::ExternalProtocol>(protocol_idx_);
     const auto resolved = ai::validate_and_resolve_url(raw_url, proto);
     if (!resolved.ok) {
         std::lock_guard<std::mutex> lk(async_mutex_);
@@ -106,13 +108,14 @@ void Stage4UiState::start_llm_connection_test() {
     }
     if (model.empty()) {
         std::lock_guard<std::mutex> lk(async_mutex_);
-        llm_status_ = "请填写模型名称（例如 gpt-4o-mini / deepseek-chat）。";
+        llm_status_ = "请填写该服务可用的模型 ID。";
         return;
     }
 
     std::string api_key = ai::trim_ascii(key_buf_);
-    if (api_key.empty() && !settings_.secret_ref.empty()) {
-        auto loaded = secret_store_->load_detailed(settings_.secret_ref, raw_url);
+    const auto connection = settings_.for_endpoint(raw_url);
+    if (api_key.empty() && !connection.secret_ref.empty()) {
+        auto loaded = secret_store_->load_detailed(connection.secret_ref, raw_url);
         if (loaded.ok()) api_key = std::move(loaded.api_key);
     }
     if (api_key.empty() && !resolved.is_loopback) {
@@ -171,9 +174,7 @@ void Stage4UiState::start_llm_semantic_advice(const world::View& design, const j
 
     const std::string raw_url = ai::trim_ascii(url_buf_);
     const std::string model = ai::trim_ascii(model_buf_);
-    const auto proto = (protocol_idx_ == 1)
-        ? ai::ExternalProtocol::openai_responses
-        : ai::ExternalProtocol::openai_chat_completions;
+    const auto proto = static_cast<ai::ExternalProtocol>(protocol_idx_);
     const auto resolved = ai::validate_and_resolve_url(raw_url, proto);
     if (!resolved.ok || model.empty()) {
         std::lock_guard<std::mutex> lk(async_mutex_);
@@ -182,8 +183,9 @@ void Stage4UiState::start_llm_semantic_advice(const world::View& design, const j
     }
 
     std::string api_key = ai::trim_ascii(key_buf_);
-    if (api_key.empty() && !settings_.secret_ref.empty()) {
-        auto loaded = secret_store_->load_detailed(settings_.secret_ref, raw_url);
+    const auto connection = settings_.for_endpoint(raw_url);
+    if (api_key.empty() && !connection.secret_ref.empty()) {
+        auto loaded = secret_store_->load_detailed(connection.secret_ref, raw_url);
         if (loaded.ok()) api_key = std::move(loaded.api_key);
     }
     if (api_key.empty() && !resolved.is_loopback) {
@@ -198,24 +200,7 @@ void Stage4UiState::start_llm_semantic_advice(const world::View& design, const j
         "NEVER claim physics passed without Chrono verification; all numeric verification is performed by OCCT/Chrono.";
     const std::string user_prompt = "Assembly diagnostics JSON:\n" + analysis.dump();
 
-    json body;
-    if (proto == ai::ExternalProtocol::openai_responses) {
-        body = {
-            {"model", model},
-            {"instructions", sys_prompt},
-            {"input", user_prompt},
-            {"max_output_tokens", 320}
-        };
-    } else {
-        body = {
-            {"model", model},
-            {"messages", json::array({
-                {{"role", "system"}, {"content", sys_prompt}},
-                {{"role", "user"}, {"content", user_prompt}}
-            })},
-            {"max_tokens", 320}
-        };
-    }
+    const auto body = ai::text_request(resolved,model,sys_prompt,user_prompt);
 
     llm_cancel_ = std::make_shared<ai::HttpCancelToken>();
     llm_running_.store(true);
@@ -612,76 +597,155 @@ void Stage4UiState::draw_ai_advisor_tab(
 
     // --- 3. Optional External LLM (WinHTTP + DPAPI/WinCred Encrypted Secret Store) ---
     ImGui::Spacing();
-    if (ImGui::CollapsingHeader("外部大模型配置 (WinHTTP + DPAPI/WinCred 加密)")) {
-        static constexpr const char* kProtos[] = {"OpenAI Chat Completions", "OpenAI Responses"};
-        ImGui::InputText("Base URL", url_buf_, sizeof(url_buf_));
-        ImGui::InputText("Model", model_buf_, sizeof(model_buf_));
-        ImGui::Combo("协议", &protocol_idx_, kProtos, 2);
-        ImGui::InputInt("超时 (ms)", &timeout_ms_, 1000, 5000);
-        ImGui::InputText("API Key (掩码)", key_buf_, sizeof(key_buf_), ImGuiInputTextFlags_Password);
-        ImGui::TextDisabled("%s", secret_status_msg_.c_str());
+    draw_model_settings(true,design);
+}
 
-        if (ImGui::SmallButton("保存配置与加密密钥")) {
-            settings_.base_url = ai::trim_ascii(url_buf_);
-            settings_.model = ai::trim_ascii(model_buf_);
-            settings_.protocol = (protocol_idx_ == 1)
-                ? ai::ExternalProtocol::openai_responses
-                : ai::ExternalProtocol::openai_chat_completions;
-            settings_.timeout_ms = std::clamp(timeout_ms_, ai::kMinTimeoutMs, ai::kMaxTimeoutMs);
-            settings_.external_enabled = !settings_.base_url.empty();
+void Stage4UiState::fill_connection(const ai::ModelConnection& entry) {
+    copy_to_buf(entry.base_url,url_buf_,sizeof(url_buf_));
+    copy_to_buf(entry.model,model_buf_,sizeof(model_buf_));
+    protocol_idx_ = int(entry.protocol);
+    timeout_ms_ = entry.timeout_ms;
+    std::memset(key_buf_,0,sizeof(key_buf_));
+    secret_status_msg_ = entry.secret_ref.empty() ? "填入模型 ID 和密钥，可按需修改服务地址。" :
+        "已保存此服务的密钥。留空可沿用，填入新密钥将替换它。";
+    std::lock_guard<std::mutex> lock(async_mutex_);
+    llm_status_.clear();
+    llm_reply_.clear();
+}
 
-            const std::string entered_key = ai::trim_ascii(key_buf_);
-            if (!entered_key.empty() && secret_store_) {
-                const auto saved = secret_store_->save_detailed(entered_key, settings_.base_url, settings_.secret_ref);
-                if (saved.ok()) {
-                    settings_.secret_ref = saved.secret_ref;
-                    settings_.secret_endpoint = ai::canonical_endpoint_binding(settings_.base_url);
-                    settings_.secret_backend = saved.backend;
-                    has_saved_key_ = true;
-                    secret_status_msg_ = "密钥已加密保存至 " + saved.backend + "（零明文落盘）";
-                    std::memset(key_buf_, 0, sizeof(key_buf_));
-                } else {
-                    secret_status_msg_ = "加密存储失败：" + saved.detail;
-                }
-            }
-            if (config_store_) {
-                try { config_store_->save(settings_); } catch (...) {}
-            }
+void Stage4UiState::save_connection() {
+    const auto url = ai::trim_ascii(url_buf_);
+    const auto proto = static_cast<ai::ExternalProtocol>(protocol_idx_);
+    const auto resolved = ai::validate_and_resolve_url(url,proto);
+    auto entry = settings_.for_endpoint(url);
+    entry.base_url = url;
+    entry.model = ai::trim_ascii(model_buf_);
+    entry.protocol = proto;
+    entry.timeout_ms = std::clamp(timeout_ms_,ai::kMinTimeoutMs,ai::kMaxTimeoutMs);
+    entry.external_enabled = true;
+    if (!resolved.ok || entry.model.empty()) {
+        secret_status_msg_ = resolved.ok ? "请填写模型 ID。" : resolved.user_message;
+        return;
+    }
+    auto key = ai::trim_ascii(key_buf_);
+    std::memset(key_buf_,0,sizeof(key_buf_));
+    if (!key.empty()) {
+        const auto saved = secret_store_->save_detailed(key,url,entry.secret_ref);
+        ai::secure_wipe(key);
+        if (!saved.ok()) {
+            secret_status_msg_ = "密钥加密保存失败。"+saved.detail;
+            return;
         }
+        entry.secret_ref = saved.secret_ref;
+        entry.secret_endpoint = resolved.canonical_binding;
+        entry.secret_backend = saved.backend;
+    } else if ((!resolved.is_loopback || !entry.secret_ref.empty()) &&
+               !secret_store_->has_valid_secret(entry.secret_ref,url)) {
+        secret_status_msg_ = "请为这个地址单独填写密钥。";
+        return;
+    }
+    auto next = settings_;
+    next.activate(entry);
+    config_store_->save(next);
+    settings_ = std::move(next);
+    has_saved_key_ = !entry.secret_ref.empty();
+    secret_status_msg_ = "已选用 "+entry.model+(has_saved_key_ ? " · 密钥已加密保存" : " · 本机连接");
+}
+
+void Stage4UiState::remove_key(const std::string& ref) {
+    if (!secret_store_->remove_detailed(ref).confirmed_gone()) {
+        secret_status_msg_="清除失败，密钥可能仍在。";
+        return;
+    }
+    const auto remove = [&](ai::ModelConnection& entry) {
+        if (entry.secret_ref!=ref) return;
+        entry.secret_ref.clear();
+        entry.secret_endpoint.clear();
+        entry.secret_backend.clear();
+        entry.external_enabled=false;
+    };
+    if (settings_.secret_ref==ref) has_saved_key_=false;
+    remove(settings_);
+    for (auto& entry : settings_.other_connections) remove(entry);
+    std::memset(key_buf_,0,sizeof(key_buf_));
+    config_store_->save(settings_);
+    config_store_->scrub_backup_secret_ref(ref);
+    secret_status_msg_="已清除该服务的密钥。";
+}
+
+void Stage4UiState::draw_model_settings(bool advisor, const world::View& design) {
+    if (advisor && !ImGui::CollapsingHeader("外部模型与加密密钥")) return;
+    const bool busy = llm_running_.load();
+    ImGui::TextWrapped("%s",secret_status_msg_.c_str());
+    {
+        std::lock_guard<std::mutex> lock(async_mutex_);
+        if (!llm_status_.empty()) ImGui::TextWrapped("%s",llm_status_.c_str());
+    }
+    if (busy && ImGui::Button("取消连接请求") && llm_cancel_) llm_cancel_->cancel();
+    ImGui::BeginDisabled(busy || !config_store_ || !secret_store_);
+    const auto gap = ImGui::GetStyle().ItemSpacing.x;
+    const auto width = (ImGui::GetContentRegionAvail().x-gap)/2;
+    for (int i=0; i<int(ai::presets.size()); ++i) {
+        if (i%2) ImGui::SameLine();
+        const auto& pre = ai::presets[i];
+        if (ImGui::Button(pre.name,{width,0})) {
+            auto entry = settings_.for_endpoint(pre.url);
+            if (entry.base_url.empty()) {
+                entry.protocol = pre.protocol;
+                entry.base_url = pre.url;
+                entry.model = pre.model;
+                entry.timeout_ms = 60000;
+            }
+            fill_connection(entry);
+        }
+    }
+    if (ImGui::BeginCombo("连接","已保存的服务 / 自定义网关")) {
+        const auto option = [&](const ai::ModelConnection& entry) {
+            if (entry.base_url.empty()) return;
+            const auto label = entry.model+"   "+entry.base_url;
+            if (ImGui::Selectable(label.c_str())) fill_connection(entry);
+        };
+        option(settings_);
+        for (const auto& entry : settings_.other_connections) option(entry);
+        if (ImGui::Selectable("自定义网关")) fill_connection({});
+        ImGui::EndCombo();
+    }
+    static constexpr const char* protocols[]{"Chat Completions","OpenAI Responses","Claude Messages"};
+    if (ImGui::InputText("服务地址",url_buf_,sizeof(url_buf_))) {
+        std::memset(key_buf_,0,sizeof(key_buf_));
+        secret_status_msg_ = "密钥只用于已绑定的地址。";
+    }
+    ImGui::InputText("模型 ID",model_buf_,sizeof(model_buf_));
+    ImGui::Combo("协议",&protocol_idx_,protocols,3);
+    ImGui::InputInt("超时 (ms)",&timeout_ms_,1000,5000);
+    ImGui::InputText("API Key",key_buf_,sizeof(key_buf_),ImGuiInputTextFlags_Password);
+    const auto bound = settings_.for_endpoint(url_buf_);
+    bool erase=false;
+    if (!bound.secret_ref.empty()) {
+        if (ImGui::SmallButton("清除此服务的密钥")) ImGui::OpenPopup("##remove-key");
+        if (ImGui::BeginPopup("##remove-key")) {
+            ImGui::TextWrapped("永久清除 %s 的密钥？",bound.base_url.c_str());
+            erase = ImGui::Button("确认清除");
+            ImGui::SameLine();
+            if (ImGui::Button("取消") || erase) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+    }
+    try {
+        if (erase) remove_key(bound.secret_ref);
+        if (ImGui::Button("保存并选用")) save_connection();
         ImGui::SameLine();
-        if (ImGui::SmallButton("清除密钥")) {
-            if (secret_store_ && !settings_.secret_ref.empty()) {
-                (void)secret_store_->remove_detailed(settings_.secret_ref);
-            }
-            settings_.secret_ref.clear();
-            settings_.secret_endpoint.clear();
-            settings_.secret_backend.clear();
-            has_saved_key_ = false;
-            std::memset(key_buf_, 0, sizeof(key_buf_));
-            if (config_store_) {
-                try {
-                    config_store_->save(settings_);
-                    config_store_->scrub_backup_secret_ref();
-                } catch (...) {}
-            }
-            secret_status_msg_ = "已永久清除加密密钥。";
-        }
-
-        const bool llm_busy = llm_running_.load();
-        ImGui::BeginDisabled(llm_busy);
-        if (ImGui::SmallButton("测试外部连通")) start_llm_connection_test();
-        ImGui::SameLine();
-        if (ImGui::SmallButton("请求语义建议") && last_analysis_.is_object()) {
-            start_llm_semantic_advice(design, last_analysis_);
-        }
-        ImGui::EndDisabled();
-
-        std::lock_guard<std::mutex> lk(async_mutex_);
-        if (!llm_status_.empty()) ImGui::TextWrapped("%s", llm_status_.c_str());
-        if (!llm_reply_.empty()) {
-            ImGui::Separator();
-            ImGui::TextWrapped("%s", llm_reply_.c_str());
-        }
+        if (ImGui::Button("测试连接")) start_llm_connection_test();
+    } catch (const std::exception& e) {
+        secret_status_msg_ = std::string("配置未完整保存。")+e.what();
+    }
+    if (advisor && ImGui::SmallButton("请求语义建议") && last_analysis_.is_object())
+        start_llm_semantic_advice(design, last_analysis_);
+    ImGui::EndDisabled();
+    std::lock_guard<std::mutex> lock(async_mutex_);
+    if (advisor && !llm_reply_.empty()) {
+        ImGui::Separator();
+        ImGui::TextWrapped("%s",llm_reply_.c_str());
     }
 }
 

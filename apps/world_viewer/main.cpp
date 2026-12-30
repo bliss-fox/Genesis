@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "maker_desk.hpp"
 #include "document.hpp"
 #include "runtime.hpp"
 #include <windowsx.h>
@@ -9,6 +10,7 @@
 #include <iterator>
 
 namespace genesis {
+Client::~Client() = default;
 namespace {
 Client app;
 LRESULT CALLBACK window_proc(HWND h, UINT m, WPARAM w, LPARAM p) {
@@ -341,6 +343,11 @@ void Client::reset_assembly_trial() {
 
 void Client::begin_close(const char* reason) {
     if (closing_state) return;
+    mouse_look.stop();
+    voice.cancel();
+    tracing_page.desk.cancel();
+    station.cancel();
+    linkage.cancel();
     closing_state = quit = true;
     ++generation;
     record("closing_begin", {{"reason", reason}});
@@ -602,6 +609,21 @@ void Client::render_frame() {
               {"part_edit_numeric", part_edit_numeric_active()},
               {"unsaved_prompt_active", unsaved_prompt_active()},
               {"unsaved_prompt_action", unsaved_guard.pending ? guard_action_name(*unsaved_guard.pending) : ""}};
+    const auto& camera=studio_frame?workshop->camera:wi::scene::GetCamera();
+    data["camera"]={{"mouse_look",mouse_look.active},{"eye",{camera.Eye.x,camera.Eye.y,camera.Eye.z}},
+                    {"forward",{camera.At.x,camera.At.y,camera.At.z}}};
+    // Test the controls without recording questions, answers or credentials.
+    data["companion"]={{"visible",!mouse_look.active && (studio_frame?studio.companion_open:companion.open)},
+        {"pending",companion.pending()},{"messages",companion.history.size()}};
+    if (studio_frame && maker_open && maker_panel) data["workshop"]={{"scene","maker"},
+        {"surface","maker"},{"frame",int(maker_panel->cursor)},{"busy",bool(maker_panel->trial)},
+        {"selected",maker_panel->selected},{"parts",maker_panel->plan().pieces.size()},
+        {"preview_parts",maker_panel->pending?maker_panel->pending->layout.pieces.size():0},
+        {"physics",maker_panel->run.physics},{"crossings",maker_panel->run.crossings.size()}};
+    else if (studio_frame && studio.loaded()) data["workshop"]={{"scene",ui::scene_name(studio.scene())},
+        {"surface",turntable.active?"turntable":pen_tray.active?"tray":watch.active?"timer":cabinet.active?"cabinet":
+            tracing_page.active?"tracing":studio_draft?"preview":"studio"},
+        {"slot",studio.slot()},{"frame",studio.cursor},{"busy",studio.busy()},{"selected",studio.selected_part}};
     if (design && world::view_is_assembly(design)) {
         const auto topo = world::view_assembly_topology(design);
         data["instantaneous_dof"] = topo.at("instantaneous_dof");
@@ -740,20 +762,89 @@ void Client::render_frame() {
 
 LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     if (closing_state) return DefWindowProcW(h, m, w, p);
+    if (mouse_look.handle(m,w,p)) return m==WM_SETCURSOR?TRUE:0;
     if (ui_backend.is_initialized()) {
-        ui_backend.wnd_proc(h, m, w, p);
+        auto key=w;
+        // With a CJK IME, a physical letter can arrive as VK_PROCESSKEY.
+        // Only unwrap it on the canvas, never during composition in an input.
+        if (studio.open && !linkage.open && !station.open && !ui_backend.want_text_input() &&
+            (m==WM_KEYDOWN || m==WM_KEYUP)) {
+            const auto punctuation=[](WPARAM vk) {
+                return vk==VK_OEM_4 || vk==VK_OEM_6 || vk==VK_OEM_COMMA || vk==VK_OEM_PERIOD;
+            };
+            if (w==VK_PROCESSKEY) {
+                const auto raw=ImmGetVirtualKey(h);
+                if ((raw>='A' && raw<='Z') || punctuation(raw)) key=raw;
+            }
+            // ImGui identifies punctuation by scancode. Some input
+            // devices report a virtual key without its physical code.
+            if (punctuation(key) && !LOBYTE(HIWORD(p)))
+                p|=LPARAM(MapVirtualKeyW(UINT(key),MAPVK_VK_TO_VSC)&255u)<<16;
+        }
+        // Process hold/release here, before ImGui can split closely spaced
+        // events across frames. A delayed frame must never re-open input.
+        if (studio.open && !maker_open && !linkage.open && !station.open) {
+            if (!mouse_look.active && m==WM_KEYDOWN && key=='V' && !(p&(1LL<<30)) && !ui_backend.want_text_input())
+                voice_key_held=GetKeyState(VK_CONTROL)>=0 && GetKeyState(VK_MENU)>=0;
+            if (tracing_page.active) {
+                auto& input=tracing_page.input;
+                const int x=GET_X_LPARAM(p),y=GET_Y_LPARAM(p);
+                if ((m==WM_LBUTTONDOWN || m==WM_LBUTTONDBLCLK) && !(w&MK_SHIFT) && !tracing_page.scrub)
+                    input.press(x,y);
+                else if (m==WM_MOUSEMOVE && input.down() && (w&MK_LBUTTON)) input.move(x,y);
+                else if (m==WM_LBUTTONUP) input.release(x,y);
+                else if ((m==WM_CAPTURECHANGED && input.down()) || m==WM_KILLFOCUS ||
+                    m==WM_CANCELMODE || m==WM_SIZE || (m==WM_ACTIVATEAPP && !w)) input.cancel();
+            }
+            if (m==WM_LBUTTONDOWN) voice_mouse_held=true;
+            if ((m==WM_KEYUP || m==WM_SYSKEYUP) && key=='V') {
+                voice_key_held=false;
+                if (voice.keyboard()) voice.release();
+            }
+            if (m==WM_LBUTTONUP) {
+                voice_mouse_held=false;
+                if (!voice.keyboard()) voice.release();
+            }
+            if ((m==WM_KEYDOWN && key==VK_ESCAPE) || (m==WM_ACTIVATEAPP && !w) ||
+                (m==WM_CAPTURECHANGED && voice_mouse_held && !voice.keyboard()) ||
+                m==WM_KILLFOCUS || m==WM_CANCELMODE) {
+                voice_key_held=voice_mouse_held=false;
+                voice.cancel();
+            }
+        }
+        const auto handled=ui_backend.wnd_proc(h, m, key, p);
+        if (m==WM_SETCURSOR && handled) return handled;
+        // F10 otherwise arms the Windows menu loop. It would consume the
+        // next shortcut even after the workshop captured the requested frame.
+        if (studio.open && !linkage.open && !station.open && key==VK_F10 &&
+            (m==WM_SYSKEYDOWN || m==WM_SYSKEYUP)) return 0;
     }
-    if (linkage.open || station.open) {
+    if (linkage.open || station.open || studio.open) {
         // The sketch owns pointer and key gestures, including Ctrl+Z, Esc and
         // Space. Never dispatch them to the workbench behind it.
         if ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || m == WM_KEYDOWN || m == WM_KEYUP) return 0;
         if (m == WM_KILLFOCUS || m == WM_CANCELMODE) {
+            if (maker_open && maker_panel) maker_panel->release_pointer();
             linkage.drag = -1;
+            if (studio.open && !linkage.open && linkage.pen_drag) linkage.restore_marker();
             linkage.pen_drag = false;
+            if (studio_draft) {
+                if (studio_draft->mechanism.pen_drag) studio_draft->mechanism.restore_marker();
+                studio_draft->mechanism.drag=-1;
+                studio_draft->mechanism.pen_drag=false;
+            }
+            if (studio.rotor.editing()) {
+                studio.rotor.hole=-1;
+                studio.rotor.drop=false;
+                studio.rotor.seating=0;
+            } else studio.cancel_gesture();
+            if (workshop) workshop->drag={};
         }
     }
     const auto input = Clock::now();
-    if (trace && ready && (m == WM_CHAR || m == WM_IME_CHAR || m == WM_IME_STARTCOMPOSITION ||
+    // Keep prompts, IME composition and model credentials out of diagnostic traces.
+    if (trace && ready && !studio.open && !ui_backend.want_text_input() &&
+        (m == WM_CHAR || m == WM_IME_CHAR || m == WM_IME_STARTCOMPOSITION ||
                            m == WM_IME_COMPOSITION || m == WM_IME_ENDCOMPOSITION))
         record("text_message", {{"message", m}, {"value", w}, {"flags", p}});
     const POINT pos{GET_X_LPARAM(p), GET_Y_LPARAM(p)};
@@ -767,28 +858,35 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
     case WM_APP + 22:
         if (trace && ready) test_hold_first_result = false;
         return 0;
+    case WM_APP + 23:
+        if (studio.open || studio_placement) toggle_studio_screen();
+        return 0;
     case WM_CLOSE:
+        voice.cancel();
         request_close_window(h, "close");
         return 0;
     case WM_DESTROY:
         begin_close("destroy");
         return 0;
     case WM_GETMINMAXINFO:
-        reinterpret_cast<MINMAXINFO*>(p)->ptMinTrackSize = {960, 620};
+        reinterpret_cast<MINMAXINFO*>(p)->ptMinTrackSize = studio_shot.empty()?POINT{960,620}:POINT{320,240};
         return 0;
     case WM_DPICHANGED: {
         if (draft) draft->moved = input;
         auto& r = *reinterpret_cast<RECT*>(p);
         SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-        if (ready) SetWindow(h);
+        if (ui_backend.is_initialized()) SetWindow(h);
         return 0;
     }
     case WM_SIZE:
         if (draft) draft->moved = input;
-        if (ready && w != SIZE_MINIMIZED) {
+        // The window is already interactive during the six warm-up frames.
+        // Keep the swap chain and ImGui hit targets in client coordinates.
+        if (ui_backend.is_initialized() && w != SIZE_MINIMIZED) {
             SetWindow(h);
         }
         if (w == SIZE_MINIMIZED) {
+            voice.cancel();
             orbiting = panning = false;
             gizmo.reset_drag();
             cancel_edit(h, "minimize");
@@ -884,7 +982,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         if (ready && (!draft || !draft->numeric) && !creation_numeric_active() &&
             !part_edit_numeric_active() &&
             !connection_numeric_active() && !power_load_numeric_active() && !unsaved_prompt_active()) {
-            viewport.dolly(float(GET_WHEEL_DELTA_WPARAM(w)));
+            viewport.dolly(float(GET_WHEEL_DELTA_WPARAM(w))*view_settings.zoom*.01f);
         }
         break;
     }
@@ -942,7 +1040,7 @@ LRESULT Client::message(HWND h, UINT m, WPARAM w, LPARAM p) {
         else if (power_load_numeric_active()) { power_load_edit_char(wchar_t(w), LOWORD(p)); return 0; }
         break;
     case WM_KEYDOWN:
-        if (ui_backend.want_text_input() ||
+        if (mouse_look.active || ui_backend.want_text_input() ||
             ui_backend.want_capture_keyboard(w, draft || creation || part_edit_active() ||
                                                 connection_ui_active() || power_load_ui_active())) break;
         if (ready) input_key(h, w, p);
@@ -967,7 +1065,10 @@ int Client::run(HINSTANCE instance) {
     std::optional<fs::path> linkage_window_file;
     bool sketch_mode = false;
     bool station_mode = false;
+    bool workbench_mode = false;
+    bool studio_mode=false, maker_mode=false;
     bool test_no_system_cjk_font = false;
+    int shot_width=1560, shot_height=975;
     session = std::format("{}-{}", std::chrono::system_clock::now().time_since_epoch().count(),
                           GetCurrentProcessId());
     work_id = "work-" + session;
@@ -977,8 +1078,16 @@ int Client::run(HINSTANCE instance) {
     for (int i = 1; i < argc; ++i) {
         std::wstring arg(argv[i]);
         if (arg == L"--out" && i + 1 < argc) { out = fs::absolute(argv[++i]); trace = true; }
+        else if (arg == L"--studio-shot" && i+1<argc) studio_shot=fs::path(argv[++i]).string();
+        else if (arg == L"--studio") studio_mode=true;
+        else if (arg == L"--maker") maker_mode=true;
+        else if (arg == L"--shot-size" && i+2<argc) {
+            shot_width=std::stoi(argv[++i]);
+            shot_height=std::stoi(argv[++i]);
+        }
         else if (arg == L"--linkage") sketch_mode = true;
         else if (arg == L"--station") station_mode = true;
+        else if (arg == L"--workbench") workbench_mode = true;
         else if (arg == L"--window" && i + 1 < argc && !linkage_window_file)
             linkage_window_file = fs::absolute(argv[++i]);
         else if (arg == L"--verify-view" && i + 1 < argc) verify = fs::absolute(argv[++i]);
@@ -1002,9 +1111,21 @@ int Client::run(HINSTANCE instance) {
         else if (arg == L"--test-publish-abort-at" && i + 1 < argc) test_publish_abort_at = std::stoi(argv[++i]);
         else if (arg == L"--test-persist-notice") test_persist_notice = true;
         else if (!arg.starts_with(L"--")) explicit_input = fs::absolute(arg);
-        else throw std::runtime_error("Usage: Genesis.exe [--linkage | --station] [input.json] [--window window.json] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json] [--delay-result-ms N]");
+        else throw std::runtime_error("Usage: Genesis.exe [--maker | --studio | --linkage | --station | --workbench] [input.json] [--window window.json] [--out NEW_DIRECTORY] [--hz N] [--slow-ms N] [--verify-view view.json] [--delay-result-ms N]");
     }
     LocalFree(argv);
+    // Windows passes a document dropped on the executable as a lone path.
+    if (explicit_input && !studio_mode && !workbench_mode && !station_mode && !sketch_mode && verify.empty()) {
+        const auto kind=explicit_input->stem().extension();
+        const bool maker_file=_wcsicmp(kind.c_str(),L".maker")==0 || _wcsicmp(kind.c_str(),L".module")==0;
+        if (maker_file && _wcsicmp(explicit_input->extension().c_str(),L".json")==0) maker_mode=true;
+    }
+    if ((maker_mode || studio_mode) && (workbench_mode || station_mode || sketch_mode || !verify.empty() ||
+        (maker_mode && studio_mode) || (studio_mode && explicit_input) || !studio_shot.empty()))
+        throw std::invalid_argument("Use --maker [file.maker.json | file.module.json] or --studio without other workspaces");
+    if (workbench_mode && (sketch_mode || station_mode))
+        throw std::invalid_argument("--workbench requires a separate window");
+    if (workbench_mode) quick_drawing = false;
     if (linkage_window_file && !(sketch_mode && explicit_input))
         throw std::invalid_argument("--window requires --linkage and a full recorded study");
     if (!trace && (test_no_system_cjk_font || test_drag || test_build_delay_ms || test_build_fail || test_build_fail_once ||
@@ -1018,6 +1139,9 @@ int Client::run(HINSTANCE instance) {
         throw std::runtime_error("--delay-result-ms requires --out and a delay of 0..60000 ms");
     if (hz < 1 || hz > 500 || slow_ms < 0 || slow_ms > 1000)
         throw std::runtime_error("Expected --hz 1..500 and --slow-ms 0..1000");
+    if (!studio_shot.empty() && (!trace || station_mode || sketch_mode || workbench_mode || explicit_input ||
+        !verify.empty() || shot_width<640 || shot_height<400 || shot_width>3840 || shot_height>2160))
+        throw std::invalid_argument("--studio-shot needs --out, no other input, and 640x400 to 3840x2160.");
     fs::current_path(base);
     fs::create_directories(out);
     if (!fs::is_empty(out)) throw std::runtime_error("Use an empty --out directory to preserve prior evidence");
@@ -1044,8 +1168,24 @@ int Client::run(HINSTANCE instance) {
             else linkage.load(std::move(doc));
         }
         linkage.open = true;
-    } else if (explicit_input || !verify.empty()) load(explicit_input.value_or(fs::path{}));
-    else load_empty();
+    } else if ((explicit_input && !maker_mode) || !verify.empty()) load(explicit_input.value_or(fs::path{}));
+    else {
+        load_empty();
+        studio.open = !workbench_mode;
+        maker_open=studio.open && !studio_mode && (studio_shot.empty() || studio_shot.starts_with("maker"));
+        if (maker_open && explicit_input) {
+            const auto root=(trace?out:exe_dir)/"works"/"Maker";
+            const auto doc=maker::open_document(*explicit_input);
+            if (doc.value("format","")=="genesis.maker-module") {
+                maker_panel=std::make_unique<maker::Desk>(root,maker::Plan{});
+                maker_panel->place(maker::Module::read(doc));
+            } else maker_panel=std::make_unique<maker::Desk>(root,maker::Plan::read(doc));
+        }
+        if (studio.open) {
+            linkage.load(ui::blank_studio_sketch().document());
+            linkage.grid=1;
+        }
+    }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     WNDCLASSW wc{};
     wc.hInstance = instance;
@@ -1055,6 +1195,7 @@ int Client::run(HINSTANCE instance) {
     RegisterClassW(&wc);
     int width = std::min(1560, GetSystemMetrics(SM_CXSCREEN) * 4 / 5);
     RECT r{0, 0, width, width * 5 / 8};
+    if (!studio_shot.empty()) r={0,0,shot_width,shot_height};
     AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForSystem());
     const wchar_t* title = sample_mode
         ? L"Genesis CAD/CAE  ·  示例  |  Wicked Engine DX12"
@@ -1083,12 +1224,23 @@ int Client::run(HINSTANCE instance) {
         throw std::runtime_error("Failed to initialize Dear ImGui / ImPlot DX12 UI backend");
     }
     stage4_ui.init();
+    try {
+        view_settings_path=(trace?out/"settings":ai::default_config_dir())/"view.json";
+        view_settings=ui::ViewSettings::load(view_settings_path);
+    } catch (const std::exception&) {
+        settings_warning="无法读取本机设置，已使用默认值。";
+    }
     viewport.initialize(path, design, sample_mode);
     ActivatePath(&path);
-    ShowWindow(h, SW_SHOWNORMAL);
+    if (studio_shot.empty()) ShowWindow(h, SW_SHOWNORMAL);
+    else {
+        alwaysactive=true;
+        prepare_studio_shot();
+    }
     timeBeginPeriod(1);
     auto next = Clock::now();
     int warmup = 0;
+    bool shot_failed=false;
     while (!quit) {
         deadline = next;
         pump_begin = Clock::now();
@@ -1099,7 +1251,8 @@ int Client::run(HINSTANCE instance) {
         while (!quit && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (quit) break; // PeekMessage can dispatch a synchronous close.
             if (msg.message == WM_QUIT) { begin_close("quit"); break; }
-            if (trace && ready && msg.hwnd == h && (msg.message == WM_KEYDOWN || msg.message == WM_KEYUP))
+            if (trace && ready && !studio.open && !ui_backend.want_text_input() &&
+                msg.hwnd == h && (msg.message == WM_KEYDOWN || msg.message == WM_KEYUP))
                 record("key_message", {{"message", msg.message}, {"vk", msg.wParam},
                     {"scan", (msg.lParam >> 16) & 0xff}, {"count", LOWORD(msg.lParam)},
                     {"repeat", msg.message == WM_KEYDOWN && bool(msg.lParam & (1LL << 30))},
@@ -1127,6 +1280,33 @@ int Client::run(HINSTANCE instance) {
         if (quit) break;
         if (IsIconic(h)) { WaitMessage(); continue; }
         render_frame();
+        if (studio_shot.empty() && photo.IsValid()) archive_studio_frame();
+        if (!studio_shot.empty()) {
+            if (photo.IsValid() && studio_shot.ends_with(".album") && !gallery.test_ready) {
+                const bool variation=studio_shot.find(".pair")!=std::string::npos &&
+                    studio.album_parent(linkage).empty();
+                if (archive_studio_frame()) {
+                    shot_warmup=0;
+                    if (variation) {
+                        auto pens=studio.pens();
+                        pens.reach=.432;
+                        pens.phase_deg=67;
+                        pens.palette=(pens.palette+1)%int(ui::rose_colors.size());
+                        studio.set_pens(pens);
+                    } else {
+                        studio.clean_view=false;
+                        gallery.requested=gallery.test_ready=true;
+                    }
+                } else studio.error="Could not save album entry";
+            } else if (photo.IsValid()) {
+                shot_failed=!finish_studio_shot();
+                begin_close("studio_shot");
+            } else if (!studio.error.empty() || elapsed_ms(Clock::now())>90000) {
+                record("studio_shot_failed",{{"reason",studio.error.empty()?"timeout":studio.error}});
+                shot_failed=true;
+                begin_close("studio_shot_failed");
+            }
+        }
         if (++warmup == 6) {
             ready = true;
             const double startup_ms = std::chrono::duration<double, std::milli>(
@@ -1159,15 +1339,20 @@ int Client::run(HINSTANCE instance) {
     log.close();
     ready = false;
     timeEndPeriod(1);
+    maker_panel.reset();
     station.job.reset();
     linkage.job.reset();
+    studio.stop();
+    tracing_page.desk.stop();
+    companion.clear();
+    planner.stop();
     for (auto& sheet : handoff_comparison.sheets) sheet.comparison.reset();
     stage4_ui.shutdown();
     graphicsDevice->WaitForGPU();
     ui_backend.shutdown();
     wi::jobsystem::ShutDown();
     DestroyWindow(h);
-    return design ? 0 : 1;
+    return design && !shot_failed ? 0 : 1;
 }
 } // namespace genesis
 

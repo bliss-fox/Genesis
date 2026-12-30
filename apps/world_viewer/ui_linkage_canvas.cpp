@@ -210,7 +210,11 @@ struct Canvas {
             p.normal = std::clamp(((xy[1]-a[1])*dx-(xy[0]-a[0])*dy)/std::hypot(dx,dy), -10000., 10000.);
             p.retrace();
         }
-        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) p.pen_drag = false;
+        if (p.pen_drag && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            p.pen_drag=false;
+            if (p.sketch.marker && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+                p.set_marker({p.bar,p.fraction,p.normal});
+        }
     }
 
     void edit(bool hover, int hit, Point target) const {
@@ -232,6 +236,7 @@ struct Canvas {
         if (click) {
             if (p.drawing) p.connect(target,hit);
             else {
+                p.selected_bar=-1;
                 p.selected = p.drag = hit;
                 if (hit >= 0) {
                     p.drag_to = p.sketch.points[hit];

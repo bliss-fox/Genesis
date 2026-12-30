@@ -58,6 +58,7 @@ struct StationPanel {
     void seek(std::int64_t us);
     void tick(double seconds);
     const Json& current() const;
+    std::string outcome() const;
     const world::StationTrial& trial() const;
     Json selection() const;
 };

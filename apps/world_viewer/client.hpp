@@ -5,6 +5,7 @@
 #include "part_edit.hpp"
 #include "connection_edit.hpp"
 #include "power_load.hpp"
+#include "drive_load_draft.hpp"
 #include "event_journal.hpp"
 #include "imgui_backend.hpp"
 #include "ui_gizmo.hpp"
@@ -12,6 +13,11 @@
 #include "ui_stage4.hpp"
 #include "ui_handoff.hpp"
 #include "ui_linkage.hpp"
+#include "studio_actions.hpp"
+#include "studio_companion.hpp"
+#include "studio_tracing.hpp"
+#include "studio_voice.hpp"
+#include "studio_world.hpp"
 #include "ui_station.hpp"
 #include <map>
 #include <unordered_map>
@@ -50,6 +56,7 @@ class Client final : public wi::Application {
     std::optional<PartEditDraft> part_edit;
     std::optional<ConnectionUi> conn_ui;
     std::optional<PowerLoadUi> power_load_ui;
+    DriveLoadDraft drive_load_draft;
     UnsavedGuard unsaved_guard;
     ui::ImGuiWickedBackend ui_backend;
     ui::GizmoState gizmo;
@@ -57,7 +64,203 @@ class Client final : public wi::Application {
     ui::HandoffPanel handoff;
     ui::ComparisonWindow handoff_comparison;
     ui::HandoffCopy pending_copy;
+    struct StudioCopy {
+        world::View view;
+        ui::Scene scene{};
+    } pending_studio_copy;
     ui::LinkagePanel linkage;
+    ui::Studio studio;
+    bool maker_open{};
+    std::unique_ptr<maker::Desk> maker_panel;
+    void open_maker();
+    void draw_maker();
+    bool confirm_maker_inputs();
+    ui::Companion companion;
+    void toggle_companion();
+    void draw_companion(const json* bill=nullptr,const ui::CompanionGuide* subview=nullptr);
+    void subview_companion();
+    void companion_tools(const json* bill=nullptr);
+    void preview_companion(const std::string& text,bool allow_model=true);
+    ui::ViewSettings view_settings;
+    fs::path view_settings_path;
+    std::string settings_warning;
+    bool request_settings{},request_look{};
+    struct MouseLook {
+        bool active{},relative{};
+        HWND owner{};
+        POINT origin{},center{};
+        float dx{},dy{};
+        bool start(HWND target);
+        void stop();
+        bool handle(UINT message,WPARAM key,LPARAM param);
+        ui::LookMotion sample(const ui::ViewSettings& settings);
+    } mouse_look;
+    void save_view_settings();
+    void draw_view_settings(bool allow_look);
+    std::optional<ui::LookMotion> navigate_view(bool available);
+    std::unique_ptr<ui::space::Workshop> workshop;
+    bool studio_frame{};
+    // Optional DX12 acceptance run. Empty in interactive sessions.
+    std::string studio_shot;
+    int shot_warmup{};
+    wi::graphics::Texture photo;
+    bool take_photo{};
+    bool photo_requested{};
+    bool opening_drawing{};
+    struct TracingPage {
+        ui::TracingDesk desk;
+        ui::Studio stand;
+        ui::AlbumCamera prior;
+        ui::PencilInput input;
+        std::vector<std::pair<ui::PencilLine,bool>> history;
+        std::vector<ui::Proof> proofs;
+        ui::Proof showing,current;
+        ui::PencilGuide opened;
+        double progress{},since{},appeared{},turn{};
+        bool native_direction{},compare_current{};
+        bool active{},pinned{},scrub{},roll{},demo{};
+        std::string notice;
+    } tracing_page;
+    void open_tracing();
+    void compare_tracing();
+    void draw_tracing();
+    void ink_pad(ui::PencilLine line,bool example=false,bool remember=true);
+    bool archive_studio_frame();
+    void save_notice(std::string message,bool failed=false);
+    void draw_save_notice();
+    std::string save_feedback;
+    double save_feedback_until{};
+    bool save_failed{};
+    std::array<wi::Resource,ui::scene_count> studio_stills;
+    void draw_studio_shelf();
+    ui::space::Turntable turntable;
+    void draw_turntable();
+    ui::space::PenTray pen_tray;
+    void open_pen_tray();
+    bool prepare_sample();
+    void mount_pen_pair(int teeth,int direction,bool has_sample);
+    void draw_pen_tray();
+    ui::Chronograph watch;
+    void open_chronograph();
+    void draw_chronograph();
+    bool request_grid{};
+    struct Gallery {
+        std::vector<fs::path> folders;
+        std::map<int,wi::Resource> previews;
+        struct Card {
+            std::optional<ui::AlbumView> view;
+            std::string title,detail,time,error;
+        };
+        std::map<int,Card> cards;
+        int index{},reference=-1;
+        float split=.5f;
+        bool side_by_side{},aligned{};
+        wi::Resource cover;
+        void scan(const fs::path& root);
+        const Card& describe(int id);
+        const wi::graphics::Texture* texture(int id);
+        int source(int id);
+        void preview(float size,float top,float width,float height);
+        std::unique_ptr<ui::AlbumDrawing> pending;
+        std::unique_ptr<ui::AlbumStudy> experiment;
+        bool loading() const { return pending || experiment; }
+        struct Page {
+            std::optional<ui::DraftPage> draft;
+            std::optional<ui::TrainPlan> train;
+            std::optional<ui::BirdDrawing> bird;
+            std::optional<ui::RoseRecipe> rose;
+            std::optional<ui::LinkageSketch> sketch;
+            bool example{};
+            std::string detail,error;
+            void draw(ImVec2 origin,ImVec2 end) const;
+        };
+        std::vector<fs::path> pages;
+        std::map<int,Page> loaded;
+        const Page& describe_draft(int id);
+        bool requested{},test_ready{},drafts{};
+        int page{};
+        std::string diagnostic;
+    } gallery;
+    struct Cabinet {
+        bool active{},request{},turning{},clean{},holding{},from_desk{};
+        struct Piece {
+            int index=-1;
+            std::vector<uint32_t> design;
+            std::string label,time;
+            std::string specimen;
+            bool live() const {return index<0 && specimen.empty();}
+        };
+        std::vector<Piece> pieces;
+        ui::space::JewelPose pose,begin;
+        int selection{},loaded=-1;
+        double since{};
+        float closeup{};
+        std::string error;
+    } cabinet;
+    std::string desk_piece;
+    static std::vector<uint32_t> enamel_file(const fs::path& folder);
+    static std::vector<uint32_t> enamel_pixels(const fs::path& folder);
+    void set_desk_example();
+    void open_cabinet();
+    void draw_cabinet();
+    static std::string studio_stamp();
+    void store_draft(ui::Scene scene,const std::string& stamp,bool preview=false);
+    void save_draft();
+    bool confirm_studio_inputs(std::optional<ui::Scene> target={});
+    bool open_draft(const ui::DraftPage& draft);
+    bool draw_notebook(float width,float height);
+    bool adopt_studio_version(ui::AlbumStudy& study);
+    std::unique_ptr<ui::AlbumStudy> pending_recipe;
+    std::string pending_error;
+    void draw_pending_recipe();
+    void draw_studio_gallery();
+    bool open_studio_recipe(const fs::path& recipe_file,std::optional<ui::AlbumView> view={},bool from_gallery=false);
+    void capture_studio_frame();
+    void prepare_studio_shot();
+    bool finish_studio_shot();
+    bool save_frame(const fs::path& destination);
+    void Update(float dt) override;
+    void grow_studio(int pin=-1);
+    ui::StudioPlanner planner;
+    ui::VoiceSession voice;
+    std::string spoken_command;
+    bool voice_key_held{},voice_mouse_held{},voice_confirmation{};
+    void voice_input(bool key,bool pointer);
+    bool allow_voice_confirmation();
+    ui::StudioQueue studio_queue;
+    ui::ActionTarget command_target;
+    struct StudioPreview {
+        ui::Studio scene;
+        ui::LinkagePanel mechanism;
+        ui::LinkageSketch seed;
+        ui::AlbumCamera prior_camera;
+        bool extending{},placed{};
+    };
+    std::optional<StudioPreview> studio_draft;
+    std::array<std::optional<ui::Studio::Bookmark>,ui::scene_count> bookmarks;
+    void park_studio();
+    void draw_studio_extension();
+    void wing_route();
+    void open_multicrank(int preset);
+    bool studio_online{}, studio_planning{}, studio_model_config{}, studio_compose{};
+    std::optional<WINDOWPLACEMENT> studio_placement;
+    LONG_PTR studio_style{};
+    double studio_feedback_until{};
+    std::string studio_last_feedback;
+    void open_studio();
+    void toggle_studio_screen();
+    void draw_studio();
+    void draw_studio_dialogs();
+    void draw_model_dialog();
+    void draw_studio_preview();
+    bool confirm_preview_replace();
+    void studio_submit();
+    void studio_execute(ui::StudioAction command);
+    void studio_scene(ui::Scene scene,bool resume=true);
+    bool studio_replace(ui::LinkagePanel&& next);
+    void save_studio_question();
+    bool save_rose_recipe();
+
     ui::StationPanel station;
     void open_station();
     void draw_station();
@@ -68,13 +271,14 @@ class Client final : public wi::Application {
     bool save_station();
     bool confirm_station_replace();
     bool station_export(const json& doc, const wchar_t* name);
-    json station_source() const;
+    ui::WorkshopSource station_origin;
     bool quick_drawing = true;
     bool draw_first_sheet();
     void open_linkage();
     bool load_linkage_file(const fs::path& source);
+    bool load_linkage_document(nlohmann::json doc);
     void draw_linkage();
-    bool save_linkage_sketch();
+    bool save_linkage_sketch(ui::LinkagePanel* preview=nullptr);
     bool confirm_linkage_replace();
     void draw_handoff_comparison();
     void draw_handoff_review(const AssemblyTrial& trial, std::optional<size_t>& seek);
@@ -325,6 +529,7 @@ class Client final : public wi::Application {
     float ui_scale() const;
     void Compose(wi::graphics::CommandList cmd) override;
 public:
+    ~Client();
     int run(HINSTANCE instance);
     LRESULT message(HWND h, UINT m, WPARAM w, LPARAM p);
 };

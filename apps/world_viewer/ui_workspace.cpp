@@ -296,6 +296,7 @@ void Client::draw_menu_and_toolbar() {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("建模")) {
+            if (ImGui::MenuItem("创作画布")) open_studio();
             if (ImGui::MenuItem("画连杆...")) open_linkage();
             ImGui::Separator();
             if (ImGui::MenuItem("新建方块 (60×40×20 mm)")) add_quick_primitive("box");
@@ -353,6 +354,10 @@ void Client::draw_menu_and_toolbar() {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("视图")) {
+            if (ImGui::MenuItem("视角与操作设置","F1")) request_settings=true;
+            if (ImGui::MenuItem("鼠标跟随","F2")) request_look=true;
+            if (ImGui::MenuItem("创作伙伴 · 小齿","F3",companion.open)) toggle_companion();
+            ImGui::Separator();
             ImGui::MenuItem("空白时直接画连杆",nullptr,&quick_drawing);
             if (ImGui::MenuItem("正视图", "1")) viewport.reset(true);
             if (ImGui::MenuItem("等轴默认视角", "Home")) viewport.reset(false);
@@ -729,7 +734,7 @@ void Client::draw_right_inspector() {
     }
 
     // A transaction can publish a new view during this draw. Keep borrowed JSON alive.
-    [[maybe_unused]] const world::View inspected = design;
+    const world::View inspected = design;
     if (ImGui::BeginTabBar("##InspectorTabs")) {
         const int requested_tab = std::exchange(inspector_tab, -1);
         // =========================================================================
@@ -1119,7 +1124,7 @@ void Client::draw_right_inspector() {
             if (!world::view_is_assembly(design)) {
                 ImGui::TextDisabled("请先进入多零件装配（≥2 个零件）以配置动力、弹簧、传动与碰撞接触。");
             } else {
-                const auto& vdata = world::view_data(design);
+                const auto& vdata = world::view_data(inspected);
                 const auto& d_obj = vdata.at("design");
                 const auto& sim_obj = vdata.at("simulation");
                 const auto pids = world::view_part_ids(design);
@@ -1144,91 +1149,70 @@ void Client::draw_right_inspector() {
                     if (drivable_cids.empty()) {
                         ImGui::TextDisabled("暂无可驱动连接副（需旋转副 / 滑移副 / 圆柱副）。");
                     } else {
-                        static int drv_c_idx = 0, drv_mode = 0, drv_dir = 1;
-                        static double drv_val = 0.20, drv_stall = 0.50, drv_nl_rpm = 120.0, drv_cutoff = 0.0;
-                        static bool drv_en = true, drv_use_cut = false;
-                        static int ld_c_idx = 0;
-                        static double ld_damp = 0.05;
-                        static bool ld_en = false;
-
-                        drv_c_idx = std::clamp(drv_c_idx, 0, static_cast<int>(drivable_cids.size()) - 1);
-                        ld_c_idx = std::clamp(ld_c_idx, 0, static_cast<int>(drivable_cids.size()) - 1);
-                        const bool is_lin = (drivable_types[static_cast<size_t>(drv_c_idx)] == "prismatic");
-
-                        ImGui::Checkbox("启用主驱动", &drv_en);
-                        if (drv_en) {
-                            if (ImGui::BeginCombo("驱动连接副", drivable_cids[static_cast<size_t>(drv_c_idx)].c_str())) {
-                                for (int i = 0; i < static_cast<int>(drivable_cids.size()); ++i) {
-                                    if (ImGui::Selectable(drivable_cids[static_cast<size_t>(i)].c_str(), i == drv_c_idx)) drv_c_idx = i;
-                                }
+                        auto& form = drive_load_draft;
+                        form.sync(inspected,drivable_cids.front());
+                        const auto connection = [&](const char* label, std::string& selected) {
+                            ImGui::SetNextItemWidth(-1);
+                            if (ImGui::BeginCombo(label,selected.c_str())) {
+                                for (const auto& id : drivable_cids)
+                                    if (ImGui::Selectable(id.c_str(),selected == id)) selected = id;
                                 ImGui::EndCombo();
                             }
-                            if (is_lin) {
-                                ImGui::InputDouble("驱动推力 F (N)", &drv_val, 0.5, 2.0, "%.3f");
-                            } else {
-                                static constexpr const char* kDrvModes[] = {"恒定转矩 (N·m)", "直流电机特性 (堵转转矩 + 空载转速)"};
-                                ImGui::Combo("驱动模式", &drv_mode, kDrvModes, 2);
-                                if (drv_mode == 0) {
-                                    ImGui::InputDouble("额定转矩 τ (N·m)", &drv_val, 0.05, 0.2, "%.4f");
-                                } else {
-                                    ImGui::InputDouble("堵转转矩 (N·m)", &drv_stall, 0.05, 0.2, "%.4f");
-                                    ImGui::InputDouble("空载转速 (RPM)", &drv_nl_rpm, 10.0, 50.0, "%.1f");
-                                }
-                            }
-                            ImGui::RadioButton("正向 (+1)", &drv_dir, 1); ImGui::SameLine();
-                            ImGui::RadioButton("反向 (-1)", &drv_dir, -1);
-                            ImGui::Checkbox("定时断电 cutoff_time_s", &drv_use_cut);
-                            if (drv_use_cut) ImGui::InputDouble("断电时刻 (s)", &drv_cutoff, 0.1, 0.5, "%.3f");
-                        }
+                            const auto it = std::find(drivable_cids.begin(),drivable_cids.end(),selected);
+                            return it == drivable_cids.end() ? std::string{} :
+                                drivable_types[static_cast<size_t>(it-drivable_cids.begin())];
+                        };
+                        const auto number = [](const char* title, double& value, double step) {
+                            ImGui::TextUnformatted(title);
+                            ImGui::PushID(title);
+                            ImGui::SetNextItemWidth(-1);
+                            ImGui::InputDouble("##value", &value, step, 10*step, "%.6g");
+                            ImGui::PopID();
+                        };
 
+                        ImGui::Checkbox("启用主驱动", &form.drive);
+                        if (form.drive) {
+                            const auto type = connection("##drive", form.input);
+                            if (type == "cylindrical") ImGui::Checkbox("轴向推力", &form.axial);
+                            else form.axial = type == "prismatic";
+                            if (form.axial) {
+                                number("推力 (N)",form.force_n,.5);
+                            } else {
+                                static constexpr const char* modes[] = {"恒定转矩","直流电机特性","原有转矩曲线"};
+                                ImGui::SetNextItemWidth(-1);
+                                ImGui::Combo("##driveMode",&form.mode,modes,form.curve.is_null() ? 2 : 3);
+                                if (form.mode == 0) number("额定转矩 (N·m)",form.torque_nm,.05);
+                                else if (form.mode == 1) {
+                                    number("堵转转矩 (N·m)",form.stall_nm,.05);
+                                    number("空载转速 (rpm)",form.free_rpm,10);
+                                } else ImGui::TextDisabled("保留曲线的 %zu 个采样点",form.curve.size());
+                            }
+                            ImGui::RadioButton("正向 (+1)",&form.direction,1); ImGui::SameLine();
+                            ImGui::RadioButton("反向 (-1)",&form.direction,-1);
+                            ImGui::Checkbox("定时断电",&form.cutoff);
+                            if (form.cutoff) number("断电时刻 (s)",form.cutoff_s,.01);
+                            if (d_obj.contains("controller") && d_obj.at("controller").is_object())
+                                ImGui::TextWrapped("控制器可在试算中切换驱动输出。");
+                        }
                         ImGui::Separator();
-                        ImGui::Checkbox("启用粘性阻尼负载", &ld_en);
-                        if (ld_en) {
-                            if (ImGui::BeginCombo("负载连接副", drivable_cids[static_cast<size_t>(ld_c_idx)].c_str())) {
-                                for (int i = 0; i < static_cast<int>(drivable_cids.size()); ++i) {
-                                    if (ImGui::Selectable(drivable_cids[static_cast<size_t>(i)].c_str(), i == ld_c_idx)) ld_c_idx = i;
-                                }
-                                ImGui::EndCombo();
-                            }
-                            const bool ld_lin = (drivable_types[static_cast<size_t>(ld_c_idx)] == "prismatic");
-                            ImGui::InputDouble(ld_lin ? "线阻尼 (N·s/m)" : "角阻尼 (N·m·s/rad)", &ld_damp, 0.01, 0.1, "%.4f");
-                        }
-
-                        if (ImGui::Button("应用驱动与负载", ImVec2(-1.0f, 0.0f))) {
-                            json patch = json::object();
-                            if (drv_en) {
-                                json d{
-                                    {"connection_id", drivable_cids[static_cast<size_t>(drv_c_idx)]},
-                                    {"direction", drv_dir},
-                                    {"enabled", true},
-                                    {"cutoff_time_s", drv_use_cut ? json(std::max(0.001, drv_cutoff)) : json(nullptr)}
-                                };
-                                if (is_lin) {
-                                    d["force_n"] = std::max(1e-4, drv_val);
-                                } else if (drv_mode == 1) {
-                                    d["stall_torque_nm"] = std::max(1e-4, drv_stall);
-                                    d["no_load_rpm"] = std::max(0.1, drv_nl_rpm);
-                                } else {
-                                    d["torque_nm"] = std::max(1e-4, drv_val);
-                                }
-                                patch["drive"] = std::move(d);
+                        ImGui::Checkbox("启用粘性阻尼负载",&form.load);
+                        if (form.load) {
+                            const auto type = connection("##load",form.output);
+                            if (type == "cylindrical") {
+                                int axes = form.axial_load ? (form.rotary_load ? 2 : 1) : 0;
+                                ImGui::SetNextItemWidth(-1);
+                                ImGui::Combo("##loadAxes",&axes,"旋转\0轴向\0旋转与轴向\0");
+                                form.axial_load = axes != 0;
+                                form.rotary_load = axes != 1;
                             } else {
-                                patch["drive"] = nullptr;
+                                form.axial_load = type == "prismatic";
+                                form.rotary_load = !form.axial_load;
                             }
-                            if (ld_en) {
-                                const bool ld_lin = (drivable_types[static_cast<size_t>(ld_c_idx)] == "prismatic");
-                                json l{
-                                    {"connection_id", drivable_cids[static_cast<size_t>(ld_c_idx)]},
-                                    {"enabled", true}
-                                };
-                                if (ld_lin) l["damping_n_s_per_m"] = std::max(1e-5, ld_damp);
-                                else l["damping_nm_s_per_rad"] = std::max(1e-5, ld_damp);
-                                patch["load"] = std::move(l);
-                            } else {
-                                patch["load"] = nullptr;
-                            }
-                            apply_assembly_physics_patch(patch, "set_drive_load");
+                            if (form.axial_load) number("线阻尼 (N·s/m)",form.linear_damping,.01);
+                            if (form.rotary_load) number("角阻尼 (N·m·s/rad)",form.angular_damping,.001);
                         }
+                        if (ImGui::Button("应用驱动与负载",ImVec2(-1,0)))
+                            apply_assembly_physics_patch(form.patch(),"set_drive_load");
                     }
                 }
 
@@ -1521,9 +1505,87 @@ void Client::draw_unsaved_modal() {
     ImGui::End();
 }
 
+// Resolve the current input, recorded sample and world transforms before
+// Wicked updates its scene. Compose then submits precisely that frame's HUD.
+void Client::Update(float dt) {
+    studio_frame=ui_backend.is_initialized() && studio.open && !station.open && !linkage.open;
+    if (studio_frame) {
+        if (!workshop) {
+            workshop=std::make_unique<ui::space::Workshop>(view_settings);
+            if (studio_shot.empty() || !studio.clean_view) set_desk_example();
+        }
+        if (path.scene!=&workshop->world) {
+            workshop->bench_samples=path.getMSAASampleCount();
+            workshop->bench_resolution=path.resolutionScale;
+            workshop->bench_power=path.getAOPower();
+            workshop->bench_ao=path.getAORange();
+            workshop->bench_exposure=path.getExposure();
+            workshop->prior_bloom=path.getBloomEnabled();
+            workshop->prior_threshold=path.getBloomThreshold();
+            workshop->prior_contact=wi::renderer::GetScreenSpaceShadowsEnabled();
+            // Studio reassigns pooled entities when props disappear, e.g. for
+            // a clean photo. A slot's old occlusion query belongs to another mesh.
+            workshop->prior_occlusion=path.getOcclusionCullingEnabled();
+            path.setOcclusionCullingEnabled(false);
+            workshop->prior_shadow_range=path.getScreenSpaceShadowRange();
+            path.scene=&workshop->world;
+            path.camera=&workshop->camera;
+            path.setAORange(.53f);
+            path.setAOPower(1.84f);
+            path.setExposure(.9f);
+            path.setBloomThreshold(5.5f);
+            path.setBloomEnabled(true);
+            wi::renderer::SetScreenSpaceShadowsEnabled(true);
+            path.setScreenSpaceShadowRange(.192f);
+            path.setDepthOfFieldEnabled(true);
+        }
+        // Resolve color and depth from the same samples. Wicked's depth of
+        // field can spread a partially covered MSAA pixel across the sky.
+        // Supersample only the scene and leave the HUD at native resolution.
+        const auto pixels=uint64_t(canvas.GetPhysicalWidth())*canvas.GetPhysicalHeight();
+        path.resolutionScale=pixels<=1382400?2.f:pixels<=2376000?1.5f:pixels<=3456000?1.25f:1.f;
+        path.setMSAASampleCount(1u);
+        viewport.clear_overlays();
+        live_conn_markers_px.clear();
+        auto& io=ImGui::GetIO();
+        const auto base=io.Fonts->Fonts.front()->FontSize;
+        const auto fitting=std::min(canvas.GetPhysicalWidth()/74.f,canvas.GetPhysicalHeight()/46.f);
+        io.FontGlobalScale=maker_open?std::clamp(std::round(fitting),14.f,28.f)/base:
+            std::clamp(std::round(canvas.GetPhysicalHeight()/68.f)/base,1.f,1.38f);
+        ui_backend.new_frame(float(canvas.GetPhysicalWidth()),float(canvas.GetPhysicalHeight()));
+        draw_studio();
+    } else if (workshop && path.scene==&workshop->world) {
+        mouse_look.stop();
+        if (ui_backend.is_initialized()) ImGui::GetIO().FontGlobalScale=1.f;
+        path.scene=&wi::scene::GetScene();
+        path.camera=&wi::scene::GetCamera();
+        path.camera->width=float(canvas.GetPhysicalWidth());
+        path.camera->height=float(canvas.GetPhysicalHeight());
+        path.camera->UpdateCamera();
+        path.camera->SetDirty();
+        path.setAORange(workshop->bench_ao);
+        path.setAOPower(workshop->bench_power);
+        path.setExposure(workshop->bench_exposure);
+        path.setBloomThreshold(workshop->prior_threshold);
+        path.setBloomEnabled(workshop->prior_bloom);
+        wi::renderer::SetScreenSpaceShadowsEnabled(workshop->prior_contact);
+        path.setOcclusionCullingEnabled(workshop->prior_occlusion);
+        path.setScreenSpaceShadowRange(workshop->prior_shadow_range);
+        path.setMSAASampleCount(workshop->bench_samples);
+        path.resolutionScale=workshop->bench_resolution;
+        path.setDepthOfFieldEnabled(false);
+    }
+    wi::Application::Update(dt);
+}
+
 void Client::Compose(wi::graphics::CommandList cmd) {
     wi::Application::Compose(cmd);
     if (!ui_backend.is_initialized()) return;
+    if (studio_frame) {
+        ui_backend.render(cmd);
+        if (take_photo) capture_studio_frame();
+        return;
+    }
 
     viewport.clear_overlays();
     live_conn_markers_px.clear();
@@ -1535,13 +1597,17 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     ui_backend.new_frame(phys_w, phys_h);
 
     if (station.open) {
+        mouse_look.stop();
         draw_station();
+        companion_tools();
         ui_backend.render(cmd);
         return;
     }
 
     if (linkage.open) {
+        mouse_look.stop();
         draw_linkage();
+        companion_tools();
         ui_backend.render(cmd);
         return;
     }
@@ -1549,12 +1615,19 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     // 1. Top MainMenuBar + Compact CAD/CAE Action Toolbar
     draw_menu_and_toolbar();
     if (draw_first_sheet()) {
+        (void)navigate_view(false);
+        companion_tools();
+        draw_view_settings(false);
         draw_handoff_comparison();
         draw_unsaved_modal();
         ui_backend.render(cmd);
         return;
     }
 
+    const bool free_view=!camera_dragging() && !gizmo.dragging && !grabbed && !draft && !creation &&
+        !part_edit && !connection_editing_active() && !power_load_numeric_active() && !unsaved_prompt_active();
+    if (const auto step=navigate_view(free_view)) viewport.navigate(*step);
+    draw_view_settings(free_view);
     // 2. Global Transparent DockSpace beneath the toolbar so the live 3D DX12 viewport shines through!
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float toolbar_h = ImGui::GetFrameHeightWithSpacing() + 8.0f;
@@ -1571,12 +1644,19 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     ImGui::Begin("##GenesisDockHost", nullptr, host_flags);
     ImGui::PopStyleVar(3);
     const ImGuiID dockspace_id = ImGui::GetID("GenesisMainDockSpace");
+    // On the host's first frame the central node still spans undocked
+    // panels. Use its final bounds on the following frame.
+    const bool dock_ready=dock_layout_built && !ImGui::IsWindowAppearing();
     if (!dock_layout_built) {
         build_default_dock_layout(dockspace_id);
         dock_layout_built = true;
     }
     ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_PassthruCentralNode);
     ImGui::End();
+    if (const auto* center=ImGui::DockBuilderGetCentralNode(dockspace_id); dock_ready && center && center->IsEmpty()) {
+        const auto area=center->Rect();
+        viewport.fit_dock(area.Min.x,area.Min.y,area.GetWidth(),area.GetHeight());
+    }
 
     // 3. Docked CAD/CAE Panels
     const auto outlined = design;
@@ -1696,6 +1776,7 @@ void Client::Compose(wi::graphics::CommandList cmd) {
     }
 
     // 6. Modal / Contextual Overlays
+    companion_tools(&bom);
     draw_sketch_overlay();
     draw_handoff_comparison();
     draw_unsaved_modal();

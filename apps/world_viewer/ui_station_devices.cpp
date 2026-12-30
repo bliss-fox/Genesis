@@ -48,9 +48,11 @@ void Client::draw_station_devices() {
             if (const auto file = choose_handoff_file(false,L"",L"选择独立设备文件"))
                 station_branch("install",world::parse_strict_json(world::read_document(*file)),"装入另一件设备");
         }
-        if ((linkage.open && linkage.prepared) || (!linkage.open && design && world::view_is_assembly(design))) {
-            if (ImGui::Button(linkage.open?"换成当前草图":"换成当前装配"))
-                station_branch("source",station_source(),"换用本机原稿");
+        if (station_origin.view) {
+            const auto title="另试一行   "+station_origin.title;
+            if (ImGui::Button(title.c_str()))
+                station_branch("source",station_origin.input,"换用 "+station_origin.title);
+            help("保留接收条件，使用进入工位时的机构和试验输入。");
         }
         if (ImGui::Button("另存来源")) station_export(trial.source,L"来源.json");
         ImGui::SameLine();

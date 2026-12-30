@@ -40,10 +40,12 @@ private:
     void apply_cad_theme(float dpi_scale);
 
     bool initialized_ = false;
+    bool clear_keys_before_frame_ = false;
     HWND hwnd_ = nullptr;
     wi::graphics::GraphicsDevice* device_ = nullptr;
     const char* font_source_ = "";
     ImVector<ImWchar> glyph_ranges_; // ImGui retains the range data with its font configuration.
+    ImVector<ImWchar> heading_ranges_;
     wi::graphics::Shader vs_;
     wi::graphics::Shader ps_;
     wi::graphics::InputLayout input_layout_;

@@ -73,6 +73,13 @@ void Client::toggle_power_load_panel() {
         close_connection_panel("switch_power_load");
     }
 
+    const auto cur_drive = world::view_drive(design);
+    const auto cur_load = world::view_load(design);
+    if ((cur_drive.is_object() && !cur_drive.contains("torque_nm")) || cur_load.contains("damping_n_s_per_m")) {
+        inspector_tab = 2;
+        show_notice("请在动力页编辑当前驱动与负载。", 2400);
+        return;
+    }
     const auto rev_ids = valid_revolute_connection_ids(design);
     if (rev_ids.empty()) {
         const std::string msg = "当前没有有效旋转副，无法配置输入轴或输出轴（请先按 J 建立有效旋转副）";
@@ -86,7 +93,6 @@ void Client::toggle_power_load_panel() {
     ui.drive_conn_id = rev_ids.front();
     ui.load_conn_id = rev_ids.size() >= 2 ? rev_ids.back() : rev_ids.front();
 
-    const json cur_drive = world::view_drive(design);
     if (cur_drive.is_object()) {
         ui.drive_configured = true;
         ui.drive_conn_id = cur_drive.at("connection_id").get<std::string>();
@@ -98,7 +104,6 @@ void Client::toggle_power_load_panel() {
             ui.drive_cutoff_s = cur_drive.at("cutoff_time_s").get<double>();
         }
     }
-    const json cur_load = world::view_load(design);
     if (cur_load.is_object()) {
         ui.load_configured = true;
         ui.load_conn_id = cur_load.at("connection_id").get<std::string>();

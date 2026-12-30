@@ -235,12 +235,14 @@ void Client::open_linkage() {
     linkage.fit = true;
 }
 
-bool Client::save_linkage_sketch() {
+bool Client::save_linkage_sketch(ui::LinkagePanel* preview) {
+    auto& panel=preview?*preview:linkage;
     try {
-        if (const auto file = choose_handoff_file(true,L"我的连杆.linkage.json",L"保存连杆草图")) {
-            world::save_json_document_atomic(*file,linkage.sketch.document());
-            linkage.saved = linkage.sketch;
-            linkage.notice = "已保存草图。试验读数可在试读页另存。";
+        if (const auto file = choose_handoff_file(true,preview?L"创作草案.linkage.json":L"我的连杆.linkage.json",
+                preview?L"另存草案，不替换原作品":L"保存连杆草图")) {
+            world::save_json_document_atomic(*file,panel.sketch.drawing_document());
+            panel.saved = panel.sketch;
+            panel.notice = panel.sketch.marker?"已保存草图和笔位。":"已保存草图。试验读数可在试读页另存。";
             return true;
         }
     } catch (const std::exception& e) {
@@ -257,7 +259,10 @@ bool Client::confirm_linkage_replace() {
 }
 
 bool Client::load_linkage_file(const fs::path& source) {
-    auto doc = world::parse_strict_json(world::read_document(source));
+    return load_linkage_document(world::parse_strict_json(world::read_document(source)));
+}
+
+bool Client::load_linkage_document(nlohmann::json doc) {
     if (doc.is_object() && doc.value("format","")=="genesis.linkage.route") {
         linkage.accept_route(std::move(doc));
         return true;
@@ -270,7 +275,8 @@ bool Client::load_linkage_file(const fs::path& source) {
     // Validate the input before offering to replace anything. Study claims
     // are then verified on a background worker before replacing the panel.
     if (doc.is_object() && doc.contains("name")) (void)ui::observation_frames(doc);
-    else (void)LinkageSketch::read(study ? doc.at("sketch") : doc);
+    else if (study) (void)LinkageSketch::read(doc.at("sketch"));
+    else (void)LinkageSketch::read_drawing(doc);
     if (!confirm_linkage_replace()) return false;
     linkage.load(std::move(doc));
     return true;
@@ -319,9 +325,10 @@ void Client::draw_linkage() {
     }
     const bool wide = vp->Size.x >= unit*55;
     ImGui::BeginDisabled(bool(p.job));
-    if (ImGui::Button(wide ? "返回工作台" : "返回")) {
+    if (ImGui::Button(studio.open ? "返回创作" : wide ? "返回工作台" : "返回")) {
         p.playing = false;
         p.open = false;
+        if (studio.open) studio_scene(ui::Scene::sketch);
         update_window_title();
     }
     if (wide) {
@@ -379,6 +386,7 @@ void Client::draw_linkage() {
     ImGui::BeginDisabled(!p.prepared);
     if (ImGui::Button(wide ? "生成独立装配" : "转装配")) {
         p.playing = false;
+        studio.open = false;
         p.open = false;
         update_window_title();
         request_guarded_action(main_hwnd,GuardAction::open_linkage_copy,"linkage_copy");
@@ -446,7 +454,7 @@ void Client::draw_linkage() {
         const auto total = p.job->total.load(), done = p.job->progress.load();
         const bool interference=p.job->purpose == LinkagePanel::Task::interference;
         ImGui::TextColored(mint,"%s",interference ? "OCCT 正在逐对检查初始实体…" :
-            p.job->purpose == LinkagePanel::Task::solve ? "求解运动并复核半步误差…" :
+            p.job->purpose == LinkagePanel::Task::solve || p.job->purpose == LinkagePanel::Task::studio ? "求解运动并复核半步误差…" :
             p.job->purpose == LinkagePanel::Task::revisit ? "正在复算记录并逐帧核对…" :
             p.job->purpose == LinkagePanel::Task::observe ? "按收到的问题独立试算…" :
             p.job->purpose == LinkagePanel::Task::route ? "核对工况，复查同一条通道…" : "按同一工况逐项复算…");
