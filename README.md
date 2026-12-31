@@ -1,29 +1,41 @@
 # Genesis
 
-**[⬇ 下载 Windows 试玩包 · Download for Windows x64](https://github.com/bliss-fox/Genesis/releases/download/playtest-2026.12.30/Genesis-Maker-Candy.zip)** · ZIP 75.4 MB
+**[⬇ 下载试玩包 · Download for Windows x64](https://github.com/bliss-fox/Genesis/releases/download/playtest-2026.12.30/Genesis-Maker-Candy.zip)** · ZIP 75.4 MB · [发行说明 / Release notes](https://github.com/bliss-fox/Genesis/releases/tag/playtest-2026.12.30)
 
 Genesis is a mechanical sandbox. Build a candy dispenser or draw with gears.<br>
 Genesis 是一款机械沙盒。你可以搭一台糖果机，也可以用齿轮画花。
 
-Extract the ZIP to a writable folder, open `Genesis.exe` and press **F5**.<br>
-完整解压到可写目录，双击 `Genesis.exe`，点橙色的「发一颗」或按 **F5**。
-
 <table>
 <tr>
-<td width="50%" align="center"><strong>糖果机 · Candy dispenser</strong><br>
-<img src="docs/screenshots/candy-dispenser.png" alt="糖果机的橙色启动按钮、弹簧推头和接糖杯 / Candy dispenser with a spring launcher and a cup"></td>
-<td width="50%" align="center"><strong>力矩对照 · Full vs. 75% torque</strong><br>
-<img src="docs/screenshots/torque-comparison.png" alt="同一时刻，两档力矩下的按压次数和齿位 / Press counts and rack positions at two motor torques"></td>
+<td width="50%" align="center" valign="bottom"><strong><a href="docs/screenshots/candy-dispenser.png">糖果机 · Candy dispenser</a></strong><br>
+<a href="docs/recordings/candy-dispenser.gif"><picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/candy-dispenser.png">
+  <img src="docs/recordings/candy-dispenser.gif" alt="偏心轮转动，弹簧推头把糖推入接糖杯 / A cam turns and a spring-loaded pusher sends the candy into the cup">
+</picture></a></td>
+<td width="50%" align="center" valign="bottom"><strong><a href="docs/screenshots/torque-comparison.png">力矩对照 · 100% vs. 75% torque</a></strong><br>
+<a href="docs/recordings/torque-comparison.gif"><picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/torque-comparison.png">
+  <img src="docs/recordings/torque-comparison.gif" alt="左侧原动力在第四下放糖，右侧 75% 动力在第三下放糖 / The candy releases on press four at full torque (left) and press three at 75% (right)">
+</picture></a></td>
 </tr>
 <tr>
-<td width="50%" align="center"><strong>行星绘图机 · Draw with gears</strong><br>
-<img src="docs/screenshots/drawing-wheel.png" alt="齿轮带动三支笔画出彩色花纹 / Three pens tracing a flower as the gear turns"></td>
-<td width="50%" align="center"><strong>机械燕 · Mechanical swallow</strong><br>
-<img src="docs/screenshots/mechanical-swallow.png" alt="齿轮和连杆带动机械燕展开双翼 / Gears and connecting rods lifting the swallow’s wings"></td>
+<td width="50%" align="center" valign="bottom"><strong><a href="docs/screenshots/drawing-wheel.png">行星绘图机 · Draw with gears</a></strong><br>
+<a href="docs/recordings/drawing-wheel.gif"><picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/drawing-wheel.png">
+  <img src="docs/recordings/drawing-wheel.gif" alt="齿轮沿内齿圈滚动，三支笔逐瓣画出彩色花纹 / A gear rolls inside a ring as three pens trace a flower petal by petal">
+</picture></a></td>
+<td width="50%" align="center" valign="bottom"><strong><a href="docs/screenshots/mechanical-swallow.png">机械燕 · Mechanical swallow</a></strong><br>
+<a href="docs/recordings/mechanical-swallow.gif"><picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/mechanical-swallow.png">
+  <img src="docs/recordings/mechanical-swallow.gif" alt="两只齿轮带动连杆，机械燕上下振翅 / Two gears drive the connecting rods that flap the swallow’s wings">
+</picture></a></td>
 </tr>
 </table>
 
-<sub>实机截图 · In-game screenshots · [试玩版发行说明 / Release notes](https://github.com/bliss-fox/Genesis/releases/tag/playtest-2026.12.30)</sub>
+<sub>实机慢放。点动图放大，点标题看完整截图。<br>Slow-motion replays. Click a GIF to enlarge it or click its title for the full screenshot.</sub>
+
+Extract the ZIP to a writable folder, open `Genesis.exe` and press **F5**.<br>
+完整解压到可写目录，双击 `Genesis.exe`，点橙色的「发一颗」或按 **F5**。
 
 **运行环境 · Requirements**　Windows x64 · AVX · DirectX 12 · Visual C++ x64 Runtime · 简体中文界面 / Chinese UI
 
